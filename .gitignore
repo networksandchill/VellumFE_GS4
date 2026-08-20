@@ -102,3 +102,8 @@ __pycache__/
 .moai/state.json
 nul
 stack.txt
+
+# Committed build output (CI regenerates via .github/workflows/docs.yml)
+book/book/
+# Stray build log, committed by accident in 475b8a2e
+/cargo-test.out
