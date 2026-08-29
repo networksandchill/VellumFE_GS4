@@ -111,15 +111,24 @@ pub struct MigratedFile {
     pub windows_skipped: usize,
 }
 
-/// Check if a file appears to already be in current VellumFE format
+/// Check if a file is already in the current VellumFE layout format.
+///
+/// The current `WindowDef` serializes its `base`/`data` with `#[serde(flatten)]`,
+/// so real current layouts have every field inline under `[[windows]]` and
+/// NEVER contain `[windows.data]`/`[windows.base]` section headers — the old
+/// check looked for exactly those and so never matched a current file, meaning
+/// migrate re-converted (and lossily downgraded) current layouts. The reliable
+/// test is whether the file deserializes into the current `Layout` type with
+/// its typed window variants; an old-format layout does not.
 fn is_current_layout(path: &Path) -> bool {
-    if let Ok(content) = fs::read_to_string(path) {
-        // Current layouts use [[windows]] array syntax with typed variants
-        // Old formats use different structure
-        content.contains("[[windows]]")
-            && (content.contains("[windows.data]") || content.contains("[windows.base]"))
-    } else {
-        false
+    let Ok(content) = fs::read_to_string(path) else {
+        return false;
+    };
+    match toml::from_str::<Layout>(&content) {
+        // A current layout parses into typed windows. Require at least one so a
+        // near-empty/old file with only a terminal size isn't a false positive.
+        Ok(layout) => !layout.windows.is_empty(),
+        Err(_) => false,
     }
 }
 
@@ -152,6 +161,7 @@ fn process_file(path: &Path, out_dir: &Path, dry_run: bool, verbose: bool) -> Re
         base_layout: None,
         theme: None,
         unknown_windows: Vec::new(),
+        deleted_windows: Vec::new(),
     };
 
     let mut windows_skipped = 0;
@@ -236,7 +246,7 @@ fn convert_window(win_val: Value, verbose: bool) -> Result<Option<WindowDef>> {
     let template_name = mapping.template_name;
 
     // Get the template - if not found, try a fallback based on widget_type
-    let mut window = Config::get_window_template(&template_name)
+    let mut window = crate::core::local_catalog::seed(&template_name)
         .or_else(|| {
             // Fallback to generic template by widget_type
             let fallback = match widget_type.as_str() {
@@ -255,7 +265,7 @@ fn convert_window(win_val: Value, verbose: bool) -> Result<Option<WindowDef>> {
                         fb, template_name
                     );
                 }
-                Config::get_window_template(fb)
+                crate::core::local_catalog::seed(fb)
             } else {
                 None
             }
@@ -290,6 +300,23 @@ fn convert_window(win_val: Value, verbose: bool) -> Result<Option<WindowDef>> {
         }
         if let Some(v) = get_bool(table, "locked")? {
             base.locked = v;
+        }
+        // Old layouts stored visibility as `visible = true|false` (a bool);
+        // the current WindowVisibility deserializes from strings, so the
+        // serde `alias = "visible"` never catches the old bool. Carry it over
+        // explicitly, or a deliberately hidden window comes back visible.
+        if let Some(v) = get_bool(table, "visible")? {
+            base.visibility = if v {
+                crate::config::WindowVisibility::Shown
+            } else {
+                crate::config::WindowVisibility::Hidden
+            };
+        } else if let Some(v) = get_str(table, "visibility")? {
+            base.visibility = match v.as_str() {
+                "hidden" => crate::config::WindowVisibility::Hidden,
+                "ephemeral" => crate::config::WindowVisibility::Ephemeral,
+                _ => crate::config::WindowVisibility::Shown,
+            };
         }
         if let Some(v) = get_str(table, "title")? {
             base.title = Some(v);
@@ -437,7 +464,7 @@ fn apply_widget_specific_fields(window: &mut WindowDef, table: &toml::value::Tab
                 data.color = Some(v);
             }
             if let Some(v) = get_str(table, "bar_background")? {
-                data.background_color = Some(v);
+                data.countdown_background_color = Some(v);
             }
             if let Some(v) = get_char(table, "icon")? {
                 data.icon = Some(v);
@@ -753,7 +780,9 @@ impl BaseMut for WindowDef {
             WindowDef::Hand { base, .. } => Some(base),
             WindowDef::ActiveEffects { base, .. } => Some(base),
             WindowDef::Performance { base, .. } => Some(base),
+            WindowDef::Quests { base, .. } => Some(base),
             WindowDef::Targets { base, .. } => Some(base),
+            WindowDef::CreatureField { base, .. } => Some(base),
             WindowDef::Players { base, .. } => Some(base),
             WindowDef::Items { base, .. } => Some(base),
             WindowDef::Container { base, .. } => Some(base),
@@ -762,6 +791,10 @@ impl BaseMut for WindowDef {
             WindowDef::Quickbar { base, .. } => Some(base),
             WindowDef::Hotkeybar { base, .. } => Some(base),
             WindowDef::Spells { base, .. } => Some(base),
+            WindowDef::MissingSpells { base, .. } => Some(base),
+            WindowDef::Containers { base, .. } => Some(base),
+            WindowDef::BestiaryView { base, .. } => Some(base),
+            WindowDef::MultiAccount { base, .. } => Some(base),
             WindowDef::Perception { base, .. } => Some(base),
             WindowDef::Experience { base, .. } => Some(base),
             WindowDef::GS4Experience { base, .. } => Some(base),
@@ -777,6 +810,41 @@ impl BaseMut for WindowDef {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn convert_window_carries_legacy_visible_false_to_hidden() {
+        // Old layouts stored `visible = false`; the migrated window must stay
+        // hidden, not come back visible.
+        let toml = r#"
+widget_type = "text"
+name = "main"
+visible = false
+"#;
+        let val: Value = toml::from_str(toml).unwrap();
+        let table = Value::Table(val.as_table().unwrap().clone());
+        let out = convert_window(table, false)
+            .unwrap()
+            .expect("window converts");
+        assert!(
+            !out.base().visibility.is_shown(),
+            "legacy visible=false must migrate to Hidden"
+        );
+    }
+
+    #[test]
+    fn convert_window_visible_true_stays_shown() {
+        let toml = r#"
+widget_type = "text"
+name = "main"
+visible = true
+"#;
+        let val: Value = toml::from_str(toml).unwrap();
+        let table = Value::Table(val.as_table().unwrap().clone());
+        let out = convert_window(table, false)
+            .unwrap()
+            .expect("window converts");
+        assert!(out.base().visibility.is_shown());
+    }
 
     // ===========================================
     // infer_size_from_filename tests
@@ -823,49 +891,55 @@ mod tests {
     // ===========================================
 
     #[test]
-    fn test_is_current_layout_with_windows_array() {
+    fn test_is_current_layout_inline_flattened_format() {
+        // The REAL current format: WindowDef fields are flattened inline under
+        // [[windows]] (no [windows.base]/[windows.data] sections — those never
+        // appear because of #[serde(flatten)]). This must read as current.
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("test.toml");
         let content = r#"
 [[windows]]
 name = "main"
-
-[windows.base]
+widget_type = "text"
+streams = ["main"]
 row = 0
 col = 0
+rows = 10
+cols = 40
 "#;
         std::fs::write(&path, content).unwrap();
         assert!(is_current_layout(&path));
     }
 
     #[test]
-    fn test_is_current_layout_with_data_section() {
+    fn test_is_current_layout_bundled_default_is_current() {
+        // Guard against future drift: the layout the app itself ships and
+        // writes must always be recognized as current.
+        let content = include_str!("../defaults/globals/layouts/layout.toml");
         let dir = TempDir::new().unwrap();
-        let path = dir.path().join("test.toml");
-        let content = r#"
-[[windows]]
-name = "main"
-
-[windows.data]
-streams = ["main"]
-"#;
+        let path = dir.path().join("layout.toml");
         std::fs::write(&path, content).unwrap();
         assert!(is_current_layout(&path));
     }
 
     #[test]
     fn test_is_current_layout_old_format() {
+        // An old-format layout uses a different window shape (e.g. a `type`
+        // discriminator and x/y coords) that does NOT deserialize into the
+        // current typed Layout, so it is correctly seen as NOT current and
+        // gets migrated.
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("test.toml");
         let content = r#"
+terminal_width = 120
+terminal_height = 40
 [[windows]]
-widget_type = "text"
+type = "TextWindow"
 name = "main"
-row = 0
-col = 0
+x = 0
+y = 0
 "#;
         std::fs::write(&path, content).unwrap();
-        // Old format doesn't have [windows.base] or [windows.data]
         assert!(!is_current_layout(&path));
     }
 
@@ -1294,13 +1368,16 @@ col = 0
         let src = dir.path().join("src");
         std::fs::create_dir(&src).unwrap();
 
-        // Create a current format layout
+        // Create a current-format layout (real inline/flattened shape).
         let content = r#"
 [[windows]]
 name = "main"
-
-[windows.base]
+widget_type = "text"
+streams = ["main"]
 row = 0
+col = 0
+rows = 10
+cols = 40
 "#;
         std::fs::write(src.join("layout.toml"), content).unwrap();
 
@@ -1311,7 +1388,10 @@ row = 0
             verbose: false,
         };
         let result = run_migration(&options).unwrap();
-        assert_eq!(result.skipped, 1);
+        assert_eq!(
+            result.skipped, 1,
+            "a current-format layout must be skipped, not re-converted"
+        );
         assert_eq!(result.succeeded, 0);
     }
 

@@ -74,6 +74,15 @@ pub struct VellumMeta {
     /// its category layout, so a brand-new category needs no client change.
     #[serde(default)]
     pub pool: Option<String>,
+    /// Art set this file is one member of ("stormfront" for a compass
+    /// piece). Members install together into `global/images/<pool>/<set>/`
+    /// and `.jinx` lists and installs them as one unit rather than as
+    /// twelve loose files.
+    ///
+    /// Absent for self-contained art (frames, sheets, backgrounds) — those
+    /// are complete on their own and stay at the category root.
+    #[serde(default)]
+    pub set: Option<String>,
     /// Render metadata for single-file assets (frames, sheets). Installed
     /// into the image's pool sidecar toml so the art arrives ready to use.
     #[serde(default)]
@@ -131,7 +140,7 @@ impl Asset {
             // repos publish per-file (skins and widget overrides reference
             // them by pool-relative path).
             "iconmap" | "image" | "icon" | "doll" | "skin" | "layout" | "uipack" | "frame"
-            | "background" | "compass" | "statusicon" | "hand" | "sound" => true,
+            | "background" | "compass" | "statusicon" | "hand" | "creature" | "sound" => true,
             // Never installable, pool tag or not: code is Lich's, and map
             // IMAGE tiles (kind `map`) are unused here. The map database
             // itself is `mapdb.json` (kind `data`, allowed above).
@@ -151,6 +160,20 @@ impl Asset {
             .pool
             .as_deref()
             .filter(|pool| valid_pool_category(pool))
+    }
+
+    /// The art set this asset belongs to, when the manifest names one and
+    /// the name is directory-safe.
+    ///
+    /// Reusing `valid_pool_category` is the point: the set becomes a
+    /// directory name, so a manifest must never be able to steer bytes out
+    /// of the pool with a `set` of `../..` or an absolute path.
+    pub fn set_name(&self) -> Option<&str> {
+        self.vellum
+            .as_ref()?
+            .set
+            .as_deref()
+            .filter(|set| valid_pool_category(set))
     }
 }
 
@@ -186,7 +209,10 @@ mod tests {
     fn digest_matches_jinx_ruby_sha1_base64() {
         // `printf '<xml>gameobj</xml>'` — the data-file vector from the
         // generator self-test.
-        assert_eq!(digest_b64(b"<xml>gameobj</xml>"), "7qt1tdPIzApVUQB0BpOKxeV3X4w=");
+        assert_eq!(
+            digest_b64(b"<xml>gameobj</xml>"),
+            "7qt1tdPIzApVUQB0BpOKxeV3X4w="
+        );
         // The empty input is a stable, well-known SHA1-b64 constant.
         assert_eq!(digest_b64(b""), "2jmj7l5rSw0yVb/vlWAYkK/YBwk=");
     }
@@ -209,7 +235,10 @@ mod tests {
         assert_eq!(m.available[0].kind(), "script"); // missing type -> script
         assert!(m.available[0].vellum.is_none());
         assert_eq!(m.available[1].kind(), "data");
-        assert_eq!(m.available[1].header.as_deref(), Some("/effect-list.header"));
+        assert_eq!(
+            m.available[1].header.as_deref(),
+            Some("/effect-list.header")
+        );
     }
 
     #[test]
@@ -253,7 +282,7 @@ mod tests {
         // The map database itself is installable (goes to the map dir).
         assert!(mk("/mapdb.json", "data").is_installable());
         assert!(mk("/MapDb.JSON", "data").is_installable()); // case-insensitive
-        // Deprecated / not-consumed data files: hidden.
+                                                             // Deprecated / not-consumed data files: hidden.
         assert!(!mk("/data/spell-list.xml", "data").is_installable());
         assert!(!mk("/sloot.ui", "data").is_installable());
         assert!(!mk("/lockpicks.yaml", "data").is_installable());
@@ -292,7 +321,10 @@ mod tests {
         // A future category the client has never heard of: installable via
         // its pool tag, and the pool folder is exposed for the installer.
         assert!(mk("banner", Some("banners")).is_installable());
-        assert_eq!(mk("banner", Some("banners")).pool_category(), Some("banners"));
+        assert_eq!(
+            mk("banner", Some("banners")).pool_category(),
+            Some("banners")
+        );
         // Unknown kind without a pool tag stays hidden.
         assert!(!mk("banner", None).is_installable());
         // Unsafe pool names are rejected wholesale.

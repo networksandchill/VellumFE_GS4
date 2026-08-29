@@ -92,6 +92,13 @@ pub struct TabSettings {
     #[serde(default)]
     pub skin_frame: Option<String>,
 
+    /// Per-window multiplier on the skin frame's authored scale, adjustable
+    /// live from the window editor. None = use the frame's own scale as-is
+    /// (1.0x). The content inset (inner_margin) is derived from the same
+    /// scaled slice, so the frame never covers window content.
+    #[serde(default)]
+    pub frame_scale: Option<f32>,
+
     /// Background override: None follows the skin's per-window mapping,
     /// "none" disables the background, anything else is a pool-relative
     /// image path ("backgrounds/parchment.png").
@@ -119,6 +126,13 @@ pub struct TabSettings {
     /// Mini map zoom (pixels per grid cell); None uses the widget default
     #[serde(default)]
     pub map_zoom: Option<f32>,
+
+    /// Custom title shown in the window's title bar. None/empty follows the
+    /// automatic title (the stream title, or the "A + B + C" member join for
+    /// grouped windows) — the escape hatch for groups whose auto-title runs
+    /// long.
+    #[serde(default)]
+    pub custom_title: Option<String>,
 }
 
 fn default_wrap_text() -> bool {
@@ -134,12 +148,14 @@ impl Default for TabSettings {
             accent_color: None,
             corner_radius: None,
             skin_frame: None,
+            frame_scale: None,
             background_image: None,
             title_bar_height: None,
             title_bar_align: None,
             wrap_text: true,
             copy_behavior: CopyBehavior::PlainText,
             map_zoom: None,
+            custom_title: None,
         }
     }
 }
@@ -362,11 +378,13 @@ pub struct GuiUiSettings {
     #[serde(default)]
     pub vitals: VitalsConfig,
 
-    /// Active skin (directory name under ~/.vellum-fe/global/skins/);
-    /// None = plain theme colors. Lives in the layout so checkpoints
-    /// carry their skin; config.active_skin is kept as a mirror for the
-    /// web doll endpoint and the headless/TUI frontends.
-    #[serde(default)]
+    /// LEGACY MIGRATION INPUT ONLY. The live-manifest skin runtime is
+    /// gone — skins are inert presets now. This field is kept so old
+    /// layout files still deserialize; startup takes it
+    /// (`startup_skin_migration`) and converts the named skin to a preset.
+    /// Never written anymore (skip_serializing_if) and never set at
+    /// runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_skin: Option<String>,
 
     /// Theme (preset or custom name) at save time, so a checkpoint loaded on
@@ -377,11 +395,10 @@ pub struct GuiUiSettings {
     #[serde(default)]
     pub active_theme: Option<String>,
 
-    /// Injury doll image override as a pool-relative path
-    /// ("dolls/dwarf_ranger.png"); None follows the active skin's
-    /// `[injury_doll]` (or the vector doll with no skin). Calibration for a
-    /// pool doll lives in its sidecar toml. Mirrored to config.doll_image
-    /// for the web doll endpoint, like active_skin.
+    /// Injury doll image as a pool-relative path
+    /// ("dolls/dwarf_ranger.png"); None = the built-in vector doll.
+    /// Calibration for a pool doll lives in its sidecar toml. Mirrored to
+    /// the appearance store for the web doll endpoint.
     #[serde(default)]
     pub doll_image: Option<String>,
 
@@ -389,8 +406,8 @@ pub struct GuiUiSettings {
     #[serde(default)]
     pub status_icons: StatusIconSettings,
 
-    /// Compass art set from the pool (`compass/<set>_<role>.png`, roles
-    /// rose/n/ne/.../out); None follows the active skin's `[compass]`.
+    /// Compass art set from the pool (`compass/<set>/<role>.png`, roles
+    /// rose/n/ne/.../out); None = no compass art set (vector rose).
     #[serde(default)]
     pub compass_set: Option<String>,
 
@@ -464,6 +481,16 @@ pub struct GuiUiSettings {
     /// about two text lines.
     #[serde(default = "default_hand_icon_size")]
     pub hand_icon_size: f32,
+
+    /// Dialog-control face assignments: control key -> pool frame stem
+    /// (wins over the skin's `[controls]`).
+    #[serde(default)]
+    pub control_frames: std::collections::HashMap<String, String>,
+
+    /// Decorative edge-overlay set from the pool (`edges/<set>/`); None
+    /// follows the active skin's `[edges]`, "none" strips edge art.
+    #[serde(default)]
+    pub edge_set: Option<String>,
 }
 
 /// How the shell draws the boundary between zones.
@@ -480,47 +507,9 @@ pub enum ZoneSeparatorStyle {
     Hidden,
 }
 
-/// Which art status indicators use, resolved ahead of the built-in vector
-/// pictograms: an optional statusicons pool set supplies defaults by glyph
-/// name, and per-indicator overrides pin any icon reference.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct StatusIconSettings {
-    /// Pool set (the `<set>_` filename prefix in global/images/statusicons);
-    /// None = no pool defaults (skin `[icons]` / vector only).
-    #[serde(default)]
-    pub set: Option<String>,
-    /// Indicator id (any case) -> icon override. `Default` entries are
-    /// dropped on save; absence means "no override".
-    #[serde(default)]
-    pub overrides: std::collections::HashMap<String, crate::data::IconRef>,
-    /// Inactive statuses render their icon in grayscale (instead of the
-    /// default alpha dim). Off = no gray twins are ever built (unless a
-    /// per-indicator override below turns one on).
-    #[serde(default)]
-    pub gray_inactive: bool,
-
-    /// Per-indicator exceptions to `gray_inactive` (indicator id → force
-    /// on/off). Absent = follow the global toggle.
-    #[serde(default)]
-    pub gray_overrides: std::collections::HashMap<String, bool>,
-}
-
-impl StatusIconSettings {
-    /// Whether this indicator grays out when inactive: its override if it
-    /// has one, else the global toggle.
-    pub fn gray_for(&self, indicator_id: &str) -> bool {
-        self.gray_overrides
-            .get(indicator_id)
-            .or_else(|| self.gray_overrides.get(&indicator_id.to_ascii_uppercase()))
-            .copied()
-            .unwrap_or(self.gray_inactive)
-    }
-
-    /// Whether ANY indicator needs a gray twin built.
-    pub fn any_gray(&self) -> bool {
-        self.gray_inactive || self.gray_overrides.values().any(|on| *on)
-    }
-}
+// StatusIconSettings moved to the config layer with the appearance store
+// (phase 4); re-exported so GUI call sites keep their paths.
+pub use crate::config::appearance::StatusIconSettings;
 
 fn default_zoom_factor() -> f32 {
     1.0
@@ -562,9 +551,7 @@ fn default_snap_radius() -> f32 {
     8.0
 }
 
-fn default_hand_icon_size() -> f32 {
-    30.0
-}
+use crate::config::appearance::default_hand_icon_size;
 
 impl Default for GuiUiSettings {
     fn default() -> Self {
@@ -598,6 +585,8 @@ impl Default for GuiUiSettings {
             snap_move_sizes_to_grid: false,
             snap_show_guides: default_true(),
             hand_icon_size: default_hand_icon_size(),
+            control_frames: std::collections::HashMap::new(),
+            edge_set: None,
         }
     }
 }
@@ -1215,7 +1204,10 @@ fn move_into_pool(
         }
         return None;
     }
-    tracing::warn!("Could not find a free pool name for legacy layout {:?}", src);
+    tracing::warn!(
+        "Could not find a free pool name for legacy layout {:?}",
+        src
+    );
     None
 }
 
@@ -1224,7 +1216,11 @@ mod tests {
     use super::*;
 
     fn legacy_checkpoint(base: &std::path::Path, profile: &str, character: &str, name: &str) {
-        let dir = base.join("gui").join(profile).join(character).join("layouts");
+        let dir = base
+            .join("gui")
+            .join(profile)
+            .join(character)
+            .join("layouts");
         std::fs::create_dir_all(&dir).unwrap();
         let mut layout = GuiLayoutFileV1::new(profile, character);
         layout.saved_at_utc = format!("stamp-{profile}-{character}-{name}");
@@ -1233,6 +1229,33 @@ mod tests {
             serde_json::to_string_pretty(&layout).unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn autosave_layout_roundtrips_through_disk() {
+        // The persistence guarantee .loadlayout relies on: what save_layout
+        // writes to the (profile, character) auto-save slot is exactly what
+        // load_layout reads back on the next launch. This round-trip was
+        // previously untested — a user who .loadlayout'd and relogged got the
+        // old layout back if the write never reached disk.
+        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("VELLUM_FE_DIR", tmp.path());
+
+        let mut layout = GuiLayoutFileV1::new("prime", "Rysk");
+        // A distinctive marker so we know the reload isn't just a fresh default.
+        layout.saved_at_utc = "roundtrip-marker".to_string();
+        save_layout(&layout, "prime", "Rysk").expect("save");
+
+        let reloaded = load_layout("prime", "Rysk").expect("load");
+        assert_eq!(
+            reloaded.saved_at_utc, "roundtrip-marker",
+            "load_layout must read back exactly what save_layout wrote to the same slot"
+        );
+
+        std::env::remove_var("VELLUM_FE_DIR");
     }
 
     #[test]
@@ -1364,12 +1387,14 @@ mod tests {
             accent_color: None,
             corner_radius: None,
             skin_frame: None,
+            frame_scale: None,
             background_image: None,
             title_bar_height: None,
             title_bar_align: None,
             wrap_text: false,
             copy_behavior: CopyBehavior::Html,
             map_zoom: None,
+            custom_title: None,
         };
 
         let json = serde_json::to_string(&settings).unwrap();
@@ -1588,12 +1613,14 @@ mod tests {
                 accent_color: Some("#4784d9".to_string()),
                 corner_radius: None,
                 skin_frame: None,
+                frame_scale: None,
                 background_image: None,
                 title_bar_height: None,
                 title_bar_align: None,
                 wrap_text: true,
                 copy_behavior: CopyBehavior::AnsiCodes,
                 map_zoom: None,
+                custom_title: None,
             },
         );
         layout.set_tab_settings(

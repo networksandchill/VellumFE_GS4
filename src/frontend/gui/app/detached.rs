@@ -43,6 +43,9 @@ impl DetachedWindowState {
 pub(super) struct DetachedMenuState {
     pub(super) tab_key: TabKey,
     pub(super) pos: Pos2,
+    /// True for the first render frame after opening; consumed to reset
+    /// one-shot menu state (the Delete Window confirmation).
+    pub(super) just_opened: bool,
 }
 
 /// Everything a detached viewport's render pass wants to change on the app.
@@ -54,11 +57,16 @@ struct DetachedFrameOutput {
     open_menu_at: Option<Pos2>,
     close_menu: bool,
     reattach: bool,
-    hide: bool,
+    /// Command picked in this window's context menu; applied with `&mut
+    /// self` after the viewport closure returns.
+    menu_command: Option<super::menus::GuiWindowMenuCommand>,
     dispatch_targets: Vec<GlobalDispatchTarget>,
     typed_text: String,
     backspaces: usize,
     submit_command: bool,
+    history_prev: bool,
+    history_next: bool,
+    clear_line: bool,
     popup_command: Option<GuiMenuCommand>,
     popup_should_close: bool,
     info: Option<egui::ViewportInfo>,
@@ -88,7 +96,8 @@ impl VellumGuiApp {
                 bounds[2].min(640.0).max(320.0),
                 bounds[3].min(480.0).max(240.0),
             ]);
-        let viewport = ViewportState::new(key.clone(), [bounds[0] + 120.0, bounds[1] + 120.0], size);
+        let viewport =
+            ViewportState::new(key.clone(), [bounds[0] + 120.0, bounds[1] + 120.0], size);
         self.detached_tabs
             .insert(key.clone(), DetachedWindowState::new(&key, viewport));
         self.layout_dirty = true;
@@ -248,6 +257,17 @@ impl VellumGuiApp {
         }
         let mut keys: Vec<TabKey> = self.detached_tabs.keys().cloned().collect();
         keys.sort_by_key(|key| key.short_id());
+        // Fresh detached menu, fresh Delete confirmation (mirrors the
+        // attached menu's just_opened disarm).
+        if let Some(menu_key) = self
+            .detached_context_menu
+            .as_mut()
+            .and_then(|menu| std::mem::take(&mut menu.just_opened).then(|| menu.tab_key.clone()))
+        {
+            if let Some(tab) = self.available_tabs.get(&menu_key) {
+                Self::disarm_window_delete(ctx, &tab.window_name.clone());
+            }
+        }
         let suppress_macro_dispatch = self.should_suppress_macro_dispatch();
 
         let mut results: Vec<(TabKey, DetachedFrameOutput)> = Vec::new();
@@ -263,16 +283,37 @@ impl VellumGuiApp {
             let builder = egui::ViewportBuilder::default()
                 .with_title(format!("VellumFE - {}", tab.id.title))
                 .with_position(Pos2::new(initial.outer_pos_px[0], initial.outer_pos_px[1]))
-                .with_inner_size(Vec2::new(initial.outer_size_px[0], initial.outer_size_px[1]))
+                .with_inner_size(Vec2::new(
+                    initial.outer_size_px[0],
+                    initial.outer_size_px[1],
+                ))
                 .with_min_inner_size(Vec2::new(MIN_VIEWPORT_WIDTH, MIN_VIEWPORT_HEIGHT))
                 .with_maximized(initial.maximized);
             let menu = self
                 .detached_context_menu
                 .clone()
                 .filter(|menu| menu.tab_key == key);
+            // Menu view data needs &mut self (thumbnail decode cache), so
+            // resolve it here — the viewport closure only borrows AppCore.
+            let menu_data = menu
+                .as_ref()
+                .map(|_| self.detached_window_menu_data(ctx, &key));
             let hosts_popup_menus = self.popup_menu_host.as_ref() == Some(&key);
             let render_settings = self.widget_render_settings(&tab.id.key);
+            let command_completion_end = (key == TabKey::CommandInput
+                && render_settings.command_input_completion.is_some())
+            .then(|| {
+                render_settings
+                    .command_input_seed
+                    .as_deref()
+                    .unwrap_or("")
+                    .chars()
+                    .count()
+            });
             let app_core = &self.app_core;
+            // The viewport callback is FnMut to egui but runs exactly once
+            // per show call; take() lets the owned menu data move through.
+            let mut menu_data = menu_data;
             let out = ctx.show_viewport_immediate(viewport_id, builder, |ui, _class| {
                 let mut out = DetachedFrameOutput::default();
                 Self::render_detached_viewport_contents(
@@ -281,8 +322,10 @@ impl VellumGuiApp {
                     &tab,
                     render_settings.clone(),
                     menu.as_ref(),
+                    menu_data.take(),
                     hosts_popup_menus,
                     suppress_macro_dispatch,
+                    command_completion_end,
                     &mut out,
                 );
                 out
@@ -301,11 +344,20 @@ impl VellumGuiApp {
             if out.popup_command.is_some() || out.popup_should_close {
                 self.apply_popup_menu_layer_result(out.popup_command, out.popup_should_close);
             }
+            if out.clear_line {
+                self.command_input.clear();
+            }
             for _ in 0..out.backspaces {
                 self.command_input.pop();
             }
             if !out.typed_text.is_empty() {
                 self.command_input.push_str(&out.typed_text);
+            }
+            if out.history_prev {
+                self.history_previous();
+            }
+            if out.history_next {
+                self.history_next();
             }
             if out.submit_command {
                 self.submit_command();
@@ -316,6 +368,7 @@ impl VellumGuiApp {
                 self.detached_context_menu = Some(DetachedMenuState {
                     tab_key: key.clone(),
                     pos,
+                    just_opened: true,
                 });
             } else if out.close_menu
                 && self
@@ -325,11 +378,44 @@ impl VellumGuiApp {
             {
                 self.detached_context_menu = None;
             }
-            if out.hide {
-                // Hide = the Windows-window uncheck (core visibility); the
-                // next available-tabs refresh prunes this viewport.
-                self.core_hide_tab(&key);
-                continue;
+            if let Some(command) = out.menu_command {
+                let keep_open = Self::window_menu_command_keeps_open(&command);
+                let menu_pos = self
+                    .detached_context_menu
+                    .as_ref()
+                    .filter(|menu| menu.tab_key == key)
+                    .map(|menu| menu.pos)
+                    .unwrap_or_default();
+                // Rect only seeds Move mode, which the detached menu never
+                // offers; the viewport's size is a faithful stand-in.
+                let window_rect = self
+                    .detached_tabs
+                    .get(&key)
+                    .map(|state| {
+                        Rect::from_min_size(
+                            Pos2::ZERO,
+                            Vec2::new(
+                                state.current.outer_size_px[0],
+                                state.current.outer_size_px[1],
+                            ),
+                        )
+                    })
+                    .unwrap_or(Rect::ZERO);
+                let request = super::menus::GuiWindowMenuRequest {
+                    tab_key: key.clone(),
+                    zone: self.zone_for_tab(&key),
+                    position: menu_pos,
+                    window_rect,
+                };
+                self.apply_window_menu_command(ctx, &request, command);
+                if !keep_open
+                    && self
+                        .detached_context_menu
+                        .as_ref()
+                        .is_some_and(|menu| menu.tab_key == key)
+                {
+                    self.detached_context_menu = None;
+                }
             }
             if out.reattach {
                 self.reattach_tab(key);
@@ -365,26 +451,53 @@ impl VellumGuiApp {
 
     /// Body of one detached viewport pass. Runs inside the child viewport,
     /// so all `ctx.input` reads see the child window's input.
+    #[allow(clippy::too_many_arguments)]
     fn render_detached_viewport_contents(
         app_core: &AppCore,
         ui: &mut egui::Ui,
         tab: &GuiTab,
         render_settings: WidgetRenderSettings,
         menu: Option<&DetachedMenuState>,
+        menu_data: Option<super::menus::DetachedWindowMenuData>,
         hosts_popup_menus: bool,
         suppress_macro_dispatch: bool,
+        command_completion_end: Option<usize>,
         out: &mut DetachedFrameOutput,
     ) {
         let ctx = ui.ctx().clone();
 
         // Keybinds first, mirroring handle_global_input's ordering: consumed
         // keys must not reach widgets or the command-line forwarding below.
-        Self::forward_detached_input(&ctx, app_core, suppress_macro_dispatch, out);
+        // While this window's context menu is open, skip the pipeline
+        // entirely: the menu hosts text fields (title, streams, feed ids)
+        // and forwarding that typing to the root command line would send it
+        // to the game.
+        if menu.is_none() {
+            Self::forward_detached_input(
+                &ctx,
+                app_core,
+                suppress_macro_dispatch,
+                command_completion_end,
+                out,
+            );
+        }
 
         egui::CentralPanel::default().show(ui, |ui| {
+            // Body drag moves the OS window, mirroring the docked windows'
+            // drag-anywhere. Registered BEFORE the content so interactive
+            // content (links, compass arrows, scrollbars) still wins
+            // hit-testing; dragging empty space falls through to this and
+            // hands the gesture to the OS.
+            let drag_bg = ui.interact(
+                ui.max_rect(),
+                ui.id().with("detached_body_drag"),
+                egui::Sense::drag(),
+            );
+            if drag_bg.drag_started_by(egui::PointerButton::Primary) {
+                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+            }
             ui.push_id(&tab.id.key, |ui| {
-                if let Some(click) =
-                    Self::render_window_content(app_core, ui, tab, render_settings)
+                if let Some(click) = Self::render_window_content(app_core, ui, tab, render_settings)
                 {
                     out.link_click = Some(click);
                 }
@@ -402,25 +515,21 @@ impl VellumGuiApp {
             out.open_menu_at = Some(pos);
         }
 
-        if let Some(menu) = menu {
+        if let (Some(menu), Some(menu_data)) = (menu, menu_data) {
             let area_response = egui::Area::new(egui::Id::new("gui_detached_context_menu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(menu.pos)
                 .interactable(true)
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(160.0);
-                        if ui.button("Reattach").clicked() {
-                            out.reattach = true;
-                        }
-                        if ui.button("Hide").clicked() {
-                            out.hide = true;
-                        }
+                        ui.set_min_width(220.0);
+                        out.menu_command = Self::render_detached_window_menu(ui, menu_data);
                     });
                 });
-            if out.reattach || out.hide {
-                out.close_menu = true;
-            } else if out.open_menu_at.is_none() {
+            // A command consumed this frame's click; skip the click-outside
+            // check so picking from a combo popup (which renders outside the
+            // menu rect) doesn't also close the menu.
+            if out.menu_command.is_none() && out.open_menu_at.is_none() {
                 let menu_rect = area_response.response.rect;
                 let should_close = ctx.input(|input| {
                     Self::should_close_popup_menus_on_outside_click(
@@ -459,11 +568,22 @@ impl VellumGuiApp {
         ctx: &egui::Context,
         app_core: &AppCore,
         suppress_macro_dispatch: bool,
+        command_completion_end: Option<usize>,
         out: &mut DetachedFrameOutput,
     ) {
         let key_presses = Self::collect_pressed_key_events(ctx);
         let mut consumed_keyboard_input = false;
         for key_press in key_presses {
+            // The detached command-input TextEdit owns plain Tab when it can
+            // accept a visible history suggestion, matching the root window.
+            if key_press.key_event.code == crate::data::input::KeyCode::Tab
+                && key_press.key_event.modifiers == crate::data::input::KeyModifiers::NONE
+                && command_completion_end
+                    .is_some_and(|end| Self::command_completion_cursor_ready(ctx, end))
+            {
+                continue;
+            }
+
             let target = Self::resolve_global_dispatch_target(
                 key_press.key_event,
                 &app_core.keybind_map,
@@ -486,8 +606,12 @@ impl VellumGuiApp {
         }
 
         if consumed_keyboard_input {
+            // Retain on PROCESSED input.events (what widgets read this frame),
+            // not raw.events -- see the matching note in app.rs
+            // handle_global_input. Kept consistent with the root path even
+            // though detached windows host no text widgets today.
             ctx.input_mut(|input| {
-                input.raw.events.retain(|event| {
+                input.events.retain(|event| {
                     !matches!(
                         event,
                         egui::Event::Key { .. }
@@ -503,18 +627,60 @@ impl VellumGuiApp {
 
         // No text widgets live in detached windows, so unconsumed typing
         // routes to the root command input (a MUD client should accept
-        // commands no matter which of its windows is focused).
+        // commands no matter which of its windows is focused). Submit /
+        // history / clear-line honor the SAME per-frame key stash as the
+        // root input widget, so rebinds work here too (the detached
+        // viewport shares the root egui context, and with it the stash).
+        let keys = ctx
+            .data(|data| data.get_temp::<super::CommandInputKeys>(super::CommandInputKeys::id()))
+            .unwrap_or_else(|| super::CommandInputKeys {
+                submit: vec![egui::Key::Enter],
+                history_prev: vec![egui::Key::ArrowUp],
+                history_next: vec![egui::Key::ArrowDown],
+                ..Default::default()
+            });
         ctx.input(|input| {
             for event in &input.raw.events {
                 match event {
                     egui::Event::Text(text) => out.typed_text.push_str(text),
                     egui::Event::Paste(text) => out.typed_text.push_str(text),
                     egui::Event::Key {
-                        key: egui::Key::Enter,
+                        key,
                         pressed: true,
                         repeat: false,
+                        modifiers,
                         ..
-                    } => out.submit_command = true,
+                    } if modifiers.is_none() && keys.submit.contains(key) => {
+                        out.submit_command = true;
+                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() && keys.history_prev.contains(key) => {
+                        out.history_prev = true;
+                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none() && keys.history_next.contains(key) => {
+                        out.history_next = true;
+                    }
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if keys
+                        .clear_line
+                        .iter()
+                        .any(|(k, m)| k == key && *m == *modifiers) =>
+                    {
+                        out.clear_line = true;
+                    }
                     egui::Event::Key {
                         key: egui::Key::Backspace,
                         pressed: true,
@@ -551,11 +717,8 @@ mod tests {
 
     #[test]
     fn test_sanitize_viewport_state_fixes_non_finite_and_min_size() {
-        let viewport = ViewportState::new(
-            TabKey::Vitals,
-            [f32::NAN, f32::INFINITY],
-            [20.0, f32::NAN],
-        );
+        let viewport =
+            ViewportState::new(TabKey::Vitals, [f32::NAN, f32::INFINITY], [20.0, f32::NAN]);
         let sanitized = VellumGuiApp::sanitize_viewport_state(&viewport);
         assert_eq!(sanitized.outer_pos_px, [120.0, 120.0]);
         assert!(sanitized.outer_size_px[0] >= MIN_VIEWPORT_WIDTH);
@@ -574,7 +737,9 @@ mod tests {
     fn test_rect_within_virtual_desktop() {
         let bounds = [0.0, 0.0, 1920.0, 1080.0];
         let on_primary = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(640.0, 480.0));
-        assert!(VellumGuiApp::rect_within_virtual_desktop(on_primary, bounds));
+        assert!(VellumGuiApp::rect_within_virtual_desktop(
+            on_primary, bounds
+        ));
         let on_second_monitor =
             Rect::from_min_size(Pos2::new(-1900.0, 0.0), Vec2::new(640.0, 480.0));
         assert!(VellumGuiApp::rect_within_virtual_desktop(

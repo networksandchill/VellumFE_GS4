@@ -214,7 +214,6 @@ impl Indicator {
             }
         }
     }
-
 }
 
 #[cfg(test)]

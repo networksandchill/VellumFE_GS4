@@ -142,12 +142,29 @@ pub enum WindowDef {
         data: PerformanceWidgetData,
     },
 
+    /// Saga quest panel (objectives feed); reads GameState.objectives.
+    #[serde(rename = "quests")]
+    Quests {
+        #[serde(flatten)]
+        base: WindowBase,
+    },
+
     #[serde(rename = "targets")]
     Targets {
         #[serde(flatten)]
         base: WindowBase,
         #[serde(flatten)]
         data: TargetsWidgetData,
+    },
+
+    /// Sprite creature field (GUI): the room's hostiles as cards on a
+    /// perspective floor.
+    #[serde(rename = "creaturefield")]
+    CreatureField {
+        #[serde(flatten)]
+        base: WindowBase,
+        #[serde(flatten)]
+        data: CreatureFieldWidgetData,
     },
 
     #[serde(rename = "players")]
@@ -217,6 +234,38 @@ pub enum WindowDef {
         base: WindowBase,
         #[serde(flatten)]
         data: SpellsWidgetData,
+    },
+
+    #[serde(rename = "missingspells")]
+    MissingSpells {
+        #[serde(flatten)]
+        base: WindowBase,
+        #[serde(flatten)]
+        data: MissingSpellsWidgetData,
+    },
+
+    #[serde(rename = "containers")]
+    Containers {
+        #[serde(flatten)]
+        base: WindowBase,
+        #[serde(flatten)]
+        data: ContainersWidgetData,
+    },
+
+    #[serde(rename = "bestiaryview")]
+    BestiaryView {
+        #[serde(flatten)]
+        base: WindowBase,
+        #[serde(flatten)]
+        data: BestiaryViewWidgetData,
+    },
+
+    #[serde(rename = "multiaccount")]
+    MultiAccount {
+        #[serde(flatten)]
+        base: WindowBase,
+        #[serde(flatten)]
+        data: MultiAccountWidgetData,
     },
 
     #[serde(rename = "perception")]
@@ -377,8 +426,9 @@ impl WindowDef {
                     icon: None,
                     color: None,
                     cast_color: None,
-                    background_color: None,
-                },
+                    countdown_background_color: None,
+                    show_when_zero: None,
+                    count_past_zero: None,                },
             },
             "compass" => WindowDef::Compass {
                 base,
@@ -401,6 +451,7 @@ impl WindowDef {
                     scar1_color: None,
                     scar2_color: None,
                     scar3_color: None,
+                    doll_set: None,
                 },
             },
             "indicator" => WindowDef::Indicator {
@@ -430,7 +481,7 @@ impl WindowDef {
                 data: HandWidgetData {
                     icon: None,
                     icon_color: None,
-                    text_color: None,
+                    hand_text_color: None,
                     states: Vec::new(),
                 },
             },
@@ -461,6 +512,7 @@ impl WindowDef {
                     sparklines: true,
                 },
             },
+            "quests" => WindowDef::Quests { base },
             "targets" => WindowDef::Targets {
                 base,
                 data: TargetsWidgetData {
@@ -468,6 +520,10 @@ impl WindowDef {
                     show_body_part_count: false,
                     status_position: None,
                 },
+            },
+            "creaturefield" => WindowDef::CreatureField {
+                base,
+                data: CreatureFieldWidgetData::default(),
             },
             "players" => WindowDef::Players {
                 base,
@@ -510,6 +566,22 @@ impl WindowDef {
             "spells" => WindowDef::Spells {
                 base,
                 data: SpellsWidgetData {},
+            },
+            "missingspells" => WindowDef::MissingSpells {
+                base,
+                data: MissingSpellsWidgetData {},
+            },
+            "containers" => WindowDef::Containers {
+                base,
+                data: ContainersWidgetData {},
+            },
+            "bestiaryview" => WindowDef::BestiaryView {
+                base,
+                data: BestiaryViewWidgetData {},
+            },
+            "multiaccount" => WindowDef::MultiAccount {
+                base,
+                data: MultiAccountWidgetData::default(),
             },
             "perception" => WindowDef::Perception {
                 base,
@@ -573,7 +645,9 @@ impl WindowDef {
             WindowDef::Hand { base, .. } => &base.name,
             WindowDef::ActiveEffects { base, .. } => &base.name,
             WindowDef::Performance { base, .. } => &base.name,
+            WindowDef::Quests { base, .. } => &base.name,
             WindowDef::Targets { base, .. } => &base.name,
+            WindowDef::CreatureField { base, .. } => &base.name,
             WindowDef::Players { base, .. } => &base.name,
             WindowDef::Items { base, .. } => &base.name,
             WindowDef::Container { base, .. } => &base.name,
@@ -582,6 +656,10 @@ impl WindowDef {
             WindowDef::Quickbar { base, .. } => &base.name,
             WindowDef::Hotkeybar { base, .. } => &base.name,
             WindowDef::Spells { base, .. } => &base.name,
+            WindowDef::MissingSpells { base, .. } => &base.name,
+            WindowDef::Containers { base, .. } => &base.name,
+            WindowDef::BestiaryView { base, .. } => &base.name,
+            WindowDef::MultiAccount { base, .. } => &base.name,
             WindowDef::Perception { base, .. } => &base.name,
             WindowDef::Experience { base, .. } => &base.name,
             WindowDef::GS4Experience { base, .. } => &base.name,
@@ -611,7 +689,9 @@ impl WindowDef {
             WindowDef::Hand { .. } => "hand",
             WindowDef::ActiveEffects { .. } => "active_effects",
             WindowDef::Performance { .. } => "performance",
+            WindowDef::Quests { .. } => "quests",
             WindowDef::Targets { .. } => "targets",
+            WindowDef::CreatureField { .. } => "creaturefield",
             WindowDef::Players { .. } => "players",
             WindowDef::Items { .. } => "items",
             WindowDef::Container { .. } => "container",
@@ -620,6 +700,10 @@ impl WindowDef {
             WindowDef::Quickbar { .. } => "quickbar",
             WindowDef::Hotkeybar { .. } => "hotkeybar",
             WindowDef::Spells { .. } => "spells",
+            WindowDef::MissingSpells { .. } => "missingspells",
+            WindowDef::Containers { .. } => "containers",
+            WindowDef::BestiaryView { .. } => "bestiaryview",
+            WindowDef::MultiAccount { .. } => "multiaccount",
             WindowDef::Perception { .. } => "perception",
             WindowDef::Experience { .. } => "experience",
             WindowDef::GS4Experience { .. } => "gs4_experience",
@@ -649,7 +733,9 @@ impl WindowDef {
             WindowDef::Hand { base, .. } => base,
             WindowDef::ActiveEffects { base, .. } => base,
             WindowDef::Performance { base, .. } => base,
+            WindowDef::Quests { base, .. } => base,
             WindowDef::Targets { base, .. } => base,
+            WindowDef::CreatureField { base, .. } => base,
             WindowDef::Players { base, .. } => base,
             WindowDef::Items { base, .. } => base,
             WindowDef::Container { base, .. } => base,
@@ -658,6 +744,10 @@ impl WindowDef {
             WindowDef::Quickbar { base, .. } => base,
             WindowDef::Hotkeybar { base, .. } => base,
             WindowDef::Spells { base, .. } => base,
+            WindowDef::MissingSpells { base, .. } => base,
+            WindowDef::Containers { base, .. } => base,
+            WindowDef::BestiaryView { base, .. } => base,
+            WindowDef::MultiAccount { base, .. } => base,
             WindowDef::Perception { base, .. } => base,
             WindowDef::Experience { base, .. } => base,
             WindowDef::GS4Experience { base, .. } => base,
@@ -687,7 +777,9 @@ impl WindowDef {
             WindowDef::Hand { base, .. } => base,
             WindowDef::ActiveEffects { base, .. } => base,
             WindowDef::Performance { base, .. } => base,
+            WindowDef::Quests { base, .. } => base,
             WindowDef::Targets { base, .. } => base,
+            WindowDef::CreatureField { base, .. } => base,
             WindowDef::Players { base, .. } => base,
             WindowDef::Items { base, .. } => base,
             WindowDef::Container { base, .. } => base,
@@ -696,6 +788,10 @@ impl WindowDef {
             WindowDef::Quickbar { base, .. } => base,
             WindowDef::Hotkeybar { base, .. } => base,
             WindowDef::Spells { base, .. } => base,
+            WindowDef::MissingSpells { base, .. } => base,
+            WindowDef::Containers { base, .. } => base,
+            WindowDef::BestiaryView { base, .. } => base,
+            WindowDef::MultiAccount { base, .. } => base,
             WindowDef::Perception { base, .. } => base,
             WindowDef::Experience { base, .. } => base,
             WindowDef::GS4Experience { base, .. } => base,
@@ -762,7 +858,8 @@ mod blank_tests {
             // silent fallback to Text.
             let round_tripped = WidgetType::from_str(def.widget_type());
             assert_eq!(
-                round_tripped, expected,
+                round_tripped,
+                expected,
                 "type '{type_str}' persisted as '{}' which parses to {:?}, not {:?}",
                 def.widget_type(),
                 round_tripped,
@@ -774,5 +871,109 @@ mod blank_tests {
     #[test]
     fn blank_returns_none_for_unknown_type() {
         assert!(WindowDef::blank("definitely_not_a_widget", sample_base()).is_none());
+    }
+
+    /// Regression: `CommandInputWidgetData` and `HandWidgetData` used to each
+    /// carry a `text_color` field which — because the variant `#[serde(flatten)]`s
+    /// BOTH the widget data and `WindowBase` (which also has `text_color`) into one
+    /// map — serialized the key twice. Writing tolerated it; deserializing rejected
+    /// the duplicate ("duplicate field `text_color`"), so any GUI layout containing
+    /// a command_input window produced an unloadable `.vellumpack`. The fields were
+    /// renamed to `input_text_color` / `hand_text_color` (with `alias = "text_color"`
+    /// for read-compat). This asserts a Layout with both window types round-trips
+    /// through JSON (the GUI-pack path) and TOML (the TUI path) without collision,
+    /// even when the widget-specific color is set.
+    #[test]
+    fn command_input_and_hand_round_trip_without_duplicate_text_color() {
+        fn named_base(name: &str) -> WindowBase {
+            let mut b = sample_base();
+            b.name = name.to_string();
+            // Also set the base text_color to prove base + widget colors coexist.
+            b.text_color = Some("#111111".to_string());
+            b
+        }
+
+        let windows = vec![
+            WindowDef::CommandInput {
+                base: named_base("command_input"),
+                data: CommandInputWidgetData {
+                    input_text_color: Some("#222222".to_string()),
+                    ..Default::default()
+                },
+            },
+            WindowDef::Hand {
+                base: named_base("left"),
+                data: HandWidgetData {
+                    icon: Some("L:".to_string()),
+                    icon_color: None,
+                    hand_text_color: Some("#333333".to_string()),
+                    states: Vec::new(),
+                },
+            },
+            // Countdown had the same latent collision: its `background_color`
+            // clashed with `WindowBase.background_color`. Renamed to
+            // `countdown_background_color`; include a set value to prove it.
+            WindowDef::Countdown {
+                base: named_base("roundtime"),
+                data: CountdownWidgetData {
+                    id: Some("roundtime".to_string()),
+                    label: None,
+                    icon: None,
+                    color: None,
+                    cast_color: None,
+                    countdown_background_color: Some("#444444".to_string()),
+                    show_when_zero: None,
+                    count_past_zero: None,
+                },
+            },
+        ];
+        let layout = crate::config::Layout {
+            windows: windows.clone(),
+            terminal_width: None,
+            terminal_height: None,
+            base_layout: None,
+            theme: None,
+            unknown_windows: Vec::new(),
+            deleted_windows: Vec::new(),
+        };
+
+        // JSON path (GUI pack export → import). `Layout` has no `PartialEq`, so
+        // compare the deserialized `windows` (WindowDef: PartialEq) directly.
+        let json = serde_json::to_string_pretty(&layout).expect("serialize layout to JSON");
+        let from_json: crate::config::Layout = serde_json::from_str(&json)
+            .expect("GUI layout JSON must round-trip (no duplicate key)");
+        assert_eq!(
+            from_json.windows, windows,
+            "JSON round-trip must preserve the windows"
+        );
+
+        // TOML path (TUI layout.toml).
+        let toml_text = toml::to_string(&layout).expect("serialize layout to TOML");
+        let from_toml: crate::config::Layout =
+            toml::from_str(&toml_text).expect("TUI layout TOML must round-trip");
+        assert_eq!(
+            from_toml.windows, windows,
+            "TOML round-trip must preserve the windows"
+        );
+    }
+
+    /// Old configs wrote the field as `text_color`; the `alias` must still read it
+    /// into the renamed field so upgrading users don't lose their color settings.
+    #[test]
+    fn legacy_text_color_alias_still_reads() {
+        let cmd: CommandInputWidgetData =
+            toml::from_str("text_color = \"#abcdef\"").expect("legacy command_input color parses");
+        assert_eq!(cmd.input_text_color.as_deref(), Some("#abcdef"));
+
+        let hand: HandWidgetData =
+            toml::from_str("text_color = \"#fedcba\"").expect("legacy hand color parses");
+        assert_eq!(hand.hand_text_color.as_deref(), Some("#fedcba"));
+
+        let countdown: CountdownWidgetData = toml::from_str("background_color = \"#010203\"")
+            .expect("legacy countdown background color parses");
+        assert_eq!(
+            countdown.countdown_background_color.as_deref(),
+            Some("#010203")
+        );
     }
 }

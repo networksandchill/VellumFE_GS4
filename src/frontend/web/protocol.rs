@@ -115,12 +115,33 @@ struct SnapshotPayload {
     room: RoomPayload,
     hands: HandsPayload,
     indicators: StatusInfo,
+    /// Absolute vitals; omitted until the minivitals dialog reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    minivitals: Vec<crate::core::remote::RemoteVital>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_spell: Option<String>,
+    /// Group roster. Omitted when not grouped, so existing clients that do
+    /// not read it see no change on the wire.
+    #[serde(default, skip_serializing_if = "group_is_empty")]
+    group: crate::core::group::GroupState,
     rt: RtPayload,
     effects: Vec<ActiveEffectsContent>,
+    #[serde(default, skip_serializing_if = "objectives_is_empty")]
+    objectives: crate::data::ObjectivesContent,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spellbook: Vec<crate::data::widget::StyledLine>,
     injuries: std::collections::HashMap<String, u8>,
+    /// Active doll variant + suppressed parts (host-resolved skin rules).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doll_variant: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    doll_hidden: Vec<String>,
     targets: Vec<RemoteTarget>,
+    /// Creature-field cards, host-placed on the 880x470 virtual stage in
+    /// draw order (see RemoteFieldCard). Kept in watch snapshots — the
+    /// /creatures page is a watch client.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    field: Vec<crate::core::remote::RemoteFieldCard>,
     entities: RemoteRoomEntities,
     portals: Vec<String>,
     char_info: RemoteCharInfo,
@@ -130,16 +151,26 @@ struct SnapshotPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     map_scene: Option<Arc<crate::core::remote::RemoteMapScene>>,
     map_state: crate::core::remote::RemoteMapState,
+    /// Scrollback. Skipped when empty so a watch snapshot does not carry an
+    /// empty array; the phone always has lines, so its wire is unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     text: Vec<SnapshotLine>,
 }
 
+/// An ungrouped character ships no group object at all, so clients that do
+/// not read it (the phone) see an unchanged wire.
+fn group_is_empty(group: &crate::core::group::GroupState) -> bool {
+    !group.is_grouped()
+}
+
+/// A character with no quest feed ships no objectives object at all, so
+/// clients that do not read it see an unchanged wire.
+fn objectives_is_empty(objectives: &crate::data::ObjectivesContent) -> bool {
+    objectives.objectives.is_empty()
+}
+
 /// First message on every connection.
-pub fn hello(
-    character: Option<String>,
-    streams: Vec<String>,
-    session: String,
-    seq: u64,
-) -> String {
+pub fn hello(character: Option<String>, streams: Vec<String>, session: String, seq: u64) -> String {
     encode(
         "hello",
         seq,
@@ -159,7 +190,25 @@ pub fn snapshot(
     mode: SnapshotMode,
     seq: u64,
 ) -> String {
-    let payload = SnapshotPayload {
+    snapshot_for(state, lines, mode, seq, SubscribeMode::Play)
+}
+
+/// Snapshot tailored to what the client is here for.
+///
+/// A `Watch` client gets status only. That matters at connect: the text
+/// scrollback is 300 lines PER STREAM, so a dozen live streams is a few
+/// thousand styled lines in one frame, and `map_scene` can be thousands of
+/// rooms on top. Paying that once per sibling connection -- for a display
+/// that renders no text and draws no map -- is the whole reason this mode
+/// exists.
+pub fn snapshot_for(
+    state: &RemoteStateSnapshot,
+    lines: Vec<RemoteLine>,
+    mode: SnapshotMode,
+    seq: u64,
+    sub: SubscribeMode,
+) -> String {
+    let mut payload = SnapshotPayload {
         mode,
         character: state.character.clone(),
         vitals: state.vitals.clone(),
@@ -174,15 +223,22 @@ pub fn snapshot(
             right: state.right_hand.clone(),
         },
         indicators: state.indicators.clone(),
+        minivitals: state.minivitals.clone(),
+        prepared_spell: state.prepared_spell.clone(),
+        group: state.group.clone(),
         rt: RtPayload {
             roundtime_end: state.roundtime_end,
             casttime_end: state.casttime_end,
             server_time: state.server_time,
         },
         effects: state.effects.clone(),
+        objectives: state.objectives.clone(),
         spellbook: state.spellbook.clone(),
         injuries: state.injuries.clone(),
+        doll_variant: state.doll_variant.clone(),
+        doll_hidden: state.doll_hidden.clone(),
         targets: state.targets.clone(),
+        field: state.field.clone(),
         entities: state.entities.clone(),
         portals: state.portals.clone(),
         char_info: state.char_info.clone(),
@@ -199,7 +255,33 @@ pub fn snapshot(
             })
             .collect(),
     };
+    if sub == SubscribeMode::Watch {
+        payload.strip_for_watch();
+    }
     encode("snapshot", seq, payload)
+}
+
+impl SnapshotPayload {
+    /// Everything a Watch client does not pay for, in ONE place.
+    ///
+    /// The old shape was nine inline `if watching` ternaries inside the
+    /// struct literal, which meant every FUTURE payload field shipped to
+    /// watchers by default and invisibly -- with six sibling instances, six
+    /// copies of it per connect. `watch_snapshot_key_allowlist` in the tests
+    /// fails on any new field until it is classified here or there.
+    fn strip_for_watch(&mut self) {
+        // Room identity (name + id) stays: it drives the "not with you" cue.
+        self.room.exits = Vec::new();
+        self.room.description = Vec::new();
+        self.spellbook = Vec::new();
+        self.targets = Vec::new();
+        self.entities = Default::default();
+        self.portals = Vec::new();
+        self.webui_pages = Vec::new();
+        self.map_scene = None;
+        self.map_state = Default::default();
+        self.text = Vec::new();
+    }
 }
 
 /// Encode a broadcast delta. `last_seq` is used as the envelope seq for
@@ -239,6 +321,13 @@ pub fn delta(delta: &RemoteDelta, last_seq: u64) -> String {
             },
         ),
         RemoteDelta::Indicators(status) => encode("indicators", last_seq, status.clone()),
+        RemoteDelta::Group(group) => encode("group", last_seq, group.clone()),
+        RemoteDelta::MiniVitals(vitals) => encode("minivitals", last_seq, vitals.clone()),
+        RemoteDelta::PreparedSpell(spell) => encode(
+            "prepared_spell",
+            last_seq,
+            serde_json::json!({ "spell": spell }),
+        ),
         RemoteDelta::Rt {
             roundtime_end,
             casttime_end,
@@ -270,10 +359,17 @@ pub fn delta(delta: &RemoteDelta, last_seq: u64) -> String {
         RemoteDelta::Macros(m) => macros(m, last_seq),
         RemoteDelta::Wheels(w) => wheels(w, last_seq),
         RemoteDelta::Effects(effects) => encode("effects", last_seq, effects),
+        RemoteDelta::Objectives(objectives) => encode("objectives", last_seq, objectives),
         RemoteDelta::Spells(lines) => encode("spells", last_seq, lines),
         RemoteDelta::Session(info) => encode("session", last_seq, info),
         RemoteDelta::Injuries(injuries) => encode("injuries", last_seq, injuries),
+        RemoteDelta::Doll { variant, hidden } => encode(
+            "doll",
+            last_seq,
+            serde_json::json!({ "variant": variant, "hidden": hidden }),
+        ),
         RemoteDelta::Targets(targets) => encode("targets", last_seq, targets),
+        RemoteDelta::Field(cards) => encode("field", last_seq, cards),
         RemoteDelta::Entities(entities) => encode("entities", last_seq, entities),
         RemoteDelta::Portals(portals) => encode("portals", last_seq, portals),
         RemoteDelta::CharInfo(info) => encode("charinfo", last_seq, info),
@@ -428,6 +524,25 @@ pub fn delta(delta: &RemoteDelta, last_seq: u64) -> String {
                 "saved": saved,
             }),
         ),
+        // client_id stays server-side (ws task already filtered on it).
+        RemoteDelta::LauncherSsh {
+            request_id,
+            settings,
+            public_key,
+            error,
+            saved,
+            ..
+        } => encode(
+            "launcher_ssh",
+            last_seq,
+            serde_json::json!({
+                "request_id": request_id,
+                "settings": settings,
+                "public_key": public_key,
+                "error": error,
+                "saved": saved,
+            }),
+        ),
         // Lich WebUI broadcasts. The phone renders only pages it subscribed
         // to; it drops renders for pages it hasn't opened.
         RemoteDelta::WebUiRender { page, seq, tree } => encode(
@@ -435,12 +550,16 @@ pub fn delta(delta: &RemoteDelta, last_seq: u64) -> String {
             last_seq,
             serde_json::json!({ "page": page, "seq": seq, "tree": tree }),
         ),
-        RemoteDelta::WebUiPages(pages) => {
-            encode("webui_pages", last_seq, serde_json::json!({ "pages": pages }))
-        }
-        RemoteDelta::WebUiPageClosed { page } => {
-            encode("webui_closed", last_seq, serde_json::json!({ "page": page }))
-        }
+        RemoteDelta::WebUiPages(pages) => encode(
+            "webui_pages",
+            last_seq,
+            serde_json::json!({ "pages": pages }),
+        ),
+        RemoteDelta::WebUiPageClosed { page } => encode(
+            "webui_closed",
+            last_seq,
+            serde_json::json!({ "page": page }),
+        ),
         RemoteDelta::WebUiNotice { level, text } => encode(
             "webui_notice",
             last_seq,
@@ -470,6 +589,11 @@ pub struct ProfileEntry {
     pub host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// The Lich launch command, if this profile has one (mobile cold-start).
+    /// Present tells the client this saved login will SSH-launch on connect
+    /// if the port is down; the client shows it in the edit form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_launch: Option<String>,
 }
 
 /// Saved-profile list; direct reply to a `get_profiles` request.
@@ -480,7 +604,10 @@ pub fn profiles(list: &[ProfileEntry], seq: u64) -> String {
 /// Mask an account name for display: first two characters + asterisks.
 pub fn mask_account(account: &str) -> String {
     let visible: String = account.chars().take(2).collect();
-    format!("{visible}{}", "*".repeat(account.chars().count().saturating_sub(2)))
+    format!(
+        "{visible}{}",
+        "*".repeat(account.chars().count().saturating_sub(2))
+    )
 }
 
 /// Macro definitions; sent on connect and after `.reloadmacros`.
@@ -500,11 +627,77 @@ pub fn denied() -> String {
     encode("denied", 0, serde_json::json!({}))
 }
 
+/// What a connected client is here to do.
+///
+/// These are two different jobs, not a volume knob. `Play` is the phone
+/// client: the text stream IS the game, so it needs scrollback, room prose,
+/// the map, and everything else. `Watch` is a status observer -- the
+/// multi-account display -- which never renders a line of game text and would
+/// otherwise pay for the full feed once per sibling connection.
+///
+/// `Play` is the default precisely because a client that does not ask is the
+/// phone, which shipped before this existed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SubscribeMode {
+    /// Everything. The default.
+    #[default]
+    Play,
+    /// Status only: no text scrollback, no map, no room prose, no spellbook.
+    Watch,
+}
+
+impl SubscribeMode {
+    fn from_wire(s: &str) -> Self {
+        match s {
+            "watch" => Self::Watch,
+            // Unknown modes fall back to the full feed rather than silently
+            // starving a client of the data it came for.
+            _ => Self::Play,
+        }
+    }
+
+    /// Whether a delta is worth sending to a client in this mode.
+    ///
+    /// Watchers get the status set and nothing else. Addressed request/reply
+    /// deltas are filtered separately by client id, so they are not listed.
+    pub fn wants(&self, delta: &crate::core::remote::RemoteDelta) -> bool {
+        use crate::core::remote::RemoteDelta as D;
+        match self {
+            Self::Play => true,
+            Self::Watch => matches!(
+                delta,
+                D::Vitals(_)
+                    // Room identity drives the card's "not with you" cue; the
+                    // server slims the prose out of the delta for watchers
+                    // before encoding, so this ships name + id, not the
+                    // description.
+                    | D::Room { .. }
+                    | D::MiniVitals(_)
+                    | D::PreparedSpell(_)
+                    | D::Indicators(_)
+                    | D::Group(_)
+                    | D::Rt { .. }
+                    | D::Injuries(_)
+                    | D::CharInfo(_)
+                    | D::Effects(_)
+                    | D::Objectives(_)
+                    | D::Hands { .. }
+                    | D::Doll { .. }
+                    | D::Field(_)
+                    | D::Session(_)
+            ),
+        }
+    }
+}
+
 /// Messages a client may send. Unknown types are ignored (forward compat).
 #[derive(Debug, PartialEq)]
 pub enum ClientMessage {
     /// Pairing token; must be the first message on every connection.
     Auth { token: String },
+    /// Declare what this connection is for. Optional; absent means `Play`,
+    /// which is what every pre-existing client implies.
+    Subscribe { mode: SubscribeMode },
     /// A typed command destined for the game (or a dot-command).
     Cmd { text: String },
     /// Resume request with the highest text seq the client has rendered
@@ -563,6 +756,9 @@ pub enum ClientMessage {
         /// Set (both) for a Lich attach instead of a direct eAccess login.
         lich_host: Option<String>,
         lich_port: Option<u16>,
+        /// Lich launch command (mobile cold-start): SSH-launch if the port is
+        /// down before attaching. Only meaningful with a Lich target.
+        custom_launch: Option<String>,
     },
     /// End the session and suppress reconnection (headless runtime only).
     Disconnect,
@@ -570,6 +766,17 @@ pub enum ClientMessage {
     GetProfiles,
     /// Delete a saved profile (and its stored password if unshared).
     DeleteProfile { name: String },
+    /// Read the SSH-launcher settings (user/host/port/OS + key state).
+    LauncherSshGet { request_id: u64 },
+    /// Write the SSH-launcher settings; `generate_key` mints a fresh key.
+    LauncherSshPut {
+        request_id: u64,
+        user: String,
+        host: String,
+        port: u16,
+        remote_os: String,
+        generate_key: bool,
+    },
     /// Read a whitelisted config file (settings sheet editor).
     ConfigGet { request_id: u64, file: String },
     /// Validate + write a whitelisted config file, then hot-reload.
@@ -688,6 +895,18 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
             let seq = msg.d.get("seq")?.as_u64()?;
             Some(ClientMessage::Resume { seq })
         }
+        "subscribe" => {
+            // A missing or unrecognized mode means the full feed, so a
+            // malformed subscribe degrades to today's behavior rather than
+            // leaving a client with no data.
+            let mode = msg
+                .d
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .map(SubscribeMode::from_wire)
+                .unwrap_or_default();
+            Some(ClientMessage::Subscribe { mode })
+        }
         "link_tap" => {
             let request_id = msg.d.get("request_id")?.as_u64()?;
             let exist_id = msg.d.get("exist_id")?.as_str()?.to_string();
@@ -737,9 +956,16 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
         }
         "macro_save" => {
             let label = msg.d.get("label")?.as_str()?.trim().to_string();
-            let insert = msg.d.get("insert").and_then(|v| v.as_bool()).unwrap_or(false);
+            let insert = msg
+                .d
+                .get("insert")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let command = trim_macro_command(
-                msg.d.get("command").and_then(|v| v.as_str()).unwrap_or_default(),
+                msg.d
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default(),
                 insert,
             );
             let options: Vec<crate::config::MacroOption> = msg
@@ -751,8 +977,7 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
                         .iter()
                         .filter_map(|o| {
                             let label = o.get("label")?.as_str()?.trim().to_string();
-                            let insert =
-                                o.get("insert").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let insert = o.get("insert").and_then(|v| v.as_bool()).unwrap_or(false);
                             let command = trim_macro_command(o.get("command")?.as_str()?, insert);
                             if label.is_empty() || command.is_empty() {
                                 return None;
@@ -760,7 +985,10 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
                             Some(crate::config::MacroOption {
                                 label,
                                 command,
-                                confirm: o.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false),
+                                confirm: o
+                                    .get("confirm")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
                                 insert,
                             })
                         })
@@ -772,15 +1000,26 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
             if label.is_empty() || (command.is_empty() && options.is_empty()) {
                 return None;
             }
-            let original = msg.d.get("original").filter(|v| !v.is_null()).and_then(|o| {
-                Some((opt_str(o.get("group")), o.get("label")?.as_str()?.to_string()))
-            });
+            let original = msg
+                .d
+                .get("original")
+                .filter(|v| !v.is_null())
+                .and_then(|o| {
+                    Some((
+                        opt_str(o.get("group")),
+                        o.get("label")?.as_str()?.to_string(),
+                    ))
+                });
             Some(ClientMessage::MacroSave {
                 group: opt_str(msg.d.get("group")),
                 label,
                 command,
                 color: opt_str(msg.d.get("color")),
-                confirm: msg.d.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false),
+                confirm: msg
+                    .d
+                    .get("confirm")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
                 insert,
                 options,
                 original,
@@ -837,6 +1076,7 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
                 profile_name: opt_str(msg.d.get("profile_name")),
                 lich_host,
                 lich_port,
+                custom_launch: lich.then(|| opt_str(msg.d.get("custom_launch"))).flatten(),
             })
         }
         "map_locations" => {
@@ -853,6 +1093,37 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
         }
         "disconnect" => Some(ClientMessage::Disconnect),
         "get_profiles" => Some(ClientMessage::GetProfiles),
+        "launcher_ssh_get" => {
+            let request_id = msg.d.get("request_id")?.as_u64()?;
+            Some(ClientMessage::LauncherSshGet { request_id })
+        }
+        "launcher_ssh_put" => {
+            let request_id = msg.d.get("request_id")?.as_u64()?;
+            let user = opt_str(msg.d.get("user")).unwrap_or_default();
+            let host = opt_str(msg.d.get("host")).unwrap_or_default();
+            // Port may arrive as number or text; default to 22.
+            let port = match msg.d.get("port") {
+                Some(v) if v.is_u64() => v.as_u64().and_then(|p| u16::try_from(p).ok()),
+                Some(v) => v.as_str().and_then(|s| s.trim().parse::<u16>().ok()),
+                None => None,
+            }
+            .unwrap_or(22);
+            let remote_os =
+                opt_str(msg.d.get("remote_os")).unwrap_or_else(|| "windows".to_string());
+            let generate_key = msg
+                .d
+                .get("generate_key")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Some(ClientMessage::LauncherSshPut {
+                request_id,
+                user,
+                host,
+                port,
+                remote_os,
+                generate_key,
+            })
+        }
         "config_get" => {
             let request_id = msg.d.get("request_id")?.as_u64()?;
             let file = msg.d.get("file")?.as_str()?.to_string();
@@ -905,7 +1176,11 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
                 key,
                 value,
                 scope,
-                clear: msg.d.get("clear").and_then(|v| v.as_bool()).unwrap_or(false),
+                clear: msg
+                    .d
+                    .get("clear")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             })
         }
         "streams_get" => {
@@ -970,7 +1245,11 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
             let page = msg.d.get("page")?.as_str()?.to_string();
             let cid = msg.d.get("cid")?.as_str()?.to_string();
             // value is component-specific; null is valid (button clicks).
-            let value = msg.d.get("value").cloned().unwrap_or(serde_json::Value::Null);
+            let value = msg
+                .d
+                .get("value")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
             Some(ClientMessage::WebUiEvent { page, cid, value })
         }
         "highlight_delete" => {
@@ -995,6 +1274,233 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
 mod tests {
     use super::*;
     use crate::data::widget::TextSegment;
+
+    fn snap_json(sub: SubscribeMode, state: &RemoteStateSnapshot) -> serde_json::Value {
+        let lines = vec![RemoteLine {
+            seq: 1,
+            stream: "main".to_string(),
+            line: Arc::new(crate::data::widget::StyledLine {
+                segments: vec![TextSegment::plain("You see a rock.")],
+                stream: "main".to_string(),
+                timestamp: None,
+            }),
+        }];
+        let raw = snapshot_for(state, lines, SnapshotMode::Full, 1, sub);
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        v["d"].clone()
+    }
+
+    /// The mechanical guard behind strip_for_watch: a watch snapshot built
+    /// from a FULLY populated state must serialize only allowlisted keys.
+    /// Adding a field to SnapshotPayload fails this test until the field is
+    /// classified -- either stripped for watchers or added here on purpose.
+    /// Without it, every new payload field shipped to watchers by default,
+    /// invisibly, times one copy per sibling instance per connect.
+    #[test]
+    fn watch_snapshot_key_allowlist() {
+        let mut state = RemoteStateSnapshot::default();
+        // Populate every bulk field so a leak cannot hide behind
+        // skip_serializing_if on an empty default.
+        state.room_name = Some("Town Square".to_string());
+        state.room_id = Some("1".to_string());
+        state.exits = vec!["north".to_string()];
+        state.room_description = vec![crate::data::widget::StyledLine {
+            segments: vec![TextSegment::plain("prose")],
+            stream: "main".to_string(),
+            timestamp: None,
+        }];
+        state.spellbook = state.room_description.clone();
+        state.portals = vec!["portal".to_string()];
+        state.field = vec![crate::core::remote::RemoteFieldCard {
+            id: "123".to_string(),
+            noun: "kobold".to_string(),
+            name: "a kobold".to_string(),
+            ..Default::default()
+        }];
+        state.webui_pages = Vec::new();
+        state.prepared_spell = Some("Spirit Warding I".to_string());
+
+        let lines = vec![RemoteLine {
+            seq: 1,
+            stream: "main".to_string(),
+            line: Arc::new(crate::data::widget::StyledLine {
+                segments: vec![TextSegment::plain("scrollback")],
+                stream: "main".to_string(),
+                timestamp: None,
+            }),
+        }];
+        let raw = snapshot_for(&state, lines, SnapshotMode::Full, 1, SubscribeMode::Watch);
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("json");
+        let allowed = [
+            "mode",
+            "character",
+            "vitals",
+            "room",
+            "hands",
+            "indicators",
+            "minivitals",
+            "prepared_spell",
+            "group",
+            "rt",
+            "effects",
+            "injuries",
+            "doll_variant",
+            "doll_hidden",
+            "targets",
+            // Deliberate: the /creatures page is a watch client; cards are
+            // small (no art on the wire) and are its whole reason to exist.
+            "field",
+            "entities",
+            "portals",
+            "char_info",
+            "session",
+            "map_state",
+        ];
+        for key in v["d"].as_object().expect("object").keys() {
+            assert!(
+                allowed.contains(&key.as_str()),
+                "unclassified snapshot field shipped to watchers: {key} --                  strip it in strip_for_watch or allowlist it deliberately"
+            );
+        }
+        // And the stripped bulk stays stripped.
+        assert!(v["d"].get("text").is_none());
+        assert!(v["d"].get("map_scene").is_none());
+        assert!(v["d"]["room"].get("description").is_none());
+    }
+
+    #[test]
+    fn parse_subscribe_defaults_to_play() {
+        assert_eq!(
+            parse_client_message(r#"{"t":"subscribe","d":{"mode":"watch"}}"#),
+            Some(ClientMessage::Subscribe {
+                mode: SubscribeMode::Watch
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"t":"subscribe","d":{"mode":"play"}}"#),
+            Some(ClientMessage::Subscribe {
+                mode: SubscribeMode::Play
+            })
+        );
+        // A malformed or unknown mode degrades to the full feed rather than
+        // starving the client of the data it came for.
+        assert_eq!(
+            parse_client_message(r#"{"t":"subscribe","d":{"mode":"nonsense"}}"#),
+            Some(ClientMessage::Subscribe {
+                mode: SubscribeMode::Play
+            })
+        );
+        assert_eq!(
+            parse_client_message(r#"{"t":"subscribe","d":{}}"#),
+            Some(ClientMessage::Subscribe {
+                mode: SubscribeMode::Play
+            })
+        );
+    }
+
+    /// The phone client predates `subscribe`, so a connection that never
+    /// sends one must get byte-identical output to before this existed.
+    #[test]
+    fn play_mode_snapshot_still_carries_everything() {
+        let state = RemoteStateSnapshot::default();
+        let d = snap_json(SubscribeMode::Play, &state);
+
+        assert!(d.get("text").is_some(), "scrollback must ship");
+        assert_eq!(d["text"].as_array().expect("array").len(), 1);
+        assert!(d.get("targets").is_some());
+        assert!(d.get("entities").is_some());
+        assert!(d.get("map_state").is_some());
+    }
+
+    /// A watcher pays for none of the bulk. This is the whole point of the
+    /// mode: 300 lines PER STREAM at connect, times one connection per
+    /// sibling character, for a display that renders no text.
+    #[test]
+    fn watch_mode_snapshot_drops_text_and_map() {
+        let state = RemoteStateSnapshot::default();
+        let d = snap_json(SubscribeMode::Watch, &state);
+
+        assert!(d.get("text").is_none(), "scrollback must not ship");
+        assert!(d.get("map_scene").is_none(), "map scene must not ship");
+        assert!(
+            d["spellbook"].as_array().map_or(true, |a| a.is_empty()),
+            "spellbook must not ship"
+        );
+
+        // ...but the status a watcher exists to show is all still there.
+        assert!(d.get("vitals").is_some());
+        assert!(d.get("indicators").is_some());
+        assert!(d.get("injuries").is_some());
+        assert!(d.get("rt").is_some());
+        assert!(d.get("char_info").is_some());
+    }
+
+    /// A watcher still wants to know WHERE a character is -- that drives the
+    /// "different room" cue -- but not the prose describing it.
+    #[test]
+    fn watch_mode_keeps_room_identity_without_prose() {
+        let mut state = RemoteStateSnapshot::default();
+        state.room_name = Some("Town Square".to_string());
+        state.room_id = Some("12345".to_string());
+        state.exits = vec!["north".to_string()];
+
+        let d = snap_json(SubscribeMode::Watch, &state);
+        assert_eq!(d["room"]["name"], "Town Square");
+        assert_eq!(d["room"]["id"], "12345");
+        // `description` is skipped when empty, so it drops out of the JSON
+        // entirely rather than shipping an empty array.
+        assert!(
+            d["room"].get("description").is_none(),
+            "room prose must not ship to a watcher: {}",
+            d["room"]
+        );
+
+        // Play mode still carries the prose for the same state.
+        let mut with_prose = RemoteStateSnapshot::default();
+        with_prose.room_name = Some("Town Square".to_string());
+        with_prose.room_description = vec![crate::data::widget::StyledLine {
+            segments: vec![TextSegment::plain("A wide plaza.")],
+            stream: "main".to_string(),
+            timestamp: None,
+        }];
+        let d = snap_json(SubscribeMode::Play, &with_prose);
+        assert!(d["room"].get("description").is_some());
+    }
+
+    #[test]
+    fn watch_mode_delta_filter_keeps_status_drops_bulk() {
+        use crate::core::remote::RemoteDelta as D;
+
+        let watch = SubscribeMode::Watch;
+        let play = SubscribeMode::Play;
+
+        let text = D::Text(RemoteLine {
+            seq: 1,
+            stream: "main".to_string(),
+            line: Arc::new(crate::data::widget::StyledLine {
+                segments: vec![TextSegment::plain("x")],
+                stream: "main".to_string(),
+                timestamp: None,
+            }),
+        });
+        assert!(!watch.wants(&text), "text is the bulk of the feed");
+        assert!(play.wants(&text), "the phone needs it -- it IS the game");
+
+        let vitals = D::Vitals(Default::default());
+        assert!(watch.wants(&vitals));
+        assert!(play.wants(&vitals));
+
+        let group = D::Group(Default::default());
+        assert!(watch.wants(&group), "grouping is what the display shows");
+
+        let indicators = D::Indicators(Default::default());
+        assert!(watch.wants(&indicators));
+
+        // Play mode is unfiltered by construction.
+        let spells = D::Spells(Vec::new());
+        assert!(!watch.wants(&spells));
+        assert!(play.wants(&spells));
+    }
 
     #[test]
     fn parse_client_cmd_and_resume() {
@@ -1047,6 +1553,7 @@ mod tests {
                 profile_name: None,
                 lich_host: None,
                 lich_port: None,
+                custom_launch: None,
             })
         );
         // Inline credentials with save.
@@ -1064,6 +1571,7 @@ mod tests {
                 profile_name: Some("Testy".to_string()),
                 lich_host: None,
                 lich_port: None,
+                custom_launch: None,
             })
         );
         // Neither a profile nor complete inline credentials → rejected.
@@ -1088,9 +1596,39 @@ mod tests {
                     profile_name: None,
                     lich_host: Some("100.64.0.7".to_string()),
                     lich_port: Some(8000),
+                    custom_launch: None,
                 })
             );
         }
+        // Lich attach with a launch command (mobile cold-start): the command
+        // rides the connect and only parses in lich mode.
+        assert_eq!(
+            parse_client_message(
+                r#"{"t":"connect","d":{"mode":"lich","host":"100.64.0.7","port":8001,"custom_launch":"rubyw lich.rbw --detachable-client=8001"}}"#
+            ),
+            Some(ClientMessage::Connect {
+                profile: None,
+                account: None,
+                password: None,
+                character: None,
+                game: None,
+                save_password: false,
+                profile_name: None,
+                lich_host: Some("100.64.0.7".to_string()),
+                lich_port: Some(8001),
+                custom_launch: Some("rubyw lich.rbw --detachable-client=8001".to_string()),
+            })
+        );
+        // A launch command in DIRECT mode is ignored (lich-only).
+        assert!(matches!(
+            parse_client_message(
+                r#"{"t":"connect","d":{"account":"ACCT","character":"Testy","custom_launch":"x"}}"#
+            ),
+            Some(ClientMessage::Connect {
+                custom_launch: None,
+                ..
+            })
+        ));
         // Lich mode without a complete target or profile → rejected.
         assert_eq!(
             parse_client_message(r#"{"t":"connect","d":{"mode":"lich","host":"pc.local"}}"#),
@@ -1099,7 +1637,10 @@ mod tests {
         // Lich mode by saved profile name alone is fine.
         assert!(matches!(
             parse_client_message(r#"{"t":"connect","d":{"mode":"lich","profile":"Home"}}"#),
-            Some(ClientMessage::Connect { profile: Some(_), .. })
+            Some(ClientMessage::Connect {
+                profile: Some(_),
+                ..
+            })
         ));
         assert_eq!(
             parse_client_message(r#"{"t":"disconnect","d":{}}"#),
@@ -1374,7 +1915,10 @@ mod tests {
         assert_eq!(json["d"]["streams"][0]["id"], "bounty");
         assert_eq!(json["d"]["windows"][1], "thoughts");
         assert_eq!(json["d"]["fallback"], "main");
-        assert!(json["d"].get("client_id").is_none(), "client_id stays server-side");
+        assert!(
+            json["d"].get("client_id").is_none(),
+            "client_id stays server-side"
+        );
 
         // Put reply: no catalog, echoes the stream, carries saved/error.
         let d = RemoteDelta::Streams {
@@ -1446,6 +1990,7 @@ mod tests {
                 has_password: true,
                 host: None,
                 port: None,
+                custom_launch: None,
             },
             ProfileEntry {
                 name: "Home Lich".to_string(),
@@ -1456,6 +2001,7 @@ mod tests {
                 has_password: false,
                 host: Some("100.64.0.7".to_string()),
                 port: Some(8000),
+                custom_launch: Some("rubyw lich.rbw --detachable-client=8000".to_string()),
             },
         ];
         let json: serde_json::Value = serde_json::from_str(&profiles(&list, 9)).unwrap();
@@ -1465,9 +2011,15 @@ mod tests {
         assert_eq!(json["d"]["list"][0]["mode"], "direct");
         // Direct entries omit the Lich target fields entirely.
         assert!(json["d"]["list"][0].get("host").is_none());
+        assert!(json["d"]["list"][0].get("custom_launch").is_none());
         assert_eq!(json["d"]["list"][1]["mode"], "lich");
         assert_eq!(json["d"]["list"][1]["host"], "100.64.0.7");
         assert_eq!(json["d"]["list"][1]["port"], 8000);
+        // The launch command is exposed so the client can show/edit it.
+        assert_eq!(
+            json["d"]["list"][1]["custom_launch"],
+            "rubyw lich.rbw --detachable-client=8000"
+        );
     }
 
     #[test]

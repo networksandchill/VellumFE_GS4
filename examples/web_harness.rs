@@ -124,7 +124,10 @@ async fn main() {
         ];
         config.controller_wheels.insert(
             "spells".into(),
-            vec![slice("prep 101", "prep 101", None), slice("cast", "cast", None)],
+            vec![
+                slice("prep 101", "prep 101", None),
+                slice("cast", "cast", None),
+            ],
         );
         // Give the spells wheel a per-wheel aim-stick override so the
         // wheel_stick payload is exercised end-to-end.
@@ -148,7 +151,9 @@ async fn main() {
     sink.push_text(
         "main",
         std::sync::Arc::new(StyledLine {
-            segments: vec![TextSegment::plain("[web_harness] ready — no game connected]")],
+            segments: vec![TextSegment::plain(
+                "[web_harness] ready — no game connected]",
+            )],
             stream: "main".to_string(),
             timestamp: None,
         }),
@@ -194,16 +199,30 @@ async fn main() {
             });
             edges.push(edge(2, i, 2, i + 1, 0, None, None, None));
         }
-        rooms.push(RemoteMapRoom { i: 300, x: 7, y: 0, e: false });
+        rooms.push(RemoteMapRoom {
+            i: 300,
+            x: 7,
+            y: 0,
+            e: false,
+        });
         edges.push(edge(4, 0, 7, 0, 1, Some("go gate"), None, None));
-        rooms.push(RemoteMapRoom { i: 400, x: 0, y: 6, e: false });
+        rooms.push(RemoteMapRoom {
+            i: 400,
+            x: 0,
+            y: 6,
+            e: false,
+        });
         edges.push(edge(0, 0, 0, 6, 2, None, Some(100), Some(400)));
         let scene = std::sync::Arc::new(RemoteMapScene {
             location: "Harness Town".into(),
             sheet: "outdoor".into(),
             rooms,
             edges,
-            labels: vec![RemoteMapLabel { x: 2, y: 1, t: "The Grid".into() }],
+            labels: vec![RemoteMapLabel {
+                x: 2,
+                y: 1,
+                t: "The Grid".into(),
+            }],
         });
         let mut snap = RemoteStateSnapshot::default();
         // Scripted wounds/scars so the status drawer's injury doll has
@@ -240,6 +259,57 @@ async fn main() {
             // Portal commands for the dynamic "portals" wheel (also used
             // by the wheel_pick resolver below, like AppCore's).
             snap.portals = scripted_portals();
+        }
+        // Creature-field cards for /creatures, placed by the REAL solver so
+        // the harness exercises actual placement, not hand-picked rects.
+        {
+            use vellum_fe::core::creature_cards::solver::{CardSize, CreatureField};
+            use vellum_fe::core::remote::RemoteFieldCard;
+            let mut cf = CreatureField::default();
+            cf.arrive("111", CardSize::default(), CardSize::default());
+            let boss = CardSize::new(0.78, 1.52);
+            cf.arrive("222", boss, CardSize::new(1.37, 0.53)); // boss-sized
+            let spider = CardSize::new(0.92, 0.60);
+            cf.arrive("555", spider, CardSize::new(0.92, 0.42)); // low, wide
+            let meta = |id: &str| match id {
+                "111" => (
+                    "hog",
+                    "a muddy hog",
+                    vec!["stunned".to_string()],
+                    false,
+                    false,
+                ),
+                "222" => ("kobold", "a kobold", vec![], true, true), // boss + current
+                _ => (
+                    "spider",
+                    "a dusky spider",
+                    vec!["webbed".to_string()],
+                    false,
+                    false,
+                ),
+            };
+            snap.field = cf
+                .draw_order()
+                .iter()
+                .map(|&i| {
+                    let u = &cf.units()[i];
+                    let r = cf.rect(u);
+                    let (fx, fy) = cf.foot(u);
+                    let (noun, name, statuses, boss, current) = meta(&u.members[0]);
+                    RemoteFieldCard {
+                        id: u.members[0].clone(),
+                        noun: noun.into(),
+                        name: name.into(),
+                        rect: [r.x0, r.y0, r.x1, r.y1],
+                        foot: [fx, fy],
+                        dead: false,
+                        boss,
+                        current,
+                        statuses,
+                        lift: None,
+                    }
+                })
+                .collect();
         }
         // Scripted room name + description prose so the status drawer's Room
         // section has a "look" to render, and a spellbook so the Spells
@@ -298,7 +368,11 @@ async fn main() {
                 total: 47,
                 eta: "1:04".into(),
             }),
-            ghosts: vec![RemoteGhostNode { x: 3, y: -1, cur: false }],
+            ghosts: vec![RemoteGhostNode {
+                x: 3,
+                y: -1,
+                cur: false,
+            }],
             ghost_edges: vec![RemoteGhostEdge {
                 x1: 3,
                 y1: 0,
@@ -691,12 +765,25 @@ async fn main() {
                 // Echo which sections the phone sent so a save round-trip is
                 // visible on stdout (the highlight/colors editors send the
                 // whole ColorConfig back).
-                let sections: Vec<&str> = ["presets", "prompt_colors", "ui", "spell_colors", "color_palette"]
-                    .into_iter()
-                    .filter(|k| colors.get(*k).is_some())
-                    .collect();
+                let sections: Vec<&str> = [
+                    "presets",
+                    "prompt_colors",
+                    "ui",
+                    "spell_colors",
+                    "color_palette",
+                ]
+                .into_iter()
+                .filter(|k| colors.get(*k).is_some())
+                .collect();
                 println!("EVENT colors_put: scope={scope:?} sections={sections:?} body={colors}");
-                sink.push_colors(client_id, request_id, scope, serde_json::Value::Null, None, true);
+                sink.push_colors(
+                    client_id,
+                    request_id,
+                    scope,
+                    serde_json::Value::Null,
+                    None,
+                    true,
+                );
             }
             RemoteEvent::TouchWheelGet {
                 client_id,
@@ -813,9 +900,7 @@ async fn main() {
                     options,
                     ..Default::default()
                 };
-                let original = original
-                    .as_ref()
-                    .map(|(g, l)| (g.as_deref(), l.as_str()));
+                let original = original.as_ref().map(|(g, l)| (g.as_deref(), l.as_str()));
                 local.upsert_button(group.as_deref(), button, original);
                 sink.set_macros(&MacrosConfig::merge(base.clone(), local.clone()));
             }

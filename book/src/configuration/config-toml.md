@@ -170,7 +170,8 @@ speak_main = false              # Usually too noisy
 
 The three `speak_*` toggles are classic shortcuts for main/thoughts/speech.
 Any other window can opt in per-window: the "speak new lines" checkbox in
-its window editor (`tts_speak` in [layout.toml](./layout-toml.md)).
+its right-click menu (TUI: window editor; `tts_speak` in
+[layout.toml](./layout-toml.md)).
 
 TTS queue navigation keys are bound in [keybinds.toml](./keybinds-toml.md)
 (defaults: `Ctrl+Alt+arrows`, `F7`–`F11`).
@@ -315,3 +316,16 @@ script:
 ```ruby
 puts "<vellumTimer id='dark-cataclyst' value='#{Time.now.to_i + 90}'/>"
 ```
+
+### Script-driven images: `<vellumImg>`
+
+Lich scripts can float a real image into a text window, with the text
+wrapping around it:
+
+```ruby
+_respond "<compDef id='sprite' src='sunset' rows='4' align='left'/>"
+```
+
+Art lives in `~/.vellum-fe/global/images/inline/`. See
+[Inline Images](../customization/inline-images.md) for the full tag
+reference, room-window examples, and supported formats.

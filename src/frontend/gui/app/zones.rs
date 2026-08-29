@@ -142,11 +142,136 @@ fn press_became_drag(
         return true;
     }
     match (press_origin, pointer_pos) {
-        (Some(origin), Some(current)) => {
-            (current - origin).length() > PRESS_DRAG_THRESHOLD
-        }
+        (Some(origin), Some(current)) => (current - origin).length() > PRESS_DRAG_THRESHOLD,
         _ => false,
     }
+}
+
+/// Radius (points) of the resize-grab ring extending outside a window's frame.
+const RESIZE_GRAB: f32 = 6.0;
+
+/// Whether egui is dragging one of this window's edge/corner resize handles
+/// right now. The handles are real widgets — egui's window.rs registers them
+/// as `Id::new(layer_id).with("edge_drag").with(<side>)` — so
+/// `Context::dragged_id` names the grabbed one exactly. This replaced a
+/// press-proximity ring test (press within 6px of the frame counts as a
+/// resize), which also fired on a stationary CONTENT click near an edge and
+/// relaxed the size pin on a press that never touched a handle.
+///
+/// The pin can't rely on observed size divergence for this: while pinned,
+/// egui reports the pinned size every frame, no change is ever seen, and a
+/// shrink deadlocks (grow-only). The handle widgets exist regardless of the
+/// pin, so this signal fires even while the size is held fixed.
+fn resize_handle_dragged(ctx: &egui::Context, layer_id: egui::LayerId) -> bool {
+    let Some(dragged) = ctx.dragged_id() else {
+        return false;
+    };
+    let base = egui::Id::new(layer_id).with("edge_drag");
+    [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "left_bottom",
+        "right_bottom",
+        "left_top",
+        "right_top",
+    ]
+    .into_iter()
+    .any(|side| dragged == base.with(side))
+}
+
+/// Geometry of a skinned title bar within a window's rect: the full bar band
+/// (a `height`-tall strip across the top) and the caption area within it.
+/// There is no skinned close button — windows hide via the Windows menu /
+/// right-click, like the layout widgets. Pure so it's unit-tested
+/// independently of the render/paint path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TitleBarLayout {
+    pub bar: egui::Rect,
+    pub caption: egui::Rect,
+}
+
+pub(super) fn titlebar_layout(window_rect: egui::Rect, height: f32) -> TitleBarLayout {
+    // The band spans the FULL window width, flush to the top and both side
+    // edges, so it reads as part of the window chrome (no gap where the
+    // window background would show through). The frame's nine-slice paints
+    // over the corners afterward, edging it.
+    let bar = egui::Rect::from_min_max(
+        window_rect.min,
+        egui::pos2(window_rect.right(), window_rect.top() + height.max(1.0)),
+    );
+    let pad = 2.0;
+    let caption = egui::Rect::from_min_max(
+        egui::pos2(bar.left() + pad, bar.top()),
+        egui::pos2(bar.right() - pad, bar.bottom()),
+    );
+    TitleBarLayout { bar, caption }
+}
+
+/// Whether a press at `press_origin` engages `initial_rect`: inside the
+/// window's 12px interaction ring. Pure half of the render loop's
+/// `engaging_press` — the pre-show latch fallback for a first-frame press.
+fn press_engages_window(press_origin: Option<egui::Pos2>, initial_rect: egui::Rect) -> bool {
+    press_origin.is_some_and(|pos| initial_rect.expand(12.0).contains(pos))
+}
+
+/// Whether the user is actively engaging this window (drives position feed,
+/// rect tracking, and — combined with an observed drag — the size-pin relax).
+/// A locked window never engages; otherwise engagement holds while the latch
+/// is ours, or on the very press frame when no window has latched yet.
+fn window_is_engaged(
+    window_locked: bool,
+    pointer_interacting: bool,
+    already_latched: bool,
+    any_window_latched: bool,
+    engaging_press: bool,
+    just_pressed: bool,
+) -> bool {
+    !window_locked
+        && pointer_interacting
+        && (already_latched || (!any_window_latched && engaging_press && just_pressed))
+}
+
+/// Whether to relax the size pin: only once engagement has become a REAL drag
+/// (a stationary title-bar click keeps the pin so egui can't snap the window
+/// back to its remembered desired_size).
+fn should_relax_size_pin(
+    window_is_engaged: bool,
+    press_origin: Option<egui::Pos2>,
+    pointer_pos: Option<egui::Pos2>,
+    latched_and_drag_seen: bool,
+) -> bool {
+    window_is_engaged && press_became_drag(press_origin, pointer_pos, latched_and_drag_seen)
+}
+
+/// Whether this window should claim the engagement latch on a fresh press
+/// (post-show, real rendered `rect` known). True when the press is inside the
+/// window's resize ring AND this window is topmost there — or the point is
+/// over uncontested bare background (the outer half of the resize band, where
+/// `layer_id_at` reports the panel). A press over another window's area yields
+/// to that window's own claim.
+#[allow(clippy::too_many_arguments)]
+fn should_claim_latch(
+    just_pressed: bool,
+    window_locked: bool,
+    any_window_latched: bool,
+    press_origin: Option<egui::Pos2>,
+    rect: egui::Rect,
+    top_is_self: bool,
+    top_is_none: bool,
+    top_is_background: bool,
+    contested: bool,
+) -> bool {
+    if !just_pressed || window_locked || any_window_latched {
+        return false;
+    }
+    let Some(pos) = press_origin else {
+        return false;
+    };
+    let in_window = rect.expand(RESIZE_GRAB).contains(pos);
+    let topmost = top_is_self || (!contested && (top_is_none || top_is_background));
+    in_window && topmost
 }
 
 pub(super) fn effective_sidebar_gaps(zone_height: f32, items: &[(f32, f32)]) -> Vec<f32> {
@@ -166,6 +291,19 @@ pub(super) fn effective_sidebar_gaps(zone_height: f32, items: &[(f32, f32)]) -> 
         .collect()
 }
 
+/// How a shell zone occupies the screen. `Reserve` carves its slice out
+/// of the center pane (classic behavior: center windows displace/squeeze
+/// while the zone is open). `Overlay` floats the zone above the center
+/// like a Wrayth-style drawer — the center layout never moves; the
+/// covered strip is occluded until the drawer closes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum ZoneDisplayMode {
+    #[default]
+    Reserve,
+    Overlay,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct ShellLayoutSnapshot {
@@ -179,6 +317,29 @@ pub(super) struct ShellLayoutSnapshot {
     pub(super) footer_visible: bool,
     pub(super) left_sidebar_collapsed: bool,
     pub(super) right_sidebar_collapsed: bool,
+    // Per-zone display mode; serde default (= Reserve) keeps every
+    // pre-mode layout byte-compatible with today's behavior.
+    pub(super) header_mode: ZoneDisplayMode,
+    pub(super) footer_mode: ZoneDisplayMode,
+    pub(super) left_sidebar_mode: ZoneDisplayMode,
+    pub(super) right_sidebar_mode: ZoneDisplayMode,
+    // Backdrop opacity for a zone in OVERLAY mode: 1.0 = today's solid
+    // panel, 0.0 = fully see-through so the drawer reads as a HUD over the
+    // center pane. Ignored in Reserve mode, where there is nothing behind
+    // the zone to reveal. serde default (= 1.0) keeps every existing layout
+    // pixel-identical.
+    #[serde(default = "serde_default_opacity")]
+    pub(super) header_opacity: f32,
+    #[serde(default = "serde_default_opacity")]
+    pub(super) footer_opacity: f32,
+    #[serde(default = "serde_default_opacity")]
+    pub(super) left_sidebar_opacity: f32,
+    #[serde(default = "serde_default_opacity")]
+    pub(super) right_sidebar_opacity: f32,
+}
+
+const fn serde_default_opacity() -> f32 {
+    1.0
 }
 
 const fn serde_default_true() -> bool {
@@ -197,6 +358,14 @@ impl Default for ShellLayoutSnapshot {
             footer_visible: false,
             left_sidebar_collapsed: true,
             right_sidebar_collapsed: true,
+            header_mode: ZoneDisplayMode::default(),
+            footer_mode: ZoneDisplayMode::default(),
+            left_sidebar_mode: ZoneDisplayMode::default(),
+            right_sidebar_mode: ZoneDisplayMode::default(),
+            header_opacity: 1.0,
+            footer_opacity: 1.0,
+            left_sidebar_opacity: 1.0,
+            right_sidebar_opacity: 1.0,
         }
     }
 }
@@ -217,13 +386,74 @@ impl ShellLayoutSnapshot {
         self.right_sidebar_width = self.right_sidebar_width.clamp(220.0, 700.0);
     }
 
-    /// Per-frame sanitize: range clamps plus the small-window guard that
-    /// keeps expanded sidebars from swallowing the center.
-    pub(super) fn sanitize(&mut self, center_width: f32) {
+    /// The display mode for a zone (Center is always Reserve — it IS the
+    /// reserved surface).
+    pub(super) fn zone_mode(&self, zone: GuiShellZone) -> ZoneDisplayMode {
+        match zone {
+            GuiShellZone::Header => self.header_mode,
+            GuiShellZone::Footer => self.footer_mode,
+            GuiShellZone::LeftSidebar => self.left_sidebar_mode,
+            GuiShellZone::RightSidebar => self.right_sidebar_mode,
+            GuiShellZone::Center => ZoneDisplayMode::Reserve,
+        }
+    }
+
+    /// Overlay backdrop opacity for a zone, clamped to a sane range. The
+    /// center is the reserved surface and always paints solid.
+    pub(super) fn zone_opacity(&self, zone: GuiShellZone) -> f32 {
+        let raw = match zone {
+            GuiShellZone::Header => self.header_opacity,
+            GuiShellZone::Footer => self.footer_opacity,
+            GuiShellZone::LeftSidebar => self.left_sidebar_opacity,
+            GuiShellZone::RightSidebar => self.right_sidebar_opacity,
+            GuiShellZone::Center => 1.0,
+        };
+        // A NaN or out-of-range value from a hand-edited layout must not
+        // make a zone invisible-and-unrecoverable; fall back to solid.
+        if raw.is_finite() {
+            raw.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    pub(super) fn set_zone_opacity(&mut self, zone: GuiShellZone, opacity: f32) {
+        let opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        match zone {
+            GuiShellZone::Header => self.header_opacity = opacity,
+            GuiShellZone::Footer => self.footer_opacity = opacity,
+            GuiShellZone::LeftSidebar => self.left_sidebar_opacity = opacity,
+            GuiShellZone::RightSidebar => self.right_sidebar_opacity = opacity,
+            GuiShellZone::Center => {}
+        }
+    }
+
+    pub(super) fn set_zone_mode(&mut self, zone: GuiShellZone, mode: ZoneDisplayMode) {
+        match zone {
+            GuiShellZone::Header => self.header_mode = mode,
+            GuiShellZone::Footer => self.footer_mode = mode,
+            GuiShellZone::LeftSidebar => self.left_sidebar_mode = mode,
+            GuiShellZone::RightSidebar => self.right_sidebar_mode = mode,
+            GuiShellZone::Center => {}
+        }
+    }
+
+    /// Per-frame sanitize: range clamps ONLY.
+    ///
+    /// The small-window squeeze that used to live here wrote the width-aware
+    /// clamp back into the persisted `left/right_sidebar_width` every frame, so
+    /// on a narrow window the stored widths were permanently shrunk and never
+    /// sprang back (build_layout_snapshot then persisted the shrunk value on
+    /// the next drag). The squeeze is display-only and already handled on local
+    /// copies by [`squeezed_sidebar_widths`] in the shell pass — doing it here
+    /// too was both redundant and the regression the "widths never written
+    /// back" fix was meant to prevent. So sanitize now only range-clamps.
+    pub(super) fn sanitize(&mut self) {
         self.clamp_ranges();
-        let max_sidebar_width = ((center_width - 220.0).max(220.0) * 0.45).max(220.0);
-        self.left_sidebar_width = self.left_sidebar_width.min(max_sidebar_width);
-        self.right_sidebar_width = self.right_sidebar_width.min(max_sidebar_width);
     }
 }
 
@@ -242,6 +472,10 @@ pub(super) struct GuiWindowMoveState {
     pub(super) tab_key: TabKey,
     /// Stored rect at move start, restored on cancel
     pub(super) original_rect: Option<[f32; 4]>,
+    /// Anchors released at move start (a deliberate re-place, so the
+    /// preview follows the pointer on every axis); restored on cancel,
+    /// dropped on placement.
+    pub(super) original_anchors: Option<super::window_manager::WindowAnchors>,
     /// True until the first overlay frame; the menu click that started the
     /// move must not count as the placement click.
     pub(super) just_started: bool,
@@ -264,21 +498,12 @@ pub(super) struct GuiZoneDropResult {
 }
 
 impl VellumGuiApp {
-    pub(super) fn default_zone_for_tab_key(tab_key: &TabKey) -> GuiShellZone {
-        match tab_key {
-            TabKey::LeftHand | TabKey::RightHand | TabKey::SpellHand => GuiShellZone::Header,
-            TabKey::Compass
-            | TabKey::Quickbar { .. }
-            | TabKey::Indicators
-            | TabKey::Vitals
-            | TabKey::Countdown { .. }
-            | TabKey::Dashboard
-            | TabKey::Encumbrance
-            | TabKey::Experience
-            | TabKey::Perception
-            | TabKey::InjuryDoll => GuiShellZone::Footer,
-            _ => GuiShellZone::Center,
-        }
+    /// Every window defaults to Center (owner decision, 2026-08-06 fresh-
+    /// profile test): the old per-widget Header/Footer opinions pre-placed
+    /// windows into zones the user may not even have shown. The zone
+    /// dropdown remains the way to opt a window into a shell zone.
+    pub(super) fn default_zone_for_tab_key(_tab_key: &TabKey) -> GuiShellZone {
+        GuiShellZone::Center
     }
 
     pub(super) fn zone_for_tab(&self, key: &TabKey) -> GuiShellZone {
@@ -290,27 +515,26 @@ impl VellumGuiApp {
 
     /// Where a window of this widget type would land by default — the
     /// widget-type mirror of `default_zone_for_tab_key`, for windows that
-    /// aren't live tabs yet (the Windows window's zone dropdown).
-    pub(super) fn default_zone_for_widget_type(widget_type: &str) -> GuiShellZone {
-        match widget_type {
-            "hand" => GuiShellZone::Header,
-            "compass" | "quickbar" | "hotkeybar" | "indicator" | "minivitals" | "countdown"
-            | "dashboard" | "encum" | "experience" | "gs4_experience" | "perception"
-            | "injury_doll" => GuiShellZone::Footer,
-            _ => GuiShellZone::Center,
-        }
+    /// aren't live tabs yet (the Windows window's zone dropdown). Center
+    /// for everything, same as above.
+    pub(super) fn default_zone_for_widget_type(_widget_type: &str) -> GuiShellZone {
+        GuiShellZone::Center
     }
 
     fn target_docked_height(&self, zone: GuiShellZone) -> Option<f32> {
         // Fill the zone's full height; render-time clamping (max_window_height)
         // keeps it within the zone, and filling avoids a bottom-edge gap.
         match zone {
-            GuiShellZone::Header => {
-                Some(self.shell_layout.header_height.max(MIN_DOCKED_WINDOW_HEIGHT))
-            }
-            GuiShellZone::Footer => {
-                Some(self.shell_layout.footer_height.max(MIN_DOCKED_WINDOW_HEIGHT))
-            }
+            GuiShellZone::Header => Some(
+                self.shell_layout
+                    .header_height
+                    .max(MIN_DOCKED_WINDOW_HEIGHT),
+            ),
+            GuiShellZone::Footer => Some(
+                self.shell_layout
+                    .footer_height
+                    .max(MIN_DOCKED_WINDOW_HEIGHT),
+            ),
             _ => None,
         }
     }
@@ -343,7 +567,6 @@ impl VellumGuiApp {
         ctx: &egui::Context,
         tab_key: &TabKey,
         window: &WindowState,
-        title_bar_hidden: bool,
     ) -> Option<f32> {
         use crate::frontend::gui::persistence::VitalsOrientation;
         let row = match window.widget_type {
@@ -406,8 +629,21 @@ impl VellumGuiApp {
             &mut frame,
         );
         let margins = f32::from(frame.inner_margin.top) + f32::from(frame.inner_margin.bottom);
-        let title_bar = if title_bar_hidden {
+        // Chrome above the content row. Computed HERE, from the same sources
+        // the render pass uses, so the cap and the rendered chrome can't
+        // disagree (a cap that budgets the wrong bar squeezes the row under
+        // it, or reserves a phantom slab). Three cases, mirroring render:
+        //   user hid the bar        -> nothing
+        //   skin title bar active   -> the sprite band, reserved as top inset
+        //                              via max(margin.top, band) at render
+        //   plain egui title bar    -> the title font height
+        let title_bar = if self.title_bar_hidden(tab_key) {
             0.0
+        } else if let Some(bar) = self.skin_titlebar_for_tab(tab_key) {
+            let band = self.skin_titlebar_height(tab_key, &bar).ceil();
+            // Render applies the band as max(inner_margin.top, band), so the
+            // extra height beyond the margin already counted above.
+            (band - f32::from(frame.inner_margin.top)).max(0.0)
         } else {
             // None/0 = "derive from the title font"; 22 is a generous stand-in.
             self.title_bar_height_for_tab(tab_key)
@@ -438,9 +674,7 @@ impl VellumGuiApp {
     /// Assign a tab to a zone. Grouped tabs move as a unit so the group
     /// keeps rendering on one surface.
     pub(super) fn set_tab_zone(&mut self, key: TabKey, zone: GuiShellZone) {
-        let group_members = self
-            .group_for_tab(&key)
-            .map(|group| group.members.clone());
+        let group_members = self.group_for_tab(&key).map(|group| group.members.clone());
         if let Some(members) = group_members {
             for member in members {
                 self.set_tab_zone_single(member, zone);
@@ -453,6 +687,12 @@ impl VellumGuiApp {
     fn set_tab_zone_single(&mut self, key: TabKey, zone: GuiShellZone) {
         let current = self.zone_for_tab(&key);
         if current != zone {
+            // Anchors are pane-scoped: moving zones releases this window's
+            // own anchors (commit-on-detach inside) and strips siblings'
+            // refs to it — clearing matches the user's intent better than
+            // leaving danglers pointed across zones.
+            self.release_window_anchors(&key, current);
+            self.prune_sibling_refs_to(&key);
             self.tab_zones.insert(key.clone(), zone);
             if let Some(target_height) = self.target_docked_height(zone) {
                 // Header/footer: append after the zone's right-most window
@@ -466,10 +706,12 @@ impl VellumGuiApp {
                     .map(|rect| rect[0] + rect[2])
                     .filter(|value| value.is_finite())
                     .fold(0.0f32, f32::max);
-                let entry = self
-                    .main_window_rects
-                    .entry(key.clone())
-                    .or_insert([after + 4.0, 0.0, 240.0, target_height]);
+                let entry = self.main_window_rects.entry(key.clone()).or_insert([
+                    after + 4.0,
+                    0.0,
+                    240.0,
+                    target_height,
+                ]);
                 entry[0] = after + 4.0;
                 entry[1] = 0.0;
                 entry[3] = target_height;
@@ -491,13 +733,21 @@ impl VellumGuiApp {
                     GuiShellZone::LeftSidebar => self.shell_layout.left_sidebar_width,
                     _ => self.shell_layout.right_sidebar_width,
                 };
-                let entry = self
-                    .main_window_rects
-                    .entry(key.clone())
-                    .or_insert([16.0, below + 4.0, zone_width, 160.0]);
+                let entry = self.main_window_rects.entry(key.clone()).or_insert([
+                    16.0,
+                    below + 4.0,
+                    zone_width,
+                    160.0,
+                ]);
                 entry[1] = below + 4.0;
                 entry[3] = entry[3].clamp(40.0, 600.0);
             }
+            // Arriving in a shell zone auto-anchors by CONTACT (owner
+            // spec): every edge that lands touching the pane or a
+            // same-zone sibling anchors to it; edges touching nothing
+            // stay free. (The drop path re-runs this after it writes the
+            // final drop position.)
+            self.apply_zone_entry_anchor_inference(&key, zone);
             self.layout_dirty = true;
         }
     }
@@ -557,8 +807,11 @@ impl VellumGuiApp {
         };
         if placed.is_finite() {
             self.main_window_rects
-                .insert(tab_key, Self::rect_to_snapshot(placed));
+                .insert(tab_key.clone(), Self::rect_to_snapshot(placed));
         }
+        // Re-run contact inference against the FINAL drop position (the
+        // entry pass in set_tab_zone saw the pre-drop stack placement).
+        self.apply_zone_entry_anchor_inference(&tab_key, target_zone);
         self.layout_dirty = true;
     }
 
@@ -621,10 +874,13 @@ impl VellumGuiApp {
     fn surface_layer_to_tab(&self) -> HashMap<egui::Id, TabKey> {
         self.available_tabs
             .keys()
-            .filter(|key| {
-                !self.hidden_tabs.contains(key) && !self.detached_tabs.contains_key(key)
+            .filter(|key| !self.hidden_tabs.contains(key) && !self.detached_tabs.contains_key(key))
+            .map(|key| {
+                (
+                    Self::zone_window_id(self.zone_for_tab(key), key),
+                    key.clone(),
+                )
             })
-            .map(|key| (Self::zone_window_id(self.zone_for_tab(key), key), key.clone()))
             .collect()
     }
 
@@ -676,7 +932,29 @@ impl VellumGuiApp {
         }
     }
 
-    fn zone_surface_tabs(&self, detached_tabs: &HashSet<TabKey>, zone: GuiShellZone) -> Vec<GuiTab> {
+    /// Raise a single main-surface window to the front (switch_current_window).
+    /// Unlike `apply_stacking_order` this does NOT overwrite `current_zorder`;
+    /// the next frame's `refresh_zorder_cache` reads the resulting order.
+    pub(super) fn raise_tab_to_front(&mut self, ctx: &egui::Context, key: &TabKey) {
+        if self.hidden_tabs.contains(key)
+            || self.detached_tabs.contains_key(key)
+            || !self.available_tabs.contains_key(key)
+        {
+            return;
+        }
+        let layer = egui::LayerId::new(
+            egui::Order::Middle,
+            Self::zone_window_id(self.zone_for_tab(key), key),
+        );
+        ctx.move_to_top(layer);
+        ctx.request_repaint();
+    }
+
+    fn zone_surface_tabs(
+        &self,
+        detached_tabs: &HashSet<TabKey>,
+        zone: GuiShellZone,
+    ) -> Vec<GuiTab> {
         let mut tabs: Vec<(i32, i32, String, GuiTab)> = self
             .available_tabs
             .iter()
@@ -722,10 +1000,10 @@ impl VellumGuiApp {
             let Some(window) = self.app_core.ui_state.windows.get(&tab.window_name) else {
                 continue;
             };
-            max_col = max_col
-                .max((window.position.x.get() + window.position.width.get()).max(1) as f32);
-            max_row = max_row
-                .max((window.position.y.get() + window.position.height.get()).max(1) as f32);
+            max_col =
+                max_col.max((window.position.x.get() + window.position.width.get()).max(1) as f32);
+            max_row =
+                max_row.max((window.position.y.get() + window.position.height.get()).max(1) as f32);
         }
         (max_col.max(1.0), max_row.max(1.0))
     }
@@ -746,7 +1024,9 @@ impl VellumGuiApp {
         let left =
             root_rect.left() + (window.position.x.get() as f32 / max_col) * root_rect.width();
         let top = root_rect.top() + (window.position.y.get() as f32 / max_row) * root_rect.height();
-        let width = ((window.position.width.get() as f32 / max_col) * root_rect.width()).max(120.0);
+        let min_width = Self::min_window_width_for(&window.widget_type);
+        let width =
+            ((window.position.width.get() as f32 / max_col) * root_rect.width()).max(min_width);
         let height = ((window.position.height.get() as f32 / max_row) * root_rect.height())
             .max(MIN_DOCKED_WINDOW_HEIGHT);
         if !left.is_finite() || !top.is_finite() || !width.is_finite() || !height.is_finite() {
@@ -757,7 +1037,7 @@ impl VellumGuiApp {
         if !clipped.is_finite() {
             return None;
         }
-        if clipped.width() < 60.0 || clipped.height() < MIN_DOCKED_WINDOW_HEIGHT {
+        if clipped.width() < min_width * 0.5 || clipped.height() < MIN_DOCKED_WINDOW_HEIGHT {
             None
         } else {
             Some(clipped)
@@ -790,9 +1070,18 @@ impl VellumGuiApp {
         zone_rects: &[(GuiShellZone, Rect)],
         pointer_pos: Pos2,
     ) -> Option<GuiShellZone> {
+        // Overlay drawers overlap the center rect; a shell zone hit must
+        // win over Center so drops target what the pointer visually sits on.
         zone_rects
             .iter()
-            .find_map(|(zone, rect)| rect.contains(pointer_pos).then_some(*zone))
+            .find_map(|(zone, rect)| {
+                (*zone != GuiShellZone::Center && rect.contains(pointer_pos)).then_some(*zone)
+            })
+            .or_else(|| {
+                zone_rects
+                    .iter()
+                    .find_map(|(zone, rect)| rect.contains(pointer_pos).then_some(*zone))
+            })
     }
 
     pub(super) fn render_zone_drop_overlay(
@@ -898,6 +1187,9 @@ impl VellumGuiApp {
                     self.main_window_rects.remove(&state.tab_key);
                 }
             }
+            if let Some(anchors) = state.original_anchors.clone() {
+                self.window_anchors.insert(state.tab_key.clone(), anchors);
+            }
             self.window_move_state = None;
             return;
         }
@@ -908,10 +1200,8 @@ impl VellumGuiApp {
             if let Some(stored) = self.main_window_rects.get(&state.tab_key).copied() {
                 let size = Vec2::new(stored[2].max(60.0), stored[3].max(24.0));
                 // Grab point: top-center, where a title bar would be held.
-                let target = Rect::from_min_size(
-                    Pos2::new(pos.x - size.x * 0.5, pos.y - 10.0),
-                    size,
-                );
+                let target =
+                    Rect::from_min_size(Pos2::new(pos.x - size.x * 0.5, pos.y - 10.0), size);
                 let clamped = Self::clamp_main_window_rect(target, zone_rect);
                 if clamped.is_finite() {
                     self.main_window_rects
@@ -996,14 +1286,8 @@ impl VellumGuiApp {
                     .unwrap_or(false);
                 let min_height = if compact { 40.0 } else { 120.0 };
                 let default_height = if compact { 72.0 } else { 240.0 };
-                let height_cap = window.and_then(|window| {
-                    self.compact_height_cap(
-                        ctx,
-                        &tab.id.key,
-                        window,
-                        self.title_bar_hidden(&tab.id.key),
-                    )
-                });
+                let height_cap =
+                    window.and_then(|window| self.compact_height_cap(ctx, &tab.id.key, window));
                 let desired_height = self
                     .main_window_rects
                     .get(&tab.id.key)
@@ -1047,8 +1331,7 @@ impl VellumGuiApp {
         for (index, (key, min_height, desired_height)) in tab_metrics.iter().enumerate() {
             remaining_min -= min_height + gap;
             y += effective_gaps.get(index).copied().unwrap_or(0.0);
-            let max_height_here =
-                (root_rect.max.y - margin - y - remaining_min).max(*min_height);
+            let max_height_here = (root_rect.max.y - margin - y - remaining_min).max(*min_height);
             let slot_height = desired_height.clamp(*min_height, max_height_here);
             let slot_bottom = (y + slot_height).min(root_rect.max.y - margin - remaining_min);
             // Unlike the old renderer (which skipped windows whose slot
@@ -1085,6 +1368,129 @@ impl VellumGuiApp {
         }
     }
 
+    /// Store a window's tracked rect. Center-zone gestures happen in
+    /// DISPLAY space (the P-A3 map applied), so they invert through the
+    /// base pane before landing in the store — identity when no reserved
+    /// zone is open. Other zones store screen rects directly as before.
+    pub(super) fn track_zone_window_rect(
+        &mut self,
+        zone: GuiShellZone,
+        key: &TabKey,
+        display: Rect,
+        pane: Rect,
+    ) {
+        if zone == GuiShellZone::Center {
+            let base = self
+                .center_base_pane
+                .map(|rect| rect.shrink(1.0))
+                .unwrap_or(pane);
+            let fixed =
+                self.window_size_roles.get(key).copied() == Some(super::dock::SizeRole::Fixed);
+            let stored = Self::unmap_center_rect(display, base, pane, fixed);
+            self.track_main_window_rect(key, stored, base);
+        } else {
+            self.track_main_window_rect(key, display, pane);
+        }
+    }
+
+    /// Opaque drawer backdrop for an overlay zone: a Foreground-order area
+    /// covering the drawer rect. It fills the strip, draws the inner-edge
+    /// divider, and — by allocating the whole rect interactively — swallows
+    /// clicks and scroll that would otherwise fall through to the occluded
+    /// Middle-order center windows beneath. Registered before the zone's
+    /// windows the first time the drawer appears, so within Foreground the
+    /// windows stack above it.
+    pub(super) fn render_overlay_backdrop(
+        &self,
+        ctx: &egui::Context,
+        zone: GuiShellZone,
+        rect: Rect,
+    ) {
+        // Overlay drawers can fade to a HUD over the center pane. The
+        // backdrop fill AND the zone's inner edge both scale by it —
+        // fading only the fill would leave a hairline floating in space.
+        let opacity = self.shell_layout.zone_opacity(zone);
+        let inner_stroke = egui::Stroke::new(
+            1.5,
+            ctx.global_style()
+                .visuals
+                .window_stroke
+                .color
+                .gamma_multiply(opacity),
+        );
+        egui::Area::new(egui::Id::new(("gui_overlay_backdrop", zone.label())))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                let (alloc, _response) =
+                    ui.allocate_exact_size(rect.size(), egui::Sense::click_and_drag());
+                // Still allocated with a click_and_drag sense above even at
+                // zero opacity: the drawer must keep swallowing clicks so
+                // they don't fall through to the center text underneath.
+                // Transparent means see-through, not click-through.
+                ui.painter().rect_filled(
+                    alloc,
+                    0.0,
+                    ui.style().visuals.panel_fill.gamma_multiply(opacity),
+                );
+                let painter = ui.painter();
+                match zone {
+                    GuiShellZone::Header => {
+                        painter.hline(alloc.x_range(), alloc.max.y - 0.75, inner_stroke);
+                    }
+                    GuiShellZone::Footer => {
+                        painter.hline(alloc.x_range(), alloc.min.y + 0.75, inner_stroke);
+                    }
+                    GuiShellZone::LeftSidebar => {
+                        painter.vline(alloc.max.x - 0.75, alloc.y_range(), inner_stroke);
+                    }
+                    GuiShellZone::RightSidebar => {
+                        painter.vline(alloc.min.x + 0.75, alloc.y_range(), inner_stroke);
+                    }
+                    GuiShellZone::Center => {}
+                }
+            });
+        // egui raises any pressed Area to the top of its order and remembers
+        // that order across frames — so a click on the drawer's empty space
+        // lifted this opaque backdrop ABOVE the drawer's own windows (also
+        // Foreground) and "disappeared" them, surviving drawer hide/show.
+        // Registration order only protects the first appearance; enforce the
+        // invariant every frame: if the backdrop sits above any of this
+        // zone's windows, re-raise them in their existing relative order.
+        let backdrop_id = egui::Id::new(("gui_overlay_backdrop", zone.label()));
+        let zone_window_ids: std::collections::HashSet<egui::Id> = self
+            .available_tabs
+            .keys()
+            .filter(|key| self.zone_for_tab(key) == zone)
+            .map(|key| Self::zone_window_id(zone, key))
+            .collect();
+        let ordered_foreground: Vec<egui::Id> = ctx.memory(|mem| {
+            mem.layer_ids()
+                .filter(|layer| layer.order == egui::Order::Foreground)
+                .map(|layer| layer.id)
+                .collect()
+        });
+        let backdrop_pos = ordered_foreground.iter().position(|id| *id == backdrop_id);
+        if let Some(backdrop_pos) = backdrop_pos {
+            let any_below = ordered_foreground[..backdrop_pos]
+                .iter()
+                .any(|id| zone_window_ids.contains(id));
+            if any_below {
+                // Sink the backdrop to the BOTTOM of Foreground: egui has no
+                // move_to_bottom, so raise every OTHER Foreground layer in
+                // its existing back-to-front order — their relative stacking
+                // (windows, splitter gutters, band handles) is preserved
+                // exactly, and the backdrop lands lowest, which is all it
+                // needs (Foreground alone already covers the Middle-order
+                // center windows).
+                for id in ordered_foreground.iter().filter(|id| **id != backdrop_id) {
+                    ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, *id));
+                }
+                ctx.request_repaint();
+            }
+        }
+    }
+
     pub(super) fn render_zone_surface(
         &mut self,
         ctx: &egui::Context,
@@ -1104,6 +1510,11 @@ impl VellumGuiApp {
         }
         let layout_bounds = self.main_surface_bounds(&tabs);
         let is_sidebar = matches!(zone, GuiShellZone::LeftSidebar | GuiShellZone::RightSidebar);
+        // An overlay drawer's windows live on the Foreground layer so they
+        // (and the drawer backdrop beneath them) reliably cover the Middle-
+        // order center windows they float over.
+        let overlay_zone = zone != GuiShellZone::Center
+            && self.shell_layout.zone_mode(zone) == ZoneDisplayMode::Overlay;
         let secondary_click_pos = ctx.input(|input| {
             if input.pointer.secondary_clicked() {
                 input.pointer.interact_pos()
@@ -1128,15 +1539,21 @@ impl VellumGuiApp {
         } else {
             root_rect
         };
-        if !window_bounds.is_finite() || window_bounds.width() <= 8.0 || window_bounds.height() <= 8.0 {
+        if !window_bounds.is_finite()
+            || window_bounds.width() <= 8.0
+            || window_bounds.height() <= 8.0
+        {
             return actions;
         }
+        // The anchor space for out-of-frame commit-on-detach (context-menu
+        // "Release anchors" resolves against the pane the window last
+        // rendered in).
+        self.last_zone_pane_rects.insert(zone, window_bounds);
 
         // Clicks anywhere count as "interacting"; used both for rect
         // tracking (only user actions persist geometry) and for relaxing
         // the per-window size forcing below.
-        let pointer_interacting =
-            ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        let pointer_interacting = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
         // Where the current press started, for telling "user is engaging
         // this window" apart from "user clicked a toolbar toggle".
         let press_origin = ctx.input(|i| i.pointer.press_origin());
@@ -1151,6 +1568,8 @@ impl VellumGuiApp {
         let just_pressed = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
         if !pointer_down {
             self.zone_engaged_tab = None;
+            self.zone_press_drag_seen = false;
+            self.zone_resize_active = false;
             // The snap drag must survive the RELEASE frame: the hook's
             // final pass writes the snapped rect as the drop position and
             // drops the state itself. This is only the backstop for a
@@ -1158,15 +1577,27 @@ impl VellumGuiApp {
             if !ctx.input(|i| i.pointer.any_released()) {
                 self.zone_snap_drag = None;
             }
+        } else if press_became_drag(press_origin, pointer_pos, false) {
+            // Sticky for the rest of the press: a drag that pauses or loops
+            // back near its origin is still a drag.
+            self.zone_press_drag_seen = true;
         }
 
-        // Center windows render at *display* rects computed from their
-        // canonical rects and the current bounds: shell zones claiming
-        // space displace windows for the frame (story window shrinks,
-        // others push) and everything springs back when the zone closes,
-        // because `main_window_rects` itself is never touched.
+        // Center windows render at *display* rects computed per frame from
+        // their canonical rects and the current pane (P-A3): free windows
+        // map proportionally from the base pane (identity with no reserved
+        // zone open), anchored edges then override against the live pane.
+        // `main_window_rects` itself is never touched, so closing a zone
+        // restores everything exactly. The old push-your-neighbor
+        // displacement pass (story window absorbing) is gone.
         let center_displays: HashMap<TabKey, Rect> = if zone == GuiShellZone::Center {
-            let mut infos: Vec<super::dock::CenterWindowInfo> = Vec::new();
+            // Same 1px shrink the pane got, so no-zones-open is EXACT
+            // identity (base == pane) rather than off by the border.
+            let base_pane = self
+                .center_base_pane
+                .map(|rect| rect.shrink(1.0))
+                .unwrap_or(window_bounds);
+            let mut solve_inputs: Vec<super::window_manager::ZoneSolveInput> = Vec::new();
             for tab in &tabs {
                 let Some(window) = self.app_core.ui_state.windows.get(&tab.window_name) else {
                     continue;
@@ -1181,7 +1612,8 @@ impl VellumGuiApp {
                     }
                 };
                 let min_size = Vec2::new(
-                    120.0_f32.min(window_bounds.width().max(1.0)),
+                    self.solver_min_width(&tab.id.key)
+                        .min(window_bounds.width().max(1.0)),
                     min_height.min(window_bounds.height().max(1.0)),
                 );
                 let Some(stored) = self
@@ -1194,16 +1626,46 @@ impl VellumGuiApp {
                     // already lives inside the current bounds.
                     continue;
                 };
-                let is_main = tab.id.key == TabKey::TextMain
-                    || group.is_some_and(|g| g.members.contains(&TabKey::TextMain));
-                infos.push(super::dock::CenterWindowInfo {
+                let fixed = self.window_size_roles.get(&tab.id.key).copied()
+                    == Some(super::dock::SizeRole::Fixed);
+                solve_inputs.push(super::window_manager::ZoneSolveInput {
                     key: tab.id.key.clone(),
-                    stored,
+                    free: Self::map_center_rect(stored, base_pane, window_bounds, fixed),
                     min_size,
-                    is_main,
                 });
             }
-            Self::compute_center_display_rects(&infos, window_bounds)
+            // P-A: anchored edges resolve against the live pane on top of
+            // the proportional map — this is what makes a dock follow
+            // splitter drags, zone toggles and OS resizes exactly instead
+            // of approximately. One batch per zone so sibling anchors
+            // resolve against their target's SOLVED rect (toposort inside).
+            self.solve_zone_anchor_rects(&solve_inputs, window_bounds)
+        } else {
+            HashMap::new()
+        };
+
+        // Non-center zones feed the solved rects directly (no displacement
+        // pass there); the same one-batch-per-zone rule applies.
+        let zone_solved: HashMap<TabKey, Rect> = if zone != GuiShellZone::Center {
+            let inputs: Vec<super::window_manager::ZoneSolveInput> = tabs
+                .iter()
+                .filter_map(|tab| {
+                    let free = self
+                        .main_window_rects
+                        .get(&tab.id.key)
+                        .copied()
+                        .and_then(Self::rect_from_snapshot)?;
+                    Some(super::window_manager::ZoneSolveInput {
+                        key: tab.id.key.clone(),
+                        free,
+                        min_size: Vec2::new(
+                            self.solver_min_width(&tab.id.key),
+                            MIN_DOCKED_WINDOW_HEIGHT,
+                        ),
+                    })
+                })
+                .collect();
+            self.solve_zone_anchor_rects(&inputs, window_bounds)
         } else {
             HashMap::new()
         };
@@ -1224,9 +1686,9 @@ impl VellumGuiApp {
             if zone == GuiShellZone::Center {
                 tabs.iter()
                     .filter_map(|tab| {
-                        center_displays.get(&tab.id.key).map(|rect| {
-                            (tab.id.key.clone(), self.window_display_title(tab), *rect)
-                        })
+                        center_displays
+                            .get(&tab.id.key)
+                            .map(|rect| (tab.id.key.clone(), self.window_display_title(tab), *rect))
                     })
                     .collect()
             } else {
@@ -1238,6 +1700,7 @@ impl VellumGuiApp {
                             .get(&tab.id.key)
                             .copied()
                             .and_then(Self::rect_from_snapshot)
+                            .map(|rect| zone_solved.get(&tab.id.key).copied().unwrap_or(rect))
                             .map(|rect| Self::clamp_main_window_rect(rect, window_bounds))
                             .or_else(|| {
                                 Self::tab_window_rect(window_bounds, layout_bounds, window)
@@ -1246,14 +1709,8 @@ impl VellumGuiApp {
                             .group_for_tab(&tab.id.key)
                             .is_some_and(|group| group.members.len() > 1);
                         if !grouped {
-                            if let Some(cap) = self.compact_height_cap(
-                                ctx,
-                                &tab.id.key,
-                                window,
-                                self.title_bar_hidden(&tab.id.key),
-                            ) {
-                                let capped =
-                                    rect.height().min(cap.max(MIN_DOCKED_WINDOW_HEIGHT));
+                            if let Some(cap) = self.compact_height_cap(ctx, &tab.id.key, window) {
+                                let capped = rect.height().min(cap.max(MIN_DOCKED_WINDOW_HEIGHT));
                                 rect.set_height(capped);
                             }
                         }
@@ -1281,11 +1738,23 @@ impl VellumGuiApp {
                     _ => base,
                 }
             };
+            // Per-widget floor from the single authority (the blanket
+            // 120pt suits text windows; the free-form compass hugs its
+            // art) — must match the anchor solver or user-set widths
+            // re-inflate every frame.
+            let min_window_width = Self::min_window_width_for(&window.widget_type);
             let min_window_size = Vec2::new(
-                120.0_f32.min(window_bounds.width().max(1.0)),
+                min_window_width.min(window_bounds.width().max(1.0)),
                 min_window_height.min(window_bounds.height().max(1.0)),
             );
-            let title_bar_hidden = self.title_bar_hidden(&tab.id.key);
+            let user_title_hidden = self.title_bar_hidden(&tab.id.key);
+            // A skin title bar takes over egui's: hide egui's bar and paint
+            // our own sprite band + caption + close post-show. Only when the
+            // user hasn't already hidden the title bar entirely.
+            let skin_titlebar = (!user_title_hidden)
+                .then(|| self.skin_titlebar_for_tab(&tab.id.key))
+                .flatten();
+            let title_bar_hidden = user_title_hidden || skin_titlebar.is_some();
             let window_locked = self.window_locked(&tab.id.key);
             let grouped = group_shape.is_some_and(|(count, _)| count > 1);
             // Docked text-like windows fill their zone's full height — no
@@ -1297,7 +1766,9 @@ impl VellumGuiApp {
                 let cap = if grouped {
                     None
                 } else {
-                    self.compact_height_cap(ctx, &tab.id.key, window, title_bar_hidden)
+                    // The cap derives its own chrome height (user-hidden /
+                    // skin band / egui bar) — same sources as the render pass.
+                    self.compact_height_cap(ctx, &tab.id.key, window)
                 };
                 match cap {
                     Some(cap) => cap.clamp(min_window_size.y, zone_max),
@@ -1308,8 +1779,8 @@ impl VellumGuiApp {
                 window_bounds.width().max(min_window_size.x),
                 max_window_height,
             );
-            let fallback_rect =
-                Self::tab_window_rect(window_bounds, layout_bounds, window).unwrap_or_else(|| {
+            let fallback_rect = Self::tab_window_rect(window_bounds, layout_bounds, window)
+                .unwrap_or_else(|| {
                     Rect::from_min_size(
                         Pos2::new(window_bounds.min.x + 8.0, window_bounds.min.y + 8.0),
                         Vec2::new(
@@ -1329,6 +1800,7 @@ impl VellumGuiApp {
                     .get(&tab.id.key)
                     .copied()
                     .and_then(Self::rect_from_snapshot)
+                    .map(|rect| zone_solved.get(&tab.id.key).copied().unwrap_or(rect))
                     .map(|rect| Self::clamp_main_window_rect(rect, window_bounds))
                     .unwrap_or(fallback_rect)
             };
@@ -1349,6 +1821,13 @@ impl VellumGuiApp {
                 let capped = initial_rect.height().min(max_window_size.y);
                 initial_rect.set_height(capped);
             }
+            // The compass window is deliberately FREE-FORM (owner decision,
+            // 2026-08-09, replacing the earlier forced-square constraint
+            // that made snap releases jump): the rose art renders as a
+            // centered square of min(width, height) inside whatever rect
+            // the user sets, so widening or heightening one axis grows the
+            // window without scaling the art, growing both scales it, and
+            // the window edges are the honest snap edges.
 
             let mut clicked_link = None;
             // WebUI windows get a title-bar close button: unlike layout
@@ -1370,6 +1849,15 @@ impl VellumGuiApp {
             self.apply_border_plan_to_frame(&border_plan, &mut docked_window_frame);
             let skin_sides = self.skin_border_sides_for_tab(&tab.id.key);
             self.apply_skin_border_to_frame(&tab.id.key, skin_sides, &mut docked_window_frame);
+            // A skinned title bar replaces egui's, which reclaims the top space
+            // for content. Reserve the band's height as top inset so content
+            // starts BELOW the painted title bar instead of under it.
+            if let Some(bar) = &skin_titlebar {
+                let band = self.skin_titlebar_height(&tab.id.key, bar);
+                let inset = band.ceil().clamp(0.0, 127.0) as i8;
+                docked_window_frame.inner_margin.top =
+                    docked_window_frame.inner_margin.top.max(inset);
+            }
             // `default_size` (like `fixed_size`) is the whole window rect in
             // this egui fork, so every zone passes the outer size directly.
             // Declared before the builder so the close-button borrow
@@ -1394,6 +1882,9 @@ impl VellumGuiApp {
                 .collapsible(false)
                 .constrain_to(window_bounds)
                 .frame(docked_window_frame);
+            if overlay_zone {
+                window_builder = window_builder.order(egui::Order::Foreground);
+            }
             window_builder = self.style_window_title_bar(&tab.id.key, window_builder);
             let being_moved = self
                 .window_move_state
@@ -1434,20 +1925,66 @@ impl VellumGuiApp {
             // to catch a press on a non-overlapping window on its first frame
             // (the common case, where topmost is unambiguous anyway). The
             // post-show claim corrects any ambiguous edge-band press.
-            let engaging_press = press_origin
-                .is_some_and(|pos| initial_rect.expand(12.0).contains(pos));
+            let engaging_press = press_engages_window(press_origin, initial_rect);
             let already_latched = self.zone_engaged_tab.as_ref() == Some(&tab.id.key);
-            let user_engaging_window = !window_locked
-                && pointer_interacting
-                && (already_latched || (self.zone_engaged_tab.is_none() && engaging_press));
+            // The pre-latch `engaging_press` fallback counts ONLY on the
+            // press frame (the latch doesn't exist yet within it); from the
+            // next frame the topmost-at-press latch is authoritative. Left
+            // open-ended, a press the latch never claims — the sidebar
+            // splitter gutter is a Foreground layer sitting inside every
+            // flush window's 12px ring — kept this window "engaged" for the
+            // whole splitter drag: its position feed suspended (an anchored
+            // window couldn't follow the pane edge it is anchored to), and
+            // the phantom fed-vs-rendered divergence ran the snap hook,
+            // whose release pass then promoted/cleared anchors for a
+            // gesture that never happened.
+            let user_engaging_window = window_is_engaged(
+                window_locked,
+                pointer_interacting,
+                already_latched,
+                self.zone_engaged_tab.is_some(),
+                engaging_press,
+                just_pressed,
+            );
             // The size pin only relaxes once the press becomes a real drag —
             // a stationary title-bar click keeps the pin, so egui can't snap
             // the window (grouped windows especially, whose max height is the
             // whole zone) to its remembered desired_size. `user_engaging_window`
             // still gates position feed and rect tracking below; this narrower
             // gate governs the SIZE pin alone.
-            let relax_size_pin = user_engaging_window
-                && press_became_drag(press_origin, pointer_pos, already_latched);
+            // Latch ownership alone is NOT a drag — it's claimed on a mere
+            // press (topmost-at-press). The short-circuit needs "a drag was
+            // actually observed this press" too, or a stationary click on a
+            // content-driven window (room/targets/spells) relaxes the pin,
+            // egui re-clamps to its remembered desired_size, and the rect
+            // divergence pops the snap grid on a plain click.
+            // A resize-edge drag can't be seen through pointer travel: egui
+            // captures the pointer while resizing, so `pointer_pos` freezes at
+            // the grab point and `zone_press_drag_seen` never trips. Instead,
+            // ask egui directly whether one of THIS window's resize handles is
+            // the dragged widget (exact — a content press near an edge never
+            // matches). Post-show (below) `zone_resize_active` latches once
+            // the rendered size actually diverges under a live press; relax
+            // the pin for EITHER signal so a resize can pull the window
+            // SMALLER, not only bigger.
+            let window_layer = egui::LayerId::new(
+                if overlay_zone {
+                    egui::Order::Foreground
+                } else {
+                    egui::Order::Middle
+                },
+                window_id,
+            );
+            let latched_and_dragging = already_latched
+                && (self.zone_press_drag_seen
+                    || self.zone_resize_active
+                    || resize_handle_dragged(ctx, window_layer));
+            let relax_size_pin = should_relax_size_pin(
+                user_engaging_window,
+                press_origin,
+                pointer_pos,
+                latched_and_dragging,
+            );
             if !being_moved && !relax_size_pin {
                 // Pin every window to its display size when the user isn't
                 // engaging it: egui's Resize state re-clamps its remembered
@@ -1495,7 +2032,40 @@ impl VellumGuiApp {
                 .perf_stats
                 .record_window_render(&tab.window_name, window_render_start.elapsed());
             if let Some(inner) = window_shown {
-                self.paint_skin_border(ctx, &tab.id.key, skin_sides, &inner.response);
+                // When a window owns a skinned title bar, the TITLE BAR owns the
+                // top edge: its sprite carries the top border line AND a
+                // transparent cutout notch that the window mesh (painted behind)
+                // must show through. So the window frame must NOT paint its own
+                // top edge here — an opaque frame-top would fill the notch and
+                // hide the mesh (the reported "missing cutout"). Suppress the
+                // top side of the frame border; the title bar draws it instead.
+                let border_sides = if skin_titlebar.is_some() {
+                    [false, skin_sides[1], skin_sides[2], skin_sides[3]]
+                } else {
+                    skin_sides
+                };
+                // Border first (top suppressed when titled), then decorative
+                // edge overlays over it, then the title bar ON TOP so its
+                // cutout and edge line are never overdrawn.
+                self.paint_skin_border(ctx, &tab.id.key, border_sides, &inner.response);
+                // Edge overlays start below the title bar (so a corner flourish
+                // lines up with the body top, not the bar). No title bar -> the
+                // flourish ornament is suppressed, only the strip runs.
+                let edge_top_inset = skin_titlebar
+                    .as_ref()
+                    .map(|bar| self.skin_titlebar_height(&tab.id.key, bar))
+                    .unwrap_or(0.0);
+                let edge_show_ornament = skin_titlebar.is_some();
+                self.paint_skin_edges(ctx, &inner.response, edge_top_inset, edge_show_ornament);
+                if let Some(titlebar) = &skin_titlebar {
+                    self.paint_skin_titlebar(
+                        ctx,
+                        &tab.id.key,
+                        &tab.window_name,
+                        titlebar,
+                        &inner.response,
+                    );
+                }
                 self.paint_border_plan(ctx, &border_plan, &inner.response);
                 // Claim the engagement latch here, where the real rendered rect
                 // and layer id are known, gated on this window being TOPMOST at
@@ -1505,19 +2075,49 @@ impl VellumGuiApp {
                 // the wrong window latch, re-pin the resized one, and stall it
                 // after ~12px. Topmost-at-press is exactly egui's own choice,
                 // so the latch and egui's resize target always agree.
-                if just_pressed && !window_locked && self.zone_engaged_tab.is_none() {
-                    const RESIZE_GRAB: f32 = 6.0;
-                    let rect = inner.response.rect;
-                    if let Some(pos) = press_origin {
-                        // The press hits this window's body or its resize ring
-                        // (the edge band extends a few px outside the frame).
-                        let in_window = rect.expand(RESIZE_GRAB).contains(pos);
-                        let topmost = ctx.layer_id_at(pos) == Some(inner.response.layer_id);
-                        if in_window && topmost {
-                            self.zone_engaged_tab = Some(tab.id.key.clone());
-                            ctx.request_repaint();
-                        }
+                if let Some(pos) = press_origin {
+                    let top_layer = ctx.layer_id_at(pos);
+                    // A neighbor's resize ring also covering the point (windows
+                    // a few px apart) makes a background claim contested.
+                    let contested = snap_siblings.iter().any(|(other, _, sibling)| {
+                        *other != tab.id.key && sibling.expand(RESIZE_GRAB).contains(pos)
+                    });
+                    let claim = should_claim_latch(
+                        just_pressed,
+                        window_locked,
+                        self.zone_engaged_tab.is_some(),
+                        press_origin,
+                        inner.response.rect,
+                        top_layer == Some(inner.response.layer_id),
+                        top_layer.is_none(),
+                        top_layer.is_some_and(|layer| layer.order == egui::Order::Background),
+                        contested,
+                    );
+                    if claim {
+                        self.zone_engaged_tab = Some(tab.id.key.clone());
+                        ctx.request_repaint();
                     }
+                }
+                // Ground-truth fallback: if egui reports this window's body
+                // as the DRAGGED widget, latch it no matter what
+                // `layer_id_at` said — a Foreground gutter/drawer-handle/
+                // backdrop can be topmost at the press point while egui
+                // still routes the body-drag here. Without the latch the
+                // position feed keeps pinning the content every frame while
+                // egui's drag state (and the skin frame painted from
+                // response.rect) walks off with the pointer — the reported
+                // "frame drags away, window stays, snaps back on release".
+                if pointer_down
+                    && !window_locked
+                    && self.zone_engaged_tab.is_none()
+                    && inner.response.dragged()
+                {
+                    tracing::info!(
+                        "engagement latch via drag fallback: {:?} (layer_id_at disagreed)",
+                        tab.id.key
+                    );
+                    self.zone_engaged_tab = Some(tab.id.key.clone());
+                    ctx.request_repaint();
                 }
                 // `.snapdebug`: the three rects whose divergence explains
                 // every "can't snap to window X" report — the canonical
@@ -1543,6 +2143,30 @@ impl VellumGuiApp {
                 }
                 let rect_changed = (inner.response.rect.min - initial_rect.min).length_sq() > 0.25
                     || (inner.response.rect.size() - initial_rect.size()).length_sq() > 0.25;
+                // Resize evidence: egui rendered this window at a different SIZE
+                // than the pin fed it, while it holds the engagement latch and
+                // the pointer is still down. A resize-edge drag freezes
+                // `pointer_pos` (egui captures the pointer), so this is the only
+                // signal that a shrink/grow is in progress — latch it sticky so
+                // NEXT frame's pin relaxes and the resize isn't clamped back.
+                // Position-only divergence (a move) is excluded: moves relax via
+                // `zone_press_drag_seen` and must not set this flag, or a mere
+                // displaced rect on click-anywhere would defeat the pin.
+                // Gated on the resize HANDLE being the dragged widget: size
+                // can also diverge from non-user causes (shell-zone
+                // displacement, viewport clamping, `.loadlayout` replacing
+                // the canonical map mid-press), and latching on those while
+                // the user merely held a click would relax the pin and bake
+                // the displaced size in.
+                let size_changed =
+                    (inner.response.rect.size() - initial_rect.size()).length_sq() > 0.25;
+                if size_changed
+                    && already_latched
+                    && pointer_down
+                    && resize_handle_dragged(ctx, window_layer)
+                {
+                    self.zone_resize_active = true;
+                }
                 // Only geometry the user changed by grabbing THIS window may
                 // become canonical. Rendered rects also diverge when a shell
                 // zone displaces the window, when clamping squeezes it into a
@@ -1592,13 +2216,15 @@ impl VellumGuiApp {
                         snap_suspended,
                         pointer_down,
                     );
-                    self.track_main_window_rect(
+                    self.track_zone_window_rect(
+                        zone,
                         &tab.id.key,
                         normalize_height(tracked),
                         window_bounds,
                     );
                 } else if should_track_rect {
-                    self.track_main_window_rect(
+                    self.track_zone_window_rect(
+                        zone,
                         &tab.id.key,
                         normalize_height(inner.response.rect),
                         window_bounds,
@@ -1681,17 +2307,176 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zone_opacity_defaults_solid_and_survives_round_trip() {
+        // A pre-opacity snapshot must load fully opaque, so no existing
+        // layout suddenly goes see-through on upgrade.
+        let legacy: ShellLayoutSnapshot = serde_json::from_str(
+            r#"{"header_height":140.0,"footer_height":180.0,
+                "left_sidebar_width":300.0,"right_sidebar_width":300.0,
+                "header_visible":true,"footer_visible":false,
+                "left_sidebar_collapsed":false,"right_sidebar_collapsed":true}"#,
+        )
+        .expect("legacy snapshot loads");
+        for zone in [
+            GuiShellZone::Header,
+            GuiShellZone::Footer,
+            GuiShellZone::LeftSidebar,
+            GuiShellZone::RightSidebar,
+        ] {
+            assert_eq!(legacy.zone_opacity(zone), 1.0, "{zone:?} defaults solid");
+        }
+
+        let mut layout = legacy.clone();
+        layout.set_zone_opacity(GuiShellZone::LeftSidebar, 0.35);
+        let json = serde_json::to_string(&layout).expect("serialize");
+        let restored: ShellLayoutSnapshot = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(restored.zone_opacity(GuiShellZone::LeftSidebar), 0.35);
+        // Untouched zones stay solid.
+        assert_eq!(restored.zone_opacity(GuiShellZone::RightSidebar), 1.0);
+
+        // The center IS the reserved surface: it always reads solid and
+        // setting it is a no-op, mirroring set_zone_mode.
+        layout.set_zone_opacity(GuiShellZone::Center, 0.0);
+        assert_eq!(layout.zone_opacity(GuiShellZone::Center), 1.0);
+    }
+
+    #[test]
+    fn zone_opacity_clamps_hand_edited_garbage_to_something_recoverable() {
+        let mut layout = ShellLayoutSnapshot::default();
+        // Out of range clamps rather than wrapping or panicking.
+        layout.set_zone_opacity(GuiShellZone::Header, 4.0);
+        assert_eq!(layout.zone_opacity(GuiShellZone::Header), 1.0);
+        layout.set_zone_opacity(GuiShellZone::Footer, -2.0);
+        assert_eq!(layout.zone_opacity(GuiShellZone::Footer), 0.0);
+
+        // NaN from a hand-edited layout must fall back to SOLID, not to an
+        // invisible zone the user cannot find to fix.
+        layout.left_sidebar_opacity = f32::NAN;
+        assert_eq!(layout.zone_opacity(GuiShellZone::LeftSidebar), 1.0);
+        layout.set_zone_opacity(GuiShellZone::RightSidebar, f32::NAN);
+        assert_eq!(layout.zone_opacity(GuiShellZone::RightSidebar), 1.0);
+    }
+
+    #[test]
+    fn zone_display_modes_default_reserve_and_round_trip() {
+        // A pre-mode snapshot (no mode fields) must load as all-Reserve so
+        // every existing layout keeps today's space-claiming behavior.
+        let legacy: ShellLayoutSnapshot = serde_json::from_str(
+            r#"{"header_height":140.0,"footer_height":180.0,
+                "left_sidebar_width":300.0,"right_sidebar_width":300.0,
+                "header_visible":true,"footer_visible":false,
+                "left_sidebar_collapsed":false,"right_sidebar_collapsed":true}"#,
+        )
+        .expect("legacy snapshot loads");
+        for zone in [
+            GuiShellZone::Header,
+            GuiShellZone::Footer,
+            GuiShellZone::LeftSidebar,
+            GuiShellZone::RightSidebar,
+        ] {
+            assert_eq!(legacy.zone_mode(zone), ZoneDisplayMode::Reserve);
+        }
+        // Center is structurally Reserve; set_zone_mode on it is a no-op.
+        let mut layout = legacy.clone();
+        layout.set_zone_mode(GuiShellZone::Center, ZoneDisplayMode::Overlay);
+        assert_eq!(
+            layout.zone_mode(GuiShellZone::Center),
+            ZoneDisplayMode::Reserve
+        );
+
+        // A chosen mode survives the serde round trip.
+        layout.set_zone_mode(GuiShellZone::LeftSidebar, ZoneDisplayMode::Overlay);
+        let json = serde_json::to_string(&layout).expect("serialize");
+        let reloaded: ShellLayoutSnapshot = serde_json::from_str(&json).expect("reload");
+        assert_eq!(
+            reloaded.zone_mode(GuiShellZone::LeftSidebar),
+            ZoneDisplayMode::Overlay
+        );
+        assert_eq!(
+            reloaded.zone_mode(GuiShellZone::RightSidebar),
+            ZoneDisplayMode::Reserve
+        );
+    }
+
+    #[test]
+    fn zone_for_pointer_prefers_drawer_over_center() {
+        // Overlay drawers overlap the center rect; a pointer inside both
+        // must resolve to the drawer so drops land on what the user sees.
+        let center = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1000.0, 800.0));
+        let drawer = Rect::from_min_max(Pos2::new(700.0, 0.0), Pos2::new(1000.0, 800.0));
+        // Center pushed FIRST, mirroring the shell pass.
+        let rects = vec![
+            (GuiShellZone::Center, center),
+            (GuiShellZone::RightSidebar, drawer),
+        ];
+        assert_eq!(
+            VellumGuiApp::zone_for_pointer(&rects, Pos2::new(850.0, 400.0)),
+            Some(GuiShellZone::RightSidebar),
+            "inside the drawer strip"
+        );
+        assert_eq!(
+            VellumGuiApp::zone_for_pointer(&rects, Pos2::new(300.0, 400.0)),
+            Some(GuiShellZone::Center),
+            "outside the drawer"
+        );
+    }
+
+    #[test]
+    fn sanitize_preserves_stored_sidebar_width_on_narrow_window() {
+        // Regression: the old width-aware squeeze in sanitize() wrote the clamp
+        // back into the persisted width, so a narrow window permanently shrank
+        // the stored sidebar and it never sprang back. sanitize() must only
+        // range-clamp now; the display squeeze lives in squeezed_sidebar_widths.
+        let mut layout = ShellLayoutSnapshot {
+            left_sidebar_width: 300.0,
+            right_sidebar_width: 300.0,
+            ..Default::default()
+        };
+        // A window far too narrow to hold two 300px sidebars.
+        layout.sanitize();
+        assert_eq!(
+            layout.left_sidebar_width, 300.0,
+            "stored width must not shrink"
+        );
+        assert_eq!(layout.right_sidebar_width, 300.0);
+
+        // The display-only squeeze still narrows the RENDERED widths on a
+        // narrow window, without touching the stored values.
+        let (l, r) = squeezed_sidebar_widths(700.0, 220.0, 300.0, 300.0);
+        assert!(
+            l < 300.0 && r < 300.0,
+            "display squeeze should shrink render widths: {l},{r}"
+        );
+        assert_eq!(
+            layout.left_sidebar_width, 300.0,
+            "stored width still intact"
+        );
+    }
+
+    #[test]
+    fn sanitize_still_range_clamps_out_of_bounds_widths() {
+        let mut layout = ShellLayoutSnapshot {
+            left_sidebar_width: 9999.0, // above the 700 max
+            right_sidebar_width: 10.0,  // below the 220 min
+            ..Default::default()
+        };
+        layout.sanitize();
+        assert_eq!(layout.left_sidebar_width, 700.0);
+        assert_eq!(layout.right_sidebar_width, 220.0);
+    }
+
+    #[test]
     fn test_default_zone_for_tab_key_assignments() {
+        // Owner decision (2026-08-06 fresh-profile test): EVERY window
+        // defaults to Center; shell zones are opt-in via the dropdown.
+        for key in [TabKey::LeftHand, TabKey::Compass, TabKey::TextMain] {
+            assert_eq!(
+                VellumGuiApp::default_zone_for_tab_key(&key),
+                super::GuiShellZone::Center
+            );
+        }
         assert_eq!(
-            VellumGuiApp::default_zone_for_tab_key(&TabKey::LeftHand),
-            super::GuiShellZone::Header
-        );
-        assert_eq!(
-            VellumGuiApp::default_zone_for_tab_key(&TabKey::Compass),
-            super::GuiShellZone::Footer
-        );
-        assert_eq!(
-            VellumGuiApp::default_zone_for_tab_key(&TabKey::TextMain),
+            VellumGuiApp::default_zone_for_widget_type("hand"),
             super::GuiShellZone::Center
         );
     }
@@ -1730,8 +2515,16 @@ mod tests {
     #[test]
     fn missing_pointer_is_not_a_drag() {
         // No press origin or no pointer position → not a drag (pin holds).
-        assert!(!super::press_became_drag(None, Some(egui::pos2(1.0, 1.0)), false));
-        assert!(!super::press_became_drag(Some(egui::pos2(1.0, 1.0)), None, false));
+        assert!(!super::press_became_drag(
+            None,
+            Some(egui::pos2(1.0, 1.0)),
+            false
+        ));
+        assert!(!super::press_became_drag(
+            Some(egui::pos2(1.0, 1.0)),
+            None,
+            false
+        ));
     }
 
     #[test]
@@ -1740,16 +2533,22 @@ mod tests {
         let b = egui::Id::new("b");
         let c = egui::Id::new("c");
         let popup = egui::Id::new("some_popup"); // a middle layer that isn't a window
-        // Stack back-to-front: a (bottom), b, c (top), plus an unrelated popup.
+                                                 // Stack back-to-front: a (bottom), b, c (top), plus an unrelated popup.
         let ordered = vec![a, b, c, popup];
         let center: std::collections::HashSet<egui::Id> = [a, b, c].into_iter().collect();
 
         // Send the top window (c) to back: a and b are raised, in that order,
         // so their a-below-b relationship survives and c lands beneath both.
-        assert_eq!(super::send_to_back_raise_order(&ordered, c, &center), vec![a, b]);
+        assert_eq!(
+            super::send_to_back_raise_order(&ordered, c, &center),
+            vec![a, b]
+        );
         // Send the bottom window (a) to back: b then c raised; the popup is
         // not a Center window, so it is never raised.
-        assert_eq!(super::send_to_back_raise_order(&ordered, a, &center), vec![b, c]);
+        assert_eq!(
+            super::send_to_back_raise_order(&ordered, a, &center),
+            vec![b, c]
+        );
         // A target that isn't in the set (e.g. no overlap) still just raises
         // the others; nothing panics.
         assert_eq!(
@@ -1867,5 +2666,148 @@ mod tests {
         // layout bakes to a flush-bottom set of rects.
         let gaps = super::effective_sidebar_gaps(400.0, &[(96.0, 204.0), (0.0, 100.0)]);
         assert_eq!(gaps, vec![96.0, 0.0]);
+    }
+
+    // --- Window engagement / latch / size-pin decisions (characterization).
+    // These pin the render loop's inline drag logic so the title-bar takeover
+    // (and any future edit) can't silently change move/resize/snap behavior.
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+    }
+
+    #[test]
+    fn press_engages_window_uses_12px_ring() {
+        let r = rect(100.0, 100.0, 200.0, 150.0);
+        // Just outside the frame but inside the 12px ring: engaged.
+        assert!(super::press_engages_window(
+            Some(egui::pos2(94.0, 175.0)),
+            r
+        ));
+        // Well outside the ring: not engaged.
+        assert!(!super::press_engages_window(
+            Some(egui::pos2(80.0, 175.0)),
+            r
+        ));
+        // No press at all: not engaged.
+        assert!(!super::press_engages_window(None, r));
+    }
+
+    #[test]
+    fn window_is_engaged_needs_pointer_and_unlocked() {
+        let r = |locked, interacting, latched, any, ep, jp| {
+            super::window_is_engaged(locked, interacting, latched, any, ep, jp)
+        };
+        // Already latched + interacting + unlocked -> engaged.
+        assert!(r(false, true, true, true, false, false));
+        // Locked never engages, even when latched.
+        assert!(!r(true, true, true, true, false, false));
+        // Not interacting never engages.
+        assert!(!r(false, false, true, true, false, false));
+        // First-press claim path: no window latched yet, engaging press, just
+        // pressed -> engaged.
+        assert!(r(false, true, false, false, true, true));
+        // But if another window already latched, the press path is blocked.
+        assert!(!r(false, true, false, true, true, true));
+    }
+
+    #[test]
+    fn size_pin_relaxes_only_on_real_drag_while_engaged() {
+        let origin = egui::pos2(50.0, 50.0);
+        // Engaged + genuine drag -> relax.
+        assert!(super::should_relax_size_pin(
+            true,
+            Some(origin),
+            Some(egui::pos2(90.0, 90.0)),
+            false
+        ));
+        // Engaged but stationary -> keep the pin.
+        assert!(!super::should_relax_size_pin(
+            true,
+            Some(origin),
+            Some(origin),
+            false
+        ));
+        // Not engaged -> never relax, even mid-drag.
+        assert!(!super::should_relax_size_pin(
+            false,
+            Some(origin),
+            Some(egui::pos2(90.0, 90.0)),
+            false
+        ));
+        // Latched-and-drag-seen forces the drag verdict even without motion.
+        assert!(super::should_relax_size_pin(
+            true,
+            Some(origin),
+            Some(origin),
+            true
+        ));
+    }
+
+    #[test]
+    fn latch_claim_requires_fresh_uncontested_topmost_press() {
+        let r = rect(100.0, 100.0, 200.0, 150.0);
+        let inside = Some(egui::pos2(150.0, 150.0));
+        // Topmost-self press inside the window on a fresh press -> claim.
+        assert!(super::should_claim_latch(
+            true, false, false, inside, r, true, false, false, false,
+        ));
+        // Not a fresh press -> no claim.
+        assert!(!super::should_claim_latch(
+            false, false, false, inside, r, true, false, false, false,
+        ));
+        // Locked -> no claim.
+        assert!(!super::should_claim_latch(
+            true, true, false, inside, r, true, false, false, false,
+        ));
+        // Another window already latched -> no claim.
+        assert!(!super::should_claim_latch(
+            true, false, true, inside, r, true, false, false, false,
+        ));
+        // Over uncontested background (outer resize ring) -> claim.
+        let ring = Some(egui::pos2(97.0, 150.0));
+        assert!(super::should_claim_latch(
+            true, false, false, ring, r, false, false, true, false,
+        ));
+        // Over CONTESTED background (a neighbor's ring covers it) -> no claim.
+        assert!(!super::should_claim_latch(
+            true, false, false, ring, r, false, false, true, true,
+        ));
+        // Press outside the window entirely -> no claim.
+        assert!(!super::should_claim_latch(
+            true,
+            false,
+            false,
+            Some(egui::pos2(400.0, 400.0)),
+            r,
+            false,
+            true,
+            false,
+            false,
+        ));
+    }
+
+    #[test]
+    fn titlebar_layout_places_bar_and_caption() {
+        let win = rect(100.0, 100.0, 300.0, 200.0);
+        let l = super::titlebar_layout(win, 20.0);
+        // Bar spans the FULL window width, flush to top + side edges.
+        assert_eq!(l.bar.left(), 100.0);
+        assert_eq!(l.bar.right(), 400.0);
+        assert_eq!(l.bar.top(), 100.0);
+        assert_eq!(l.bar.height(), 20.0);
+        // Caption sits inside the bar with a small pad each side.
+        assert!(l.bar.contains_rect(l.caption));
+        assert!(l.caption.left() >= l.bar.left());
+        assert!(l.caption.right() <= l.bar.right());
+    }
+
+    #[test]
+    fn titlebar_layout_frameless_is_flush() {
+        let win = rect(0.0, 0.0, 200.0, 120.0);
+        let l = super::titlebar_layout(win, 18.0);
+        assert_eq!(l.bar.left(), 0.0);
+        assert_eq!(l.bar.top(), 0.0);
+        assert_eq!(l.bar.right(), 200.0);
     }
 }

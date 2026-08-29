@@ -149,6 +149,23 @@ impl Config {
         Ok(Self::global_dir()?.join("skins"))
     }
 
+    /// Alert packs: shareable rule files, one pack per .toml. Kept OUT of
+    /// highlights.toml on purpose — a pack is a distribution unit, and
+    /// sharing one must never ship the user's personal highlight rules
+    /// along with it.
+    /// Returns: ~/.vellum-fe/global/alertpacks/
+    pub fn alertpacks_dir() -> Result<PathBuf> {
+        Ok(Self::global_dir()?.join("alertpacks"))
+    }
+
+    /// Local record of which pack contents the user approved, keyed by file
+    /// hash. Deliberately NOT inside a pack and never exported: an approval
+    /// that travelled with the pack it approves would be worthless.
+    /// Returns: ~/.vellum-fe/alertpack-approvals.toml
+    pub fn alertpack_approvals_path() -> Result<PathBuf> {
+        Ok(Self::config_dir()?.join("alertpack-approvals.toml"))
+    }
+
     /// Category subfolders of the shared image pool. Created at startup so
     /// the structure is visible; nothing enforces which category a file
     /// lives in (resolution is by relative path).
@@ -160,7 +177,16 @@ impl Config {
         "backgrounds",
         "statusicons",
         "hands",
+        "scenes",
+        "scenery",
     ];
+
+    /// Get the shared stage-scene store: one `<name>.toml` per authored
+    /// scene (background + scenery props; see `config::scenes`).
+    /// Returns: ~/.vellum-fe/global/scenes/
+    pub fn scenes_dir() -> Result<PathBuf> {
+        Ok(Self::global_dir()?.join("scenes"))
+    }
 
     /// Get the shared image pool: one subfolder per category
     /// (see IMAGE_CATEGORIES). Skin manifests resolve relative image paths
@@ -238,6 +264,17 @@ impl Config {
         Ok(Self::global_dir()?.join("hotbars.toml"))
     }
 
+    /// Global room art mappings: ~/.vellum-fe/global/room_images.toml
+    pub fn common_room_images_path() -> Result<PathBuf> {
+        Ok(Self::global_dir()?.join("room_images.toml"))
+    }
+
+    /// Per-character room art overrides:
+    /// ~/.vellum-fe/profiles/{character}/room_images.toml
+    pub fn room_images_path(character: Option<&str>) -> Result<PathBuf> {
+        Ok(Self::profile_dir(character)?.join("room_images.toml"))
+    }
+
     /// Get path to common (global) colors file
     /// Returns: ~/.vellum-fe/global/colors.toml
     pub fn common_colors_path() -> Result<PathBuf> {
@@ -293,8 +330,8 @@ impl Config {
             fs::create_dir_all(parent)?;
         }
 
-        let contents = toml::to_string_pretty(positions)
-            .context("Failed to serialize dialog positions")?;
+        let contents =
+            toml::to_string_pretty(positions).context("Failed to serialize dialog positions")?;
         write_atomic(&path, contents)
             .context(format!("Failed to write widget state to {:?}", path))?;
         Ok(())
@@ -366,7 +403,6 @@ impl Config {
         let layouts_dir = Self::layouts_dir()?;
         Ok(layouts_dir.join(format!("{}.toml", name)))
     }
-
 
     /// List all saved keybind profiles
     pub fn list_saved_keybinds() -> Result<Vec<String>> {

@@ -102,7 +102,10 @@ fn display_action(action: &KeyBindAction) -> String {
         KeyBindAction::Action(name) => name.clone(),
         KeyBindAction::Macro(macro_action) => format!(
             "macro: {}",
-            macro_action.macro_text.replace('\r', "\\r").replace('\n', "\\n")
+            macro_action
+                .macro_text
+                .replace('\r', "\\r")
+                .replace('\n', "\\n")
         ),
     }
 }
@@ -142,6 +145,12 @@ impl VellumGuiApp {
 
     fn save_keybind_from_form(&mut self, form: &KeybindFormState) -> Result<(), String> {
         let (key, action) = form.build_binding()?;
+        if let Some(reason) = crate::config::reserved_combo_conflict(&key, &action) {
+            return Err(reason);
+        }
+        if let Some(reason) = crate::config::keyboard_dead_action_reason(&action) {
+            return Err(reason);
+        }
         let character = self.app_core.config.character.clone();
 
         if let Some(original) = &form.original_key {
@@ -205,10 +214,9 @@ impl VellumGuiApp {
                 let row_count = entries.len();
                 // Character overrides (vs global) for the [C]/[G] row tags,
                 // loaded once per render rather than per row.
-                let char_keybinds = Config::load_character_keybinds_only(
-                    self.app_core.config.character.as_deref(),
-                )
-                .unwrap_or_default();
+                let char_keybinds =
+                    Config::load_character_keybinds_only(self.app_core.config.character.as_deref())
+                        .unwrap_or_default();
                 egui::ScrollArea::vertical()
                     .id_salt("keybind_browser_scroll")
                     .auto_shrink([false, false])
@@ -268,11 +276,18 @@ impl VellumGuiApp {
             // KeybindForm input mode and grab the next key press.
             if form.capture_armed {
                 self.app_core.ui_state.input_mode = InputMode::KeybindForm;
-                if let Some(press) = Self::collect_pressed_key_events(ctx)
-                    .into_iter()
-                    .next()
-                {
-                    form.key = crate::core::menu_actions::key_event_to_string(press.key_event);
+                // Numpad keys arrive through eframe's own channel, stashed by
+                // `handle_global_input` earlier this frame; they take priority because
+                // a numpad press can also surface as its navigation twin.
+                let captured = self.frame_numpad_presses.first().copied().or_else(|| {
+                    Self::collect_pressed_key_events(ctx)
+                        .into_iter()
+                        .next()
+                        .map(|press| press.key_event)
+                });
+
+                if let Some(key_event) = captured {
+                    form.key = crate::core::menu_actions::key_event_to_string(key_event);
                     form.capture_armed = false;
                     self.app_core.ui_state.input_mode = InputMode::Normal;
                 }
@@ -320,14 +335,36 @@ impl VellumGuiApp {
                                 ui.end_row();
                             } else {
                                 ui.label("Action");
-                                ui.text_edit_singleline(&mut form.action);
+                                egui::ComboBox::from_id_salt("keybind_action_pick")
+                                    .selected_text(if form.action.is_empty() {
+                                        "pick..."
+                                    } else {
+                                        form.action.as_str()
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        let mut last_category = "";
+                                        for def in KeyAction::ACTIONS {
+                                            if def.category != last_category {
+                                                if !last_category.is_empty() {
+                                                    ui.separator();
+                                                }
+                                                ui.weak(def.category);
+                                                last_category = def.category;
+                                            }
+                                            ui.selectable_value(
+                                                &mut form.action,
+                                                def.name.to_string(),
+                                                format!("{} ({})", def.label, def.name),
+                                            );
+                                        }
+                                    });
                                 ui.end_row();
                             }
                         });
                     if form.is_macro {
                         ui.weak("Use \\r for enter (e.g. \"sw\\r\" to walk southwest).");
                     } else {
-                        ui.weak("Action name, e.g. cursor_word_left, next_tab, toggle_sounds.");
+                        ui.weak("For game commands, use a Macro instead.");
                     }
                     ui.checkbox(&mut form.is_global, "Global (all characters)");
 

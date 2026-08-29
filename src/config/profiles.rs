@@ -40,10 +40,18 @@ pub mod help {
         "Character name to log in as; also selects the character's saved layout and settings";
     pub const HOST: &str = "Host where Lich is listening (default: 127.0.0.1)";
     pub const PORT: &str = "Port of Lich's detachable client (default: 8000)";
+    pub const CUSTOM_LAUNCH: &str =
+        "Optional: the command that starts Lich (e.g. `rubyw lich.rbw --login NAME --detachable-client=8000`). \
+         When set, connecting first checks whether the port is already open; if not, Vellum runs this, \
+         waits for the port, then attaches. If Host is localhost/127.0.0.1 the command runs on this machine \
+         directly; any other host runs it over SSH (set the SSH user and key with .launcher). \
+         Leave blank to attach only.";
     pub const FRONTEND: &str =
         "GUI opens a native window; Terminal runs the text interface in its own console window";
     pub const WEB_PORT: &str =
         "Enable the embedded web server on this port: serves a browser view of this session at localhost:PORT (e.g. for a phone on your LAN)";
+    pub const WEB_BIND: &str =
+        "Address the web server binds to (default: 127.0.0.1, this machine only). Set to 0.0.0.0 to let other devices on your network (e.g. a phone) connect.";
     pub const NOSOUND: &str =
         "Disable the sound system entirely (skips audio device initialization; use if audio causes startup trouble)";
     pub const SETTINGS_PROFILE: &str =
@@ -129,10 +137,23 @@ pub struct LauncherProfile {
     pub host: String,
     #[serde(default = "default_port")]
     pub port: u16,
+    /// Optional launch command for a Lich attach: the full `rubyw lich.rbw …
+    /// --detachable-client=PORT` line the user runs to bring Lich up. When
+    /// present, connecting to this profile probes the port first and, if Lich
+    /// isn't up, SSHes to `host` and runs this command before attaching (the
+    /// mobile cold-start QoL flow). The command carries everything Lich needs
+    /// (`--login`, instance, `--detachable-client`); host/port here are the
+    /// attach target. Never a secret — the SSH key lives in the secure store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_launch: Option<String>,
 
     // Advanced options (all map 1:1 onto CLI switches)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_port: Option<u16>,
+    /// Bind address for the web server; None = 127.0.0.1 (loopback only).
+    /// Set to "0.0.0.0" to allow other devices on the LAN to connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_bind: Option<String>,
     #[serde(default)]
     pub nosound: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -157,7 +178,9 @@ impl LauncherProfile {
             frontend: LaunchFrontend::Gui,
             host: default_host(),
             port: default_port(),
+            custom_launch: None,
             web_port: None,
+            web_bind: None,
             nosound: false,
             settings_profile: None,
             data_dir: None,
@@ -227,7 +250,8 @@ impl LauncherStore {
             fs::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self).context("Failed to serialize launcher profiles")?;
-        crate::config::write_atomic(path, text).with_context(|| format!("Failed to write {}", path.display()))
+        crate::config::write_atomic(path, text)
+            .with_context(|| format!("Failed to write {}", path.display()))
     }
 
     pub fn find(&self, name: &str) -> Option<&LauncherProfile> {
@@ -264,9 +288,9 @@ impl LauncherStore {
     /// this account - used to decide whether deleting a profile should also
     /// delete the keyring entry.
     pub fn account_password_in_use(&self, account: &str) -> bool {
-        self.profiles.iter().any(|profile| {
-            profile.password_saved && profile.account.eq_ignore_ascii_case(account)
-        })
+        self.profiles
+            .iter()
+            .any(|profile| profile.password_saved && profile.account.eq_ignore_ascii_case(account))
     }
 }
 
@@ -456,6 +480,21 @@ pub fn delete_password(account: &str) {
     }
 }
 
+/// Seal an arbitrary secret with the same ChaCha20-Poly1305 key the password
+/// store uses (non-desktop builds). Exposed so the SSH launcher can store its
+/// private key sealed-at-rest without duplicating the crypto. On desktop the
+/// launcher uses the OS keyring instead, so these are non-desktop only.
+#[cfg(not(feature = "desktop"))]
+pub fn seal_value(value: &str) -> String {
+    seal::seal(value)
+}
+
+/// Open a value sealed by [`seal_value`] (or a legacy plaintext entry).
+#[cfg(not(feature = "desktop"))]
+pub fn open_value(value: &str) -> Option<String> {
+    seal::open(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,6 +507,7 @@ mod tests {
             character: "Nisugi".to_string(),
             password_saved: true,
             web_port: Some(8080),
+            web_bind: Some("0.0.0.0".to_string()),
             ..LauncherProfile::new_direct()
         }
     }
@@ -515,6 +555,7 @@ mod tests {
         assert_eq!(direct.character, "Nisugi");
         assert!(direct.password_saved);
         assert_eq!(direct.web_port, Some(8080));
+        assert_eq!(direct.web_bind.as_deref(), Some("0.0.0.0"));
         assert_eq!(direct.frontend, LaunchFrontend::Gui);
 
         let lich = &loaded.profiles[1];
@@ -535,11 +576,7 @@ mod tests {
     fn minimal_toml_gets_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("launcher.toml");
-        std::fs::write(
-            &path,
-            "[[profiles]]\nname = \"Bare\"\nmode = \"lich\"\n",
-        )
-        .unwrap();
+        std::fs::write(&path, "[[profiles]]\nname = \"Bare\"\nmode = \"lich\"\n").unwrap();
 
         let store = LauncherStore::load_from(&path).unwrap();
         let profile = &store.profiles[0];
@@ -548,6 +585,7 @@ mod tests {
         assert_eq!(profile.frontend, LaunchFrontend::Gui);
         assert!(!profile.password_saved);
         assert!(profile.web_port.is_none());
+        assert!(profile.web_bind.is_none());
     }
 
     #[test]

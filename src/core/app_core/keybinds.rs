@@ -128,8 +128,10 @@ impl AppCore {
             KeyBindAction::Macro(macro_action) => {
                 // Strip any trailing \r or \n from macro text (legacy from wrayth-style macros)
                 // These control characters corrupt the StyledLine and cause rendering artifacts
-                let clean_text =
-                    macro_action.macro_text.trim_end_matches(&['\r', '\n'][..]).to_string();
+                let clean_text = macro_action
+                    .macro_text
+                    .trim_end_matches(&['\r', '\n'][..])
+                    .to_string();
 
                 // <target_id>/<target_noun> resolve against the interact
                 // focus; a targetless placeholder macro is dropped rather
@@ -190,7 +192,9 @@ impl AppCore {
             // Window actions
             KeyAction::SwitchCurrentWindow => {
                 // Handled in input_handlers.rs for smart Tab completion
-                tracing::debug!("SwitchCurrentWindow reached keybinds.rs - should be handled in input_handlers");
+                tracing::debug!(
+                    "SwitchCurrentWindow reached keybinds.rs - should be handled in input_handlers"
+                );
             }
             KeyAction::ScrollCurrentWindowUpOne => {
                 tracing::debug!("KeyAction::ScrollCurrentWindowUpOne triggered");
@@ -276,6 +280,16 @@ impl AppCore {
                 self.stop_travel();
             }
 
+            // Targeting: field-order cycling (screen left→right), emitting an
+            // explicit `target #<exist_id>` through the outbound drain. Works
+            // from keyboard and controller alike.
+            KeyAction::TargetNext => {
+                self.target_step_field(super::targeting::TargetStep::Next);
+            }
+            KeyAction::TargetPrevious => {
+                self.target_step_field(super::targeting::TargetStep::Previous);
+            }
+
             // Interact mode (pointer-free entity focus cycling)
             KeyAction::InteractMode => {
                 self.toggle_interact_mode();
@@ -292,13 +306,18 @@ impl AppCore {
             | KeyAction::MenuLeft
             | KeyAction::MenuRight
             | KeyAction::MenuCancel => {
-                tracing::debug!("interact/menu nav action is gamepad-context-only; nothing to execute");
+                tracing::debug!(
+                    "interact/menu nav action is gamepad-context-only; nothing to execute"
+                );
             }
 
             // Controller shift modifier / wheel: state is read live by the
             // gamepad layer; the actions do nothing when dispatched.
             KeyAction::ControllerShift => {
                 tracing::debug!("controller_shift is a hold modifier; nothing to execute");
+            }
+            KeyAction::ControllerModifier => {
+                tracing::debug!("controller_modifier is a hold modifier; nothing to execute");
             }
             KeyAction::ControllerWheel => {
                 tracing::debug!("controller_wheel is a hold modifier; nothing to execute");
@@ -330,7 +349,11 @@ impl AppCore {
             }
             KeyAction::TtsMuteToggle => {
                 self.tts_manager.toggle_mute();
-                let status = if self.tts_manager.is_muted() { "muted" } else { "unmuted" };
+                let status = if self.tts_manager.is_muted() {
+                    "muted"
+                } else {
+                    "unmuted"
+                };
                 self.add_system_message(&format!("TTS {}", status));
             }
             KeyAction::TtsIncreaseRate => {
@@ -432,10 +455,9 @@ impl AppCore {
             }
         };
         match std::fs::write(&path, text) {
-            Ok(()) => self.add_system_message(&format!(
-                "Performance dump written to {}",
-                path.display()
-            )),
+            Ok(()) => {
+                self.add_system_message(&format!("Performance dump written to {}", path.display()))
+            }
             Err(err) => {
                 self.add_system_message(&format!("Failed to write performance dump: {err}"))
             }
@@ -466,7 +488,7 @@ impl AppCore {
     fn build_perf_overlay_def(&self) -> WindowDef {
         // Get base from template if available, otherwise use defaults
         let base = if let Some(WindowDef::Performance { base, .. }) =
-            Config::get_window_template("performance")
+            crate::core::local_catalog::seed("performance")
         {
             let mut base = base;
             // Override position/size with config.ui settings

@@ -92,8 +92,11 @@
         <div class="vital" id="v-spirit"><div class="vital-fill"></div><span class="vital-label">SP</span></div>
       </div>
       <form id="input-row" autocomplete="off">
-        <input id="cmd-input" type="text" autocomplete="off" autocapitalize="off"
-               autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="command&hellip;">
+        <div id="cmd-input-shell">
+          <div id="cmd-suggestion" aria-hidden="true" hidden><span id="cmd-suggestion-prefix"></span><span id="cmd-suggestion-suffix"></span></div>
+          <input id="cmd-input" type="text" autocomplete="off" autocapitalize="off"
+                 autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="command&hellip;">
+        </div>
         <button id="repeat-btn" type="button" aria-label="Repeat last command (hold for history)"
                 title="Repeat last command (hold for history)">&#8635;</button>
         <button id="cmd-send" type="submit" aria-label="Send">&#10148;</button>
@@ -160,6 +163,11 @@
           <input id="lich-port" type="text" inputmode="numeric" placeholder="port (e.g. 8000)">
           <input id="lich-name" type="text" placeholder="label (optional)"
                  autocapitalize="off" autocorrect="off" spellcheck="false">
+          <textarea id="lich-launch" rows="3" placeholder="custom launch command (optional)"
+                    autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+          <p id="lich-launch-note">If set, connecting checks the port first; if Lich
+            isn't up it SSHes to the host, runs this command, then attaches once the
+            port opens. Needs SSH set up (gear &#9881; &rarr; SSH launcher).</p>
           <label id="lich-save-row"><input id="lich-save" type="checkbox" checked> Remember this connection</label>
           <p id="lich-warning" hidden></p>
           <p id="lich-note">Attaches to a running Lich session — launch Lich with
@@ -187,7 +195,13 @@
             pairing token. Your phone needs a private path to that machine: home
             Wi-Fi, Tailscale, or a VPN.</p>
         </div>
-        <button id="login-submit" type="submit">Connect</button>
+        <div id="login-actions">
+          <!-- Only inside the app shells (app=1&nativepicker=1): opens the
+               native character picker (saved remote servers / QR / manual). -->
+          <button id="session-characters" type="button" hidden
+                  aria-label="Characters" title="Characters">&#128101;</button>
+          <button id="login-submit" type="submit">Connect</button>
+        </div>
       </form>
     </div>
   </div>
@@ -324,6 +338,11 @@
     </div>
   </div>
   <div id="wheel-overlay" hidden></div>
+  <!-- Faint draggable trigger for the touch wheel. Long-press it to bloom
+       the wheel at its position; drag it to reposition. Owns its own
+       gesture so the wheel never competes with the scrolling text below
+       (no OS selection loupe, no stray link taps). -->
+  <div id="wheel-puck" aria-label="Wheel" role="button" tabindex="-1"></div>
   <div id="sheet-backdrop" hidden></div>
   <div id="sheet" hidden>
     <div id="sheet-titlebar">

@@ -20,7 +20,6 @@ use eframe::egui;
 use std::collections::HashMap;
 
 /// ComboBox entry meaning "no skin active" (draft value = empty string).
-const NONE_SKIN: &str = "(none)";
 
 /// ComboBox entry meaning "engine default voice" (draft value = empty string).
 const NONE_VOICE: &str = "(engine default)";
@@ -105,10 +104,7 @@ fn value_from_draft(kind: &SettingKind, draft: &DraftValue) -> SettingValue {
 
 /// Keys whose draft differs from the live config value (sorted, because the
 /// registry itself is key-sorted).
-fn changed_keys(
-    config: &Config,
-    drafts: &HashMap<&'static str, DraftValue>,
-) -> Vec<&'static str> {
+fn changed_keys(config: &Config, drafts: &HashMap<&'static str, DraftValue>) -> Vec<&'static str> {
     registry::registry()
         .iter()
         .filter_map(|def| {
@@ -119,13 +115,6 @@ fn changed_keys(
         .collect()
 }
 
-/// Categories deliberately NOT rendered by this GUI Settings window: their
-/// settings are edited in the Window Editor (editors/windows.rs) next to
-/// the window they configure. Targets lives in the Window Editor's
-/// "Targets (global)" section on any targets window. The TUI settings
-/// editor still shows these categories.
-const CATEGORIES_IN_WINDOW_EDITOR: &[&str] = &["Targets"];
-
 /// Individual registry keys deliberately NOT rendered by this GUI Settings
 /// window. `streams.drop_unsubscribed` is legacy: config load migrates its
 /// entries into `[streams.routes]` and clears the list, so at runtime the
@@ -135,13 +124,11 @@ const CATEGORIES_IN_WINDOW_EDITOR: &[&str] = &["Targets"];
 /// settings editor is unaffected).
 const HIDDEN_KEYS: &[&str] = &["streams.drop_unsubscribed"];
 
-/// All categories present in the registry, in display order (minus those
-/// the Window Editor owns in the GUI).
+/// All categories present in the registry, in display order.
 fn ordered_categories() -> Vec<&'static str> {
     let mut categories: Vec<&'static str> = CATEGORY_ORDER
         .iter()
         .copied()
-        .filter(|cat| !CATEGORIES_IN_WINDOW_EDITOR.contains(cat))
         .filter(|cat| {
             registry::registry()
                 .iter()
@@ -152,14 +139,43 @@ fn ordered_categories() -> Vec<&'static str> {
         .iter()
         .filter(|def| def.frontend.includes_gui())
         .map(|def| def.category)
-        .filter(|cat| {
-            !CATEGORY_ORDER.contains(cat) && !CATEGORIES_IN_WINDOW_EDITOR.contains(cat)
-        })
+        .filter(|cat| !CATEGORY_ORDER.contains(cat))
         .collect();
     extras.sort_unstable();
     extras.dedup();
     categories.extend(extras);
     categories
+}
+
+/// Every section the Settings window shows, in render order: the
+/// registry-driven categories plus the two action-only sections appended
+/// after the loop. Drives the top-bar Settings menu.
+pub(in super::super) fn settings_sections() -> Vec<&'static str> {
+    let mut sections = ordered_categories();
+    sections.push("Data");
+    sections.push("Assets (Jinx)");
+    sections
+}
+
+/// `ui.collapsing`, plus one-shot focus: when `focus` names this section
+/// it is forced open and scrolled into view, then the request is consumed
+/// so the header behaves normally afterwards.
+fn focus_collapsing(
+    ui: &mut egui::Ui,
+    focus: &mut Option<String>,
+    title: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let focused = focus.as_deref() == Some(title);
+    let response = egui::CollapsingHeader::new(title)
+        .open(focused.then_some(true))
+        .show(ui, add);
+    if focused {
+        response
+            .header_response
+            .scroll_to_me(Some(egui::Align::Min));
+        *focus = None;
+    }
 }
 
 /// Buffered edit state, initialized from Config when the editor opens and
@@ -190,9 +206,16 @@ pub(in super::super) struct SettingsEditorState {
     /// Pronunciation substitutions (pattern, replacement) — registry-exempt
     /// structured data with bespoke rows.
     tts_subs: Vec<(String, String)>,
+    /// Target status abbreviations (full name, short tag) — registry-exempt
+    /// structured data with bespoke rows, in the Targets section.
+    status_abbrev: Vec<(String, String)>,
     /// GUI sizing settings; persisted in the per-character GUI layout file,
     /// not config.toml.
     gui_settings: crate::frontend::gui::persistence::GuiUiSettings,
+    /// One-shot "jump to this section" request (top-bar Settings menu):
+    /// the named section is forced open and scrolled into view on the
+    /// next frame, then the request is consumed.
+    focus_section: Option<String>,
 }
 
 impl SettingsEditorState {
@@ -224,7 +247,20 @@ impl SettingsEditorState {
                 .iter()
                 .map(|sub| (sub.pattern.clone(), sub.replacement.clone()))
                 .collect(),
+            status_abbrev: {
+                // Sorted by name so rows keep a stable order across opens
+                // (HashMap iteration order is otherwise arbitrary).
+                let mut rows: Vec<(String, String)> = config
+                    .target_list
+                    .status_abbrev
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                rows.sort_by(|a, b| a.0.cmp(&b.0));
+                rows
+            },
             gui_settings,
+            focus_section: None,
         }
     }
 
@@ -306,31 +342,6 @@ impl SettingsEditorState {
                         .show_ui(ui, |ui| {
                             for name in &self.theme_names {
                                 ui.selectable_value(value, name.clone(), name);
-                            }
-                        });
-                }
-                return;
-            }
-            "active_skin" => {
-                if let DraftValue::Text(value) = draft {
-                    let selected = if value.trim().is_empty() {
-                        NONE_SKIN.to_string()
-                    } else {
-                        value.clone()
-                    };
-                    egui::ComboBox::from_id_salt(("setting", def.key))
-                        .selected_text(selected)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(value.trim().is_empty(), NONE_SKIN)
-                                .clicked()
-                            {
-                                value.clear();
-                            }
-                            for name in &self.skin_names {
-                                if ui.selectable_label(value == name, name).clicked() {
-                                    *value = name.clone();
-                                }
                             }
                         });
                 }
@@ -455,278 +466,284 @@ fn render_gui_section(
         "Sizing applies to the GUI only and is saved per character. \
          Ctrl+= / Ctrl+- / Ctrl+0 also adjust zoom anytime.",
     );
-    egui::Grid::new("settings_gui_grid").num_columns(2).show(ui, |ui| {
-        ui.label("UI zoom");
-        ui.add(egui::Slider::new(&mut gui_settings.zoom_factor, 0.5..=3.0).step_by(0.05));
-        ui.end_row();
-        ui.label("Text size");
-        ui.add(egui::Slider::new(&mut gui_settings.text_size, 8.0..=32.0).step_by(0.5));
-        ui.end_row();
-        ui.label("Title bar size");
-        ui.add(egui::Slider::new(&mut gui_settings.title_font_size, 8.0..=40.0).step_by(0.5))
-            .on_hover_text("Title text size in points.");
-        ui.end_row();
-        ui.label("Title bar height");
-        ui.add(egui::Slider::new(&mut gui_settings.title_bar_height, 0.0..=32.0).step_by(1.0))
-            .on_hover_text(
-                "Exact title bar height for game windows; the title text \
+    egui::Grid::new("settings_gui_grid")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("UI zoom");
+            ui.add(egui::Slider::new(&mut gui_settings.zoom_factor, 0.5..=3.0).step_by(0.05));
+            ui.end_row();
+            ui.label("Text size");
+            ui.add(egui::Slider::new(&mut gui_settings.text_size, 8.0..=32.0).step_by(0.5));
+            ui.end_row();
+            ui.label("Title bar size");
+            ui.add(egui::Slider::new(&mut gui_settings.title_font_size, 8.0..=40.0).step_by(0.5))
+                .on_hover_text("Title text size in points.");
+            ui.end_row();
+            ui.label("Title bar height");
+            ui.add(egui::Slider::new(&mut gui_settings.title_bar_height, 0.0..=32.0).step_by(1.0))
+                .on_hover_text(
+                    "Exact title bar height for game windows; the title text \
                  keeps its own size and is vertically centered. \
                  0 = follow the title text size.",
-            );
-        ui.end_row();
-        ui.label("Title alignment");
-        egui::ComboBox::from_id_salt("settings_title_bar_align")
-            .selected_text(match gui_settings.title_bar_align.as_str() {
-                "left" => "Left",
-                "right" => "Right",
-                _ => "Center",
-            })
-            .show_ui(ui, |ui| {
-                for (value, label) in
-                    [("left", "Left"), ("center", "Center"), ("right", "Right")]
-                {
-                    if ui
-                        .selectable_label(gui_settings.title_bar_align == value, label)
-                        .clicked()
+                );
+            ui.end_row();
+            ui.label("Title alignment");
+            egui::ComboBox::from_id_salt("settings_title_bar_align")
+                .selected_text(match gui_settings.title_bar_align.as_str() {
+                    "left" => "Left",
+                    "right" => "Right",
+                    _ => "Center",
+                })
+                .show_ui(ui, |ui| {
+                    for (value, label) in
+                        [("left", "Left"), ("center", "Center"), ("right", "Right")]
                     {
-                        gui_settings.title_bar_align = value.to_string();
+                        if ui
+                            .selectable_label(gui_settings.title_bar_align == value, label)
+                            .clicked()
+                        {
+                            gui_settings.title_bar_align = value.to_string();
+                        }
                     }
-                }
-            });
-        ui.end_row();
-        ui.label("Effect bar height");
-        ui.add(egui::Slider::new(&mut gui_settings.effects_bar_height, 10.0..=60.0).step_by(1.0));
-        ui.end_row();
-        ui.label("Hand icon size");
-        ui.add(egui::Slider::new(&mut gui_settings.hand_icon_size, 16.0..=48.0).step_by(1.0))
-            .on_hover_text(
-                "Size of the left/right/spell hand icons in points. \
+                });
+            ui.end_row();
+            ui.label("Effect bar height");
+            ui.add(
+                egui::Slider::new(&mut gui_settings.effects_bar_height, 10.0..=60.0).step_by(1.0),
+            );
+            ui.end_row();
+            ui.label("Hand icon size");
+            ui.add(egui::Slider::new(&mut gui_settings.hand_icon_size, 16.0..=48.0).step_by(1.0))
+                .on_hover_text(
+                    "Size of the left/right/spell hand icons in points. \
                  Hand rows grow to fit.",
-            );
-        ui.end_row();
-        ui.label("Density");
-        ui.add(egui::Slider::new(&mut gui_settings.density, 0.5..=2.0).step_by(0.05))
-            .on_hover_text(
-                "Spacing and padding scale. Lower = denser \
+                );
+            ui.end_row();
+            ui.label("Density");
+            ui.add(egui::Slider::new(&mut gui_settings.density, 0.5..=2.0).step_by(0.05))
+                .on_hover_text(
+                    "Spacing and padding scale. Lower = denser \
                  (Wrayth-like), higher = more comfortable.",
-            );
-        ui.end_row();
-        ui.label("Bar corners");
-        ui.add(egui::Slider::new(&mut gui_settings.bar_corner_radius, 0.0..=12.0).step_by(0.5))
-            .on_hover_text(
-                "Corner radius for all progress bars. \
+                );
+            ui.end_row();
+            ui.label("Bar corners");
+            ui.add(egui::Slider::new(&mut gui_settings.bar_corner_radius, 0.0..=12.0).step_by(0.5))
+                .on_hover_text(
+                    "Corner radius for all progress bars. \
                  0 = square (Wrayth-style).",
-            );
-        ui.end_row();
-        ui.label("Window corners");
-        ui.add(egui::Slider::new(&mut gui_settings.window_corner_radius, 0.0..=12.0).step_by(0.5))
+                );
+            ui.end_row();
+            ui.label("Window corners");
+            ui.add(
+                egui::Slider::new(&mut gui_settings.window_corner_radius, 0.0..=12.0).step_by(0.5),
+            )
             .on_hover_text(
                 "Corner radius for window frames. \
                  0 = square (Wrayth-style). Windows framed by skin \
                  border art always render square.",
             );
-        ui.end_row();
-        ui.label("Bar text contrast");
-        ui.checkbox(&mut gui_settings.auto_contrast_bar_text, "Auto light/dark")
-            .on_hover_text(
-                "Switch bar text to light or dark when its \
+            ui.end_row();
+            ui.label("Bar text contrast");
+            ui.checkbox(&mut gui_settings.auto_contrast_bar_text, "Auto light/dark")
+                .on_hover_text(
+                    "Switch bar text to light or dark when its \
                  configured color would be unreadable against \
                  the bar fill.",
-            );
-        ui.end_row();
-        ui.label("Zone separators");
-        {
-            use crate::frontend::gui::persistence::ZoneSeparatorStyle;
-            const STYLES: [(ZoneSeparatorStyle, &str); 3] = [
-                (ZoneSeparatorStyle::Shown, "Shown"),
-                (ZoneSeparatorStyle::Hover, "On hover"),
-                (ZoneSeparatorStyle::Hidden, "Hidden"),
-            ];
-            let current_label = STYLES
-                .iter()
-                .find(|(style, _)| *style == gui_settings.zone_separators)
-                .map(|(_, label)| *label)
-                .unwrap_or("Shown");
-            egui::ComboBox::from_id_salt("settings_zone_separators")
-                .selected_text(current_label)
-                .show_ui(ui, |ui| {
-                    for (style, label) in STYLES {
-                        if ui
-                            .selectable_label(gui_settings.zone_separators == style, label)
-                            .clicked()
-                        {
-                            gui_settings.zone_separators = style;
+                );
+            ui.end_row();
+            ui.label("Zone separators");
+            {
+                use crate::frontend::gui::persistence::ZoneSeparatorStyle;
+                const STYLES: [(ZoneSeparatorStyle, &str); 3] = [
+                    (ZoneSeparatorStyle::Shown, "Shown"),
+                    (ZoneSeparatorStyle::Hover, "On hover"),
+                    (ZoneSeparatorStyle::Hidden, "Hidden"),
+                ];
+                let current_label = STYLES
+                    .iter()
+                    .find(|(style, _)| *style == gui_settings.zone_separators)
+                    .map(|(_, label)| *label)
+                    .unwrap_or("Shown");
+                egui::ComboBox::from_id_salt("settings_zone_separators")
+                    .selected_text(current_label)
+                    .show_ui(ui, |ui| {
+                        for (style, label) in STYLES {
+                            if ui
+                                .selectable_label(gui_settings.zone_separators == style, label)
+                                .clicked()
+                            {
+                                gui_settings.zone_separators = style;
+                            }
                         }
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "Boundary lines between the header/footer/sidebar zones \
+                    })
+                    .response
+                    .on_hover_text(
+                        "Boundary lines between the header/footer/sidebar zones \
                      and the center. Hidden or hover-only keeps the edges \
                      draggable for resizing — handy when skin frames make \
                      the lines look out of place.",
-                );
-        }
-        ui.end_row();
-        ui.label("Window snapping");
-        ui.checkbox(&mut gui_settings.snap_enabled, "Snap windows to edges")
-            .on_hover_text(
-                "Windows snap to each other and to their pane's edges \
+                    );
+            }
+            ui.end_row();
+            ui.label("Window snapping");
+            ui.checkbox(&mut gui_settings.snap_enabled, "Snap windows to edges")
+                .on_hover_text(
+                    "Windows snap to each other and to their pane's edges \
                  while you drag or resize them — in the center, header, \
                  and footer alike (windows only snap against neighbors in \
                  the same pane). Hold Shift during a drag to place a \
                  window freely.",
-            );
-        ui.end_row();
-        if gui_settings.snap_enabled {
-            ui.label("Snap distance");
-            ui.add(egui::Slider::new(&mut gui_settings.snap_radius, 0.0..=24.0).step_by(1.0))
-                .on_hover_text(
-                    "How close an edge must get, in points, before it \
+                );
+            ui.end_row();
+            if gui_settings.snap_enabled {
+                ui.label("Snap distance");
+                ui.add(egui::Slider::new(&mut gui_settings.snap_radius, 0.0..=24.0).step_by(1.0))
+                    .on_hover_text(
+                        "How close an edge must get, in points, before it \
                      snaps. Trackpads and high-DPI displays usually want \
                      more than a mouse. 0 disables snapping.",
-                );
-            ui.end_row();
-            ui.label("Snap targets");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut gui_settings.snap_to_siblings, "Other windows")
-                    .on_hover_text(
-                        "Butt two windows together or align them flush \
-                         along the same edge.",
                     );
-                ui.checkbox(&mut gui_settings.snap_to_bounds, "Pane edges");
-                ui.checkbox(&mut gui_settings.snap_to_centers, "Pane center")
-                    .on_hover_text(
-                        "The pane's horizontal and vertical center lines. \
+                ui.end_row();
+                ui.label("Snap targets");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut gui_settings.snap_to_siblings, "Other windows")
+                        .on_hover_text(
+                            "Butt two windows together or align them flush \
+                         along the same edge.",
+                        );
+                    ui.checkbox(&mut gui_settings.snap_to_bounds, "Pane edges");
+                    ui.checkbox(&mut gui_settings.snap_to_centers, "Pane center")
+                        .on_hover_text(
+                            "The pane's horizontal and vertical center lines. \
                          Off by default: center lines close to real edge \
                          targets make snapping feel jumpy.",
-                    );
-            });
-            ui.end_row();
-            ui.label("Snap grid");
-            ui.add(egui::Slider::new(&mut gui_settings.snap_grid, 0.0..=48.0).step_by(4.0))
-                .on_hover_text(
-                    "Also snap edges to a grid of this pitch in points, \
+                        );
+                });
+                ui.end_row();
+                ui.label("Snap grid");
+                ui.add(egui::Slider::new(&mut gui_settings.snap_grid, 0.0..=48.0).step_by(4.0))
+                    .on_hover_text(
+                        "Also snap edges to a grid of this pitch in points, \
                      anchored at the pane's top-left. While you drag, the \
                      grid shows as a faint overlay. 0 = no grid.",
-                );
-            ui.end_row();
-            ui.label("Grid sizing");
-            ui.add_enabled(
-                gui_settings.snap_grid > 0.0,
-                egui::Checkbox::new(
-                    &mut gui_settings.snap_move_sizes_to_grid,
-                    "Moving also sizes to grid",
-                ),
-            )
-            .on_hover_text(
-                "With a grid set, moving a window pulls each edge to its \
+                    );
+                ui.end_row();
+                ui.label("Grid sizing");
+                ui.add_enabled(
+                    gui_settings.snap_grid > 0.0,
+                    egui::Checkbox::new(
+                        &mut gui_settings.snap_move_sizes_to_grid,
+                        "Moving also sizes to grid",
+                    ),
+                )
+                .on_hover_text(
+                    "With a grid set, moving a window pulls each edge to its \
                  nearest grid line — the window resizes to fit the grid. \
                  Off = moving only repositions.",
-            );
-            ui.end_row();
-            ui.label("Snap guides");
-            ui.checkbox(&mut gui_settings.snap_show_guides, "Show alignment guides")
-                .on_hover_text(
-                    "Draw a dashed line with the matched coordinate while \
-                     a snap is engaged.",
                 );
-            ui.end_row();
-        }
+                ui.end_row();
+                ui.label("Snap guides");
+                ui.checkbox(&mut gui_settings.snap_show_guides, "Show alignment guides")
+                    .on_hover_text(
+                        "Draw a dashed line with the matched coordinate while \
+                     a snap is engaged.",
+                    );
+                ui.end_row();
+            }
 
-        // Global appearance defaults: applied to every window without its
-        // own Appearance-menu choice (per-window picks always win).
-        ui.label("Default frame");
-        {
-            let selected = match gui_settings.default_frame.as_deref() {
-                None => "Skin default".to_string(),
-                Some(name) if name.eq_ignore_ascii_case("none") => "None".to_string(),
-                Some(name) => name.to_string(),
-            };
-            egui::ComboBox::from_id_salt("settings_default_frame")
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(gui_settings.default_frame.is_none(), "Skin default")
-                        .clicked()
-                    {
-                        gui_settings.default_frame = None;
-                    }
-                    let none_active = gui_settings
-                        .default_frame
-                        .as_deref()
-                        .is_some_and(|name| name.eq_ignore_ascii_case("none"));
-                    if ui.selectable_label(none_active, "None").clicked() {
-                        gui_settings.default_frame = Some("none".to_string());
-                    }
-                    for name in frame_names {
-                        let active = gui_settings
+            // Global appearance defaults: applied to every window without its
+            // own Appearance-menu choice (per-window picks always win).
+            ui.label("Default frame");
+            {
+                let selected = match gui_settings.default_frame.as_deref() {
+                    None => "Skin default".to_string(),
+                    Some(name) if name.eq_ignore_ascii_case("none") => "None".to_string(),
+                    Some(name) => name.to_string(),
+                };
+                egui::ComboBox::from_id_salt("settings_default_frame")
+                    .selected_text(selected)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(gui_settings.default_frame.is_none(), "Skin default")
+                            .clicked()
+                        {
+                            gui_settings.default_frame = None;
+                        }
+                        let none_active = gui_settings
                             .default_frame
                             .as_deref()
-                            .is_some_and(|current| current.eq_ignore_ascii_case(name));
-                        if ui.selectable_label(active, name).clicked() {
-                            gui_settings.default_frame = Some(name.clone());
+                            .is_some_and(|name| name.eq_ignore_ascii_case("none"));
+                        if ui.selectable_label(none_active, "None").clicked() {
+                            gui_settings.default_frame = Some("none".to_string());
                         }
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "Frame for every window without its own Appearance > \
+                        for name in frame_names {
+                            let active = gui_settings
+                                .default_frame
+                                .as_deref()
+                                .is_some_and(|current| current.eq_ignore_ascii_case(name));
+                            if ui.selectable_label(active, name).clicked() {
+                                gui_settings.default_frame = Some(name.clone());
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Frame for every window without its own Appearance > \
                      Skin frame choice. None hides frames everywhere by \
                      default; per-window picks always win.",
-                );
-        }
-        ui.end_row();
+                    );
+            }
+            ui.end_row();
 
-        ui.label("Default background");
-        {
-            let selected = match gui_settings.default_background.as_deref() {
-                None => "Skin default",
-                Some(path) if path.eq_ignore_ascii_case("none") => "None",
-                Some(path) => background_images
-                    .iter()
-                    .find(|(pool_path, _)| pool_path == path)
-                    .map(|(_, stem)| stem.as_str())
-                    .unwrap_or(path),
-            };
-            egui::ComboBox::from_id_salt("settings_default_background")
-                .selected_text(selected.to_string())
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(
-                            gui_settings.default_background.is_none(),
-                            "Skin default",
-                        )
-                        .clicked()
-                    {
-                        gui_settings.default_background = None;
-                    }
-                    let none_active = gui_settings
-                        .default_background
-                        .as_deref()
-                        .is_some_and(|path| path.eq_ignore_ascii_case("none"));
-                    if ui.selectable_label(none_active, "None").clicked() {
-                        gui_settings.default_background = Some("none".to_string());
-                    }
-                    for (path, stem) in background_images {
-                        let active = gui_settings
+            ui.label("Default background");
+            {
+                let selected = match gui_settings.default_background.as_deref() {
+                    None => "Skin default",
+                    Some(path) if path.eq_ignore_ascii_case("none") => "None",
+                    Some(path) => background_images
+                        .iter()
+                        .find(|(pool_path, _)| pool_path == path)
+                        .map(|(_, stem)| stem.as_str())
+                        .unwrap_or(path),
+                };
+                egui::ComboBox::from_id_salt("settings_default_background")
+                    .selected_text(selected.to_string())
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                gui_settings.default_background.is_none(),
+                                "Skin default",
+                            )
+                            .clicked()
+                        {
+                            gui_settings.default_background = None;
+                        }
+                        let none_active = gui_settings
                             .default_background
                             .as_deref()
-                            .is_some_and(|current| current == path);
-                        if ui.selectable_label(active, stem).clicked() {
-                            gui_settings.default_background = Some(path.clone());
+                            .is_some_and(|path| path.eq_ignore_ascii_case("none"));
+                        if ui.selectable_label(none_active, "None").clicked() {
+                            gui_settings.default_background = Some("none".to_string());
                         }
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "Background image for every window without its own \
+                        for (path, stem) in background_images {
+                            let active = gui_settings
+                                .default_background
+                                .as_deref()
+                                .is_some_and(|current| current == path);
+                            if ui.selectable_label(active, stem).clicked() {
+                                gui_settings.default_background = Some(path.clone());
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Background image for every window without its own \
                      Appearance > Background choice; per-window picks \
                      always win.",
-                );
-        }
-        ui.end_row();
-    });
+                    );
+            }
+            ui.end_row();
+        });
     ui.weak(
         "Vitals bar options (layout, height, text, bars shown) moved to the \
          vitals window's own editor: right-click the Vitals window and \
@@ -740,11 +757,10 @@ impl VellumGuiApp {
             self.raise_editor(egui::Id::new("gui_settings_editor"));
             return;
         }
-        let mut theme_names: Vec<String> = crate::theme::ThemePresets::all_with_custom(
-            self.app_core.config.character.as_deref(),
-        )
-        .into_keys()
-        .collect();
+        let mut theme_names: Vec<String> =
+            crate::theme::ThemePresets::all_with_custom(self.app_core.config.character.as_deref())
+                .into_keys()
+                .collect();
         theme_names.sort();
         self.settings_editor = Some(SettingsEditorState::from_config(
             &self.app_core.config,
@@ -756,6 +772,15 @@ impl VellumGuiApp {
         ));
     }
 
+    /// Open (or raise) the Settings window with one section expanded and
+    /// scrolled into view. Used by the top-bar Settings menu.
+    pub(in super::super) fn open_settings_editor_at(&mut self, section: &str) {
+        self.open_settings_editor();
+        if let Some(state) = self.settings_editor.as_mut() {
+            state.focus_section = Some(section.to_string());
+        }
+    }
+
     pub(in super::super) fn render_settings_editor(&mut self, ctx: &egui::Context) {
         let Some(mut state) = self.settings_editor.take() else {
             return;
@@ -764,6 +789,9 @@ impl VellumGuiApp {
         let mut open = true;
         let mut saved = false;
         let mut cancelled = false;
+        // Section-jump request, taken out of the state so the render
+        // closures below can borrow both it and `state` disjointly.
+        let mut focus_section = state.focus_section.take();
         // Map download actions fire immediately (they're actions, not
         // settings); the repo text itself still applies on Save.
         let mut map_download_repo: Option<String> = None;
@@ -790,9 +818,8 @@ impl VellumGuiApp {
         let updater_installed = self.app_core.map_updater.installed.clone();
         // Data-pack asset status (source tier + age), computed before the
         // UI closure borrows self immutably.
-        let data_status_lines = crate::core::data_pack::status_lines(
-            self.app_core.config.map.lich_dir.as_deref(),
-        );
+        let data_status_lines =
+            crate::core::data_pack::status_lines(self.app_core.config.map.lich_dir.as_deref());
         let updater_in_flight = self.app_core.map_updater.in_flight();
         let saved_target_count = self.app_core.config.go2.saved.len();
         egui::Window::new("Settings")
@@ -808,7 +835,7 @@ impl VellumGuiApp {
                         for category in ordered_categories() {
                             match category {
                                 "Connection" => {
-                                    ui.collapsing("Connection", |ui| {
+                                    focus_collapsing(ui, &mut focus_section, "Connection", |ui| {
                                         ui.label(
                                             "Connection settings are always character-specific.",
                                         );
@@ -816,7 +843,7 @@ impl VellumGuiApp {
                                     });
                                 }
                                 "Appearance" => {
-                                    ui.collapsing("Appearance", |ui| {
+                                    focus_collapsing(ui, &mut focus_section, "Appearance", |ui| {
                                         ui.label(
                                             "Skins add graphics (backgrounds, borders, widget \
                                              art) on top of the theme.",
@@ -871,10 +898,6 @@ impl VellumGuiApp {
                                                             .to_string();
                                                         state.skin_names.push(name.clone());
                                                         state.skin_names.sort();
-                                                        state.drafts.insert(
-                                                            "active_skin",
-                                                            DraftValue::Text(name),
-                                                        );
                                                         state.new_skin_name.clear();
                                                         state.skin_error = None;
                                                     }
@@ -942,7 +965,7 @@ impl VellumGuiApp {
                                     // The GUI sizing/vitals section lives in
                                     // the per-character GUI layout file, not
                                     // config.toml; keep it next to Appearance.
-                                    ui.collapsing("GUI", |ui| {
+                                    focus_collapsing(ui, &mut focus_section, "GUI", |ui| {
                                         render_gui_section(
                                             ui,
                                             &mut state.gui_settings,
@@ -952,12 +975,12 @@ impl VellumGuiApp {
                                     });
                                 }
                                 "Speech" => {
-                                    ui.collapsing("Speech", |ui| {
+                                    focus_collapsing(ui, &mut focus_section, "Speech", |ui| {
                                         ui.label(
                                             "Text-to-speech reads incoming lines aloud. Pick \
                                              which windows speak with the checkbox in each \
-                                             window's editor; the speak toggles below cover \
-                                             the classic three.",
+                                             window's right-click menu; the speak toggles \
+                                             below cover the classic three.",
                                         );
                                         state.render_category_grid(ui, "Speech");
                                         if state.tts_voices.is_empty() {
@@ -1036,11 +1059,14 @@ impl VellumGuiApp {
                                     });
                                 }
                                 "Map" => {
-                                    ui.collapsing("Map", |ui| {
+                                    focus_collapsing(ui, &mut focus_section, "Map", |ui| {
                                         ui.label(
-                                            "Map data comes from a downloaded release or your \
-                                             Lich install (data/<game>/map-<timestamp>.json); \
-                                             downloaded data wins.",
+                                            "Map data source, first match wins: Map Data Path \
+                                             (point it at a FOLDER to always load the newest map \
+                                             data inside — a specific file pins that exact build \
+                                             and breaks when Lich rotates it), else a downloaded \
+                                             release, else the Lich directory \
+                                             (data/<game>/map-<timestamp>.json).",
                                         );
                                         state.render_category_grid(ui, "Map");
                                         let repo_draft = state.text_draft("map.mapdb_repo");
@@ -1122,7 +1148,7 @@ impl VellumGuiApp {
                                     });
                                 }
                                 "Travel" => {
-                                    ui.collapsing("Travel", |ui| {
+                                    focus_collapsing(ui, &mut focus_section, "Travel", |ui| {
                                         ui.label(
                                             "Native .go2 walks the map without Lich — travel \
                                              with .go2 <room|tag|name>, stop with .go2 stop.",
@@ -1131,14 +1157,64 @@ impl VellumGuiApp {
                                         ui.label(
                                             egui::RichText::new(format!(
                                                 "Saved targets: {saved_target_count} (manage \
-                                                 with .go2 save / .go2 targets)"
+                                                 with .go2 save / .go2 saved)"
                                             ))
                                             .weak(),
                                         );
                                     });
                                 }
+                                "Targets" => {
+                                    focus_collapsing(ui, &mut focus_section, "Targets", |ui| {
+                                        ui.label(
+                                            "Global target list settings — they apply to \
+                                             target parsing/display everywhere. Per-window \
+                                             options are in each targets window's \
+                                             right-click menu.",
+                                        );
+                                        state.render_category_grid(ui, "Targets");
+                                        ui.separator();
+                                        ui.strong("Status abbreviations");
+                                        ui.weak(
+                                            "Full status name ▸ short tag (shown in \
+                                             targets & players).",
+                                        );
+                                        let mut remove_abbrev: Option<usize> = None;
+                                        for (index, (name, abbrev)) in
+                                            state.status_abbrev.iter_mut().enumerate()
+                                        {
+                                            ui.horizontal(|ui| {
+                                                ui.add(
+                                                    egui::TextEdit::singleline(name)
+                                                        .hint_text("stunned")
+                                                        .desired_width(140.0),
+                                                );
+                                                ui.label("▸");
+                                                ui.add(
+                                                    egui::TextEdit::singleline(abbrev)
+                                                        .hint_text("stu")
+                                                        .desired_width(60.0),
+                                                );
+                                                if ui
+                                                    .small_button("✕")
+                                                    .on_hover_text("Remove")
+                                                    .clicked()
+                                                {
+                                                    remove_abbrev = Some(index);
+                                                }
+                                            });
+                                        }
+                                        if let Some(index) = remove_abbrev {
+                                            state.status_abbrev.remove(index);
+                                        }
+                                        if ui.button("Add abbreviation").clicked() {
+                                            state
+                                                .status_abbrev
+                                                .push((String::new(), String::new()));
+                                        }
+                                    });
+                                }
                                 other => {
-                                    ui.collapsing(other, |ui| {
+                                    focus_collapsing(ui, &mut focus_section, other, |ui| {
                                         if let Some(intro) = category_intro(other) {
                                             ui.label(intro);
                                         }
@@ -1152,7 +1228,7 @@ impl VellumGuiApp {
                         // .foreach and .sorter. Action-only (no editable
                         // settings), so it lives outside the registry-driven
                         // category loop.
-                        ui.collapsing("Data", |ui| {
+                        focus_collapsing(ui, &mut focus_section, "Data", |ui| {
                             ui.label(
                                 "Item database for .foreach and .sorter \
                                  (gameobj-data.xml). Resolved from your Lich \
@@ -1183,7 +1259,7 @@ impl VellumGuiApp {
                             });
                         });
 
-                        ui.collapsing("Assets (Jinx)", |ui| {
+                        focus_collapsing(ui, &mut focus_section, "Assets (Jinx)", |ui| {
                             ui.label(
                                 "Install and update game data, skins, layouts, \
                                  icons, sounds and other assets from repositories \
@@ -1222,7 +1298,8 @@ impl VellumGuiApp {
         }
         if map_remove_clicked {
             self.app_core.remove_downloaded_mapdb();
-            self.app_core.add_system_message("Downloaded map data removed.");
+            self.app_core
+                .add_system_message("Downloaded map data removed.");
         }
         if calibrate_doll_clicked {
             self.open_doll_calibration();
@@ -1234,9 +1311,8 @@ impl VellumGuiApp {
         }
         if data_reload_clicked {
             let types = self.app_core.reload_data_pack();
-            self.app_core.add_system_message(&format!(
-                "Data pack reloaded ({types} item types)."
-            ));
+            self.app_core
+                .add_system_message(&format!("Data pack reloaded ({types} item types)."));
         }
         if open_jinx_clicked {
             self.open_jinx_panel();
@@ -1284,11 +1360,11 @@ impl VellumGuiApp {
                 }
                 applied.push(key);
                 let is_global = state.scopes.get(key).copied().unwrap_or(false);
-                if let Err(err) = self.app_core.config.save_single_setting(
-                    key,
-                    is_global,
-                    character.as_deref(),
-                ) {
+                if let Err(err) =
+                    self.app_core
+                        .config
+                        .save_single_setting(key, is_global, character.as_deref())
+                {
                     errors.push(format!("{key}: {err}"));
                 }
             }
@@ -1313,16 +1389,27 @@ impl VellumGuiApp {
                 }
             }
 
+            // Status abbreviations are registry-exempt structured data too:
+            // rebuild the map from the edited rows (dropping blank-name
+            // rows) and persist with the sparse whole-config save.
+            let new_abbrev: std::collections::HashMap<String, String> = state
+                .status_abbrev
+                .iter()
+                .filter(|(name, _)| !name.trim().is_empty())
+                .map(|(name, abbrev)| (name.trim().to_lowercase(), abbrev.trim().to_string()))
+                .collect();
+            if new_abbrev != self.app_core.config.target_list.status_abbrev {
+                self.app_core.config.target_list.status_abbrev = new_abbrev;
+                if let Err(err) = self.app_core.save_config() {
+                    errors.push(format!("target_list.status_abbrev: {err}"));
+                }
+            }
+
             // Side effects for the keys that just changed. Theme needs no
             // explicit hook: apply_theme_if_changed watches
-            // config.active_theme every frame. The skin's home is the GUI
-            // layout (ui_settings.active_skin); the registry draft wrote
-            // the config mirror, so copy it over — apply_if_changed then
-            // swaps the art next frame.
-            if applied.iter().any(|key| *key == "active_skin") {
-                self.ui_settings.active_skin = self.app_core.config.active_skin.clone();
-                self.layout_dirty = true;
-            }
+            // config.active_theme every frame. (active_skin left the
+            // registry for the appearance store — the Appearance menus
+            // and .setskin write it directly.)
             if applied
                 .iter()
                 .any(|key| key.starts_with("map.") || *key == "connection.game")
@@ -1338,14 +1425,12 @@ impl VellumGuiApp {
 
             // GUI sizing lives in the per-character layout file; force the
             // zoom/title-bar values to re-apply on the next frame. Vitals
-            // options are edited in the Window Editor now, and the active
-            // skin was routed above — preserve the live values for both
-            // rather than restoring this editor's stale open-time snapshot.
+            // options are edited in the vitals window's context menu —
+            // preserve the live values rather than restoring this editor's
+            // stale open-time snapshot.
             let vitals = self.ui_settings.vitals.clone();
-            let active_skin = self.ui_settings.active_skin.clone();
             self.ui_settings = state.gui_settings.clone();
             self.ui_settings.vitals = vitals;
-            self.ui_settings.active_skin = active_skin;
             self.zoom_applied = false;
             self.applied_title_font_size = None;
             self.applied_density = None;
@@ -1443,13 +1528,12 @@ mod tests {
 
     #[test]
     fn ordered_categories_cover_the_whole_registry() {
-        // Every category is rendered by this editor EXCEPT the ones the
-        // Window Editor owns in the GUI (Targets, deliberately: its global
-        // settings live in the "Targets (global)" section of any targets
-        // window's editor).
+        // Every GUI-visible category is rendered by this editor — including
+        // Targets, which moved back here when the Window Editor was retired
+        // (per-window targets options live in the window's context menu).
         let categories = ordered_categories();
         for def in registry::registry() {
-            if CATEGORIES_IN_WINDOW_EDITOR.contains(&def.category) {
+            if !def.frontend.includes_gui() {
                 continue;
             }
             assert!(
@@ -1459,16 +1543,9 @@ mod tests {
             );
         }
         assert!(
-            !categories.contains(&"Targets"),
-            "Targets is edited in the Window Editor, not the GUI Settings window"
+            categories.contains(&"Targets"),
+            "Targets global settings belong to the GUI Settings window"
         );
-        // The exclusion list only names categories that actually exist.
-        for excluded in CATEGORIES_IN_WINDOW_EDITOR {
-            assert!(
-                registry::registry().iter().any(|def| def.category == *excluded),
-                "excluded category {excluded} is not in the registry"
-            );
-        }
         // No duplicates.
         let mut deduped = categories.clone();
         deduped.dedup();

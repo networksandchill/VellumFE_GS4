@@ -14,12 +14,14 @@
 #
 # Available actions:
 #   send_command, cursor_left, cursor_right, cursor_word_left, cursor_word_right,
-#   cursor_home, cursor_end, cursor_backspace, cursor_delete,
+#   cursor_home, cursor_end, cursor_backspace, cursor_delete, cursor_delete_word,
+#   cursor_clear_line, copy, paste, select_all,
 #   previous_command, next_command, send_last_command, send_second_last_command,
 #   switch_current_window, scroll_current_window_up_one, scroll_current_window_down_one,
 #   scroll_current_window_up_page, scroll_current_window_down_page,
 #   start_search, next_search_match, prev_search_match, clear_search,
 #   toggle_performance_stats, interact_mode,
+#   target_next, target_previous,
 #   tts_next, tts_previous, tts_pause_resume, tts_mute_toggle
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -97,7 +99,7 @@ tab = "switch_current_window"
 # Word movement
 "ctrl+left" = "cursor_word_left"
 "ctrl+right" = "cursor_word_right"
-"ctrl+w" = "cursor_delete"  # Delete word
+"ctrl+w" = "cursor_delete_word"  # Delete word backward
 
 # Command history shortcuts
 "ctrl+r" = "send_last_command"  # Repeat last command
@@ -124,6 +126,15 @@ f12 = "toggle_performance_stats"
 # context menu, Esc exits. Built for controller d-pads via key mappers.
 f6 = "interact_mode"
 
+# Field-order target cycling: step the reticule to the creature immediately
+# right/left AS DRAWN on the creature field, sending an explicit target
+# #<id>. Not the game's TARGET NEXT (room order = newest-first stack), and
+# unlike it, stepping backwards works. Corpses are always skipped — the game
+# cannot target dead creatures. Unbound by default (arrows belong to the
+# command line); uncomment to use:
+# "alt+]" = "target_next"
+# "alt+[" = "target_previous"
+
 # Text-to-Speech (Accessibility)
 # Ctrl+Alt combinations avoid terminal interception
 # Enable in Settings > Speech (GUI) or with .tts on
@@ -138,6 +149,16 @@ f10 = "tts_decrease_rate"              # Decrease TTS speech rate by 0.1
 f11 = "tts_mute_toggle"                # Toggle TTS mute (stops speech, prevents new speech)
 
 # Numpad movement macros (inline table syntax required for HashMap deserialization)
+#
+# Numpad keys use word-form names (num_plus, not "num_+") because a literal '+' in a
+# key name collides with the '+' that separates modifiers. Word form is what makes
+# modifier combos work: "ctrl+num_plus", "alt+num_8", "ctrl+alt+num_divide".
+# The old symbol spellings are still accepted when loading existing configs.
+#
+# Note on shift+numpad: Windows temporarily overrides NumLock while Shift is held, so
+# the numpad reports its navigation twin. VellumFE recovers the numpad identity, so
+# shift+numpad binds do work - but they are indistinguishable from the same physical
+# key with NumLock off.
 num_1 = { macro_text = "sw\r" }
 num_2 = { macro_text = "s\r" }
 num_3 = { macro_text = "se\r" }
@@ -148,9 +169,9 @@ num_7 = { macro_text = "nw\r" }
 num_8 = { macro_text = "n\r" }
 num_9 = { macro_text = "ne\r" }
 num_0 = { macro_text = "down\r" }
-"num_." = { macro_text = "up\r" }
-"num_+" = { macro_text = "look\r" }
-"num_-" = { macro_text = "info\r" }
-"num_*" = { macro_text = "exp\r" }
-"num_/" = { macro_text = "health\r" }
+num_decimal = { macro_text = "up\r" }
+num_plus = { macro_text = "look\r" }
+num_minus = { macro_text = "info\r" }
+num_multiply = { macro_text = "exp\r" }
+num_divide = { macro_text = "health\r" }
 

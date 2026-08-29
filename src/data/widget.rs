@@ -83,6 +83,117 @@ pub struct TextSegment {
     #[serde(default)]
     pub span_type: SpanType, // Semantic type for priority layering
     pub link_data: Option<LinkData>,
+    /// Custom-emoji shortcode name (without the surrounding colons) when this
+    /// segment's `text` is a resolved custom emoji like `:VibeCat:`.
+    ///
+    /// Custom emoji have no Unicode codepoint, so the resolver keeps the
+    /// literal `:name:` in `text` (the universal fallback) and tags the
+    /// segment here. Frontends that can render images (GUI from disk, web via
+    /// `<img>`) swap the run for the emoji's picture; the TUI just shows the
+    /// `:name:` text. `None` for ordinary text and gemoji (which resolve to a
+    /// real Unicode glyph in `text`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_emoji: Option<String>,
+    /// Inline image this segment stands in for, from a `<vellumImg>` tag.
+    ///
+    /// Like [`Self::custom_emoji`], the segment's `text` stays a readable
+    /// fallback (`[img:name]`) so the TUI and any unresolved case show
+    /// something rather than a blank. Unlike custom emoji, the image carries
+    /// its own size and float alignment, and frontends lay text out *beside*
+    /// it rather than inside one text row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_image: Option<InlineImage>,
+}
+
+/// Which side of the text an inline image floats on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FloatAlign {
+    #[default]
+    Left,
+    Right,
+}
+
+/// An image floated into a text window by `<vellumImg src=.. rows=.. align=..>`.
+///
+/// `rows` is the *requested* height in text rows; the renderer clamps it to
+/// the window's own visible row count (and a configured ceiling) and scales
+/// the image to fit with its aspect ratio preserved, so a script that asks
+/// for more than fits gets a smaller image rather than a broken window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InlineImage {
+    /// Pool image name, validated to the shortcode alphabet. Never a path:
+    /// the frontend resolves it through the image registry, so a feed can
+    /// name art but can never read an arbitrary file.
+    pub name: String,
+    /// Requested height in text rows, before clamping.
+    pub rows: f32,
+    #[serde(default)]
+    pub align: FloatAlign,
+}
+
+/// Default ceiling on an inline image's height, in text rows. The window's
+/// own visible row count clamps further; this only bounds a feed that asks
+/// for something absurd in a very tall window.
+pub const INLINE_IMAGE_MAX_ROWS: f32 = 8.0;
+
+/// A float narrower than this fraction of the window is not worth wrapping
+/// text beside — below it the renderer drops the float and puts the image on
+/// its own rows, so text never degrades into a one-word-per-line column.
+pub const INLINE_IMAGE_MIN_TEXT_FRACTION: f32 = 0.45;
+
+impl InlineImage {
+    /// Final on-screen size for this image, in points.
+    ///
+    /// Height is `rows` clamped by both the configured ceiling and the
+    /// window's own visible height, so a script asking for 40 rows in a
+    /// 6-row window gets a 6-row image rather than a broken window. Width
+    /// follows from the texture's aspect, then a width clamp scales BOTH
+    /// dimensions down if the image would crowd out the text — a wide image
+    /// can overflow horizontally even at a legal row count.
+    ///
+    /// `natural` is the texture's pixel size; a degenerate one falls back to
+    /// square so a corrupt file cannot produce a zero or infinite rect.
+    pub fn fitted_size(
+        &self,
+        natural: (f32, f32),
+        row_height: f32,
+        available_width: f32,
+        available_height: f32,
+        max_rows: f32,
+    ) -> (f32, f32) {
+        let window_rows = if row_height > 0.0 {
+            (available_height / row_height).floor().max(1.0)
+        } else {
+            1.0
+        };
+        let rows = self.rows.max(0.0).min(max_rows).min(window_rows).max(1.0);
+        let mut height = rows * row_height;
+
+        let (nat_w, nat_h) = natural;
+        let aspect = if nat_w > 0.0 && nat_h > 0.0 {
+            nat_w / nat_h
+        } else {
+            1.0
+        };
+        let mut width = height * aspect;
+
+        // Width clamp: leave at least MIN_TEXT_FRACTION of the width for text.
+        let max_width = available_width * (1.0 - INLINE_IMAGE_MIN_TEXT_FRACTION);
+        if max_width > 0.0 && width > max_width {
+            let scale = max_width / width;
+            width = max_width;
+            height *= scale;
+        }
+        (width.max(1.0), height.max(1.0))
+    }
+
+    /// True when the float should collapse to its own rows instead of having
+    /// text wrapped beside it, because the remaining text column would be too
+    /// narrow to read.
+    pub fn should_collapse(image_width: f32, available_width: f32) -> bool {
+        available_width - image_width < available_width * INLINE_IMAGE_MIN_TEXT_FRACTION
+    }
 }
 
 impl TextSegment {
@@ -121,6 +232,8 @@ impl TextSegment {
             mono,
             span_type,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         }
     }
 }
@@ -215,6 +328,8 @@ pub struct CountdownData {
     pub label: String,         // Display label
     pub countdown_id: String,  // Feed id (XML event id), case-sensitive
     pub color: Option<String>, // Fill color override; None = id-based default
+    pub show_when_zero: bool,  // Keep visible at rest as "label: 0"; else hide
+    pub count_past_zero: bool, // Run negative after expiry (window timers like pulse)
 }
 
 /// Compass directions
@@ -300,6 +415,49 @@ pub struct ActiveEffect {
     pub text_color: Option<String>,
 }
 
+impl ActiveEffect {
+    /// Seconds remaining right now, derived from the absolute expiry captured
+    /// at the last server update. `None` when the duration was unparseable
+    /// ("Indefinite", stack counts) — those never tick.
+    pub fn remaining_seconds(&self, now_server: i64) -> Option<i64> {
+        self.expires_at.map(|at| (at - now_server).max(0))
+    }
+
+    /// The time string to display at `now_server`: the ticking remainder when
+    /// there is one, the server's own string otherwise. Always HH:MM:SS so the
+    /// text is stable against the wire's format. Holds at 00:00:00 after
+    /// expiry — the server owns removal; the display only owns the number.
+    pub fn display_time(&self, now_server: i64) -> String {
+        match self.remaining_seconds(now_server) {
+            Some(s) => format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60),
+            None => self.time.clone(),
+        }
+    }
+
+    /// The bar percent at `now_server`: the server's percent scaled by how much
+    /// of the arrival remainder is left, so the bar drains smoothly between
+    /// refreshes and snaps to the server's number on each one. Falls back to
+    /// the raw percent when there is nothing to tick.
+    pub fn display_value(&self, now_server: i64) -> u32 {
+        let (Some(remaining), Some(at_arrival)) = (
+            self.remaining_seconds(now_server),
+            parse_time_seconds(&self.time),
+        ) else {
+            return self.value;
+        };
+        if at_arrival <= 0 {
+            return self.value;
+        }
+        ((self.value as i64 * remaining) / at_arrival).clamp(0, self.value as i64) as u32
+    }
+
+    /// Whether this effect has anything to tick — gates the once-a-second
+    /// repaint so a board of Indefinite effects schedules nothing.
+    pub fn ticks(&self) -> bool {
+        self.expires_at.is_some()
+    }
+}
+
 /// Parse an effect duration string ("HH:MM:SS" or "MM:SS") into seconds.
 /// Returns None for anything non-numeric (e.g. "Indefinite", "").
 pub fn parse_time_seconds(s: &str) -> Option<i64> {
@@ -321,6 +479,61 @@ pub struct ActiveEffectsContent {
     pub category: String, // "Buffs", "Debuffs", "Cooldowns", "ActiveSpells"
     pub effects: Vec<ActiveEffect>,
     /// Bumped on every effect change; sync skips unchanged rebuilds
+    pub generation: u64,
+}
+
+impl ActiveEffectsContent {
+    /// The window/template name that renders an effects `category` string
+    /// (from `<dialogData>` / `<clearContainer>`), or `None` for an unknown
+    /// category. Single source of truth for this mapping so the two effect
+    /// handlers in the message pipeline don't drift.
+    pub fn window_name_for_category(category: &str) -> Option<&'static str> {
+        match category {
+            "Buffs" => Some("buffs"),
+            "Debuffs" => Some("debuffs"),
+            "Cooldowns" => Some("cooldowns"),
+            "ActiveSpells" => Some("active_spells"),
+            _ => None,
+        }
+    }
+}
+
+/// One reward line on a quest objective (`<reward type='experience' amount='5000'/>`)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObjectiveReward {
+    pub reward_type: String, // "experience", "fame", ...
+    pub amount: u64,
+}
+
+/// An action the player can take on an objective
+/// (`<action type='accept' cmd='QUEST ACCEPT s24352'/>`)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObjectiveAction {
+    pub action_type: String, // "accept", ...
+    pub cmd: String,         // Verbatim game command to send
+}
+
+/// One entry from the `<objectives>` quest panel feed
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Objective {
+    pub id: String,
+    pub kind: String,  // type attribute: "QUEST"
+    pub state: String, // "available", ...
+    pub name: String,
+    pub description: String, // May contain embedded newlines (multi-step lists)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cadence: Option<String>, // "weekly", "monthly"
+    pub rewards: Vec<ObjectiveReward>,
+    pub actions: Vec<ObjectiveAction>,
+}
+
+/// Quest objectives content (Saga quest panel feed)
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ObjectivesContent {
+    pub objectives: Vec<Objective>,
+    /// Bumped on every change; sync skips unchanged rebuilds
     pub generation: u64,
 }
 
@@ -575,6 +788,8 @@ impl StyledLine {
                 mono: false,
                 span_type: SpanType::Normal,
                 link_data: None,
+                custom_emoji: None,
+                inline_image: None,
             }],
             stream: String::from("main"),
             timestamp: None,
@@ -592,6 +807,8 @@ impl StyledLine {
                 mono: false,
                 span_type: SpanType::Normal,
                 link_data: None,
+                custom_emoji: None,
+                inline_image: None,
             }],
             stream: stream.into(),
             timestamp: None,
@@ -636,6 +853,99 @@ pub struct PerceptionData {
 mod tests {
     use super::*;
 
+    fn img(rows: f32) -> InlineImage {
+        InlineImage {
+            name: "banner".to_string(),
+            rows,
+            align: FloatAlign::Left,
+        }
+    }
+
+    /// A square image at a legal row count takes exactly that many rows.
+    #[test]
+    fn inline_image_honors_requested_rows() {
+        let (w, h) = img(4.0).fitted_size((64.0, 64.0), 20.0, 800.0, 400.0, 8.0);
+        assert_eq!(h, 80.0);
+        assert_eq!(w, 80.0, "square art stays square");
+    }
+
+    /// Aspect ratio is preserved: a 2:1 image is twice as wide as it is tall.
+    #[test]
+    fn inline_image_preserves_aspect() {
+        let (w, h) = img(2.0).fitted_size((128.0, 64.0), 20.0, 800.0, 400.0, 8.0);
+        assert_eq!(h, 40.0);
+        assert_eq!(w, 80.0);
+    }
+
+    /// The window's own visible height caps the image: 40 rows in a 6-row
+    /// window yields a 6-row image, not a broken window.
+    #[test]
+    fn inline_image_clamps_to_window_rows() {
+        let (_, h) = img(40.0).fitted_size((64.0, 64.0), 20.0, 800.0, 120.0, 64.0);
+        assert_eq!(h, 120.0, "6 rows * 20pt");
+    }
+
+    /// The configured ceiling applies even when the window is tall enough.
+    #[test]
+    fn inline_image_clamps_to_configured_max() {
+        let (_, h) = img(40.0).fitted_size((64.0, 64.0), 20.0, 800.0, 4000.0, 8.0);
+        assert_eq!(h, 160.0, "8 rows * 20pt");
+    }
+
+    /// A very wide image scales BOTH dimensions down so text keeps a
+    /// readable column — a legal row count is not enough on its own.
+    #[test]
+    fn inline_image_width_clamp_scales_height_too() {
+        // 10:1 art at 4 rows would be 800pt wide in an 800pt window.
+        let (w, h) = img(4.0).fitted_size((640.0, 64.0), 20.0, 800.0, 400.0, 8.0);
+        assert!(
+            w <= 800.0 * (1.0 - INLINE_IMAGE_MIN_TEXT_FRACTION) + 0.01,
+            "w={w}"
+        );
+        assert!(h < 80.0, "height must shrink with width, got {h}");
+        // Aspect preserved through the clamp.
+        assert!((w / h - 10.0).abs() < 0.01, "aspect drifted: {w}x{h}");
+    }
+
+    /// Degenerate texture sizes fall back to square rather than producing a
+    /// zero or infinite rect.
+    #[test]
+    fn inline_image_survives_degenerate_texture() {
+        let (w, h) = img(2.0).fitted_size((0.0, 0.0), 20.0, 800.0, 400.0, 8.0);
+        assert_eq!((w, h), (40.0, 40.0));
+    }
+
+    /// Collapse triggers only when the leftover text column is too narrow.
+    #[test]
+    fn inline_image_collapse_threshold() {
+        assert!(!InlineImage::should_collapse(300.0, 800.0), "roomy");
+        assert!(InlineImage::should_collapse(600.0, 800.0), "too narrow");
+    }
+
+    #[test]
+    fn effect_category_maps_to_its_window() {
+        assert_eq!(
+            ActiveEffectsContent::window_name_for_category("Buffs"),
+            Some("buffs")
+        );
+        assert_eq!(
+            ActiveEffectsContent::window_name_for_category("Debuffs"),
+            Some("debuffs")
+        );
+        assert_eq!(
+            ActiveEffectsContent::window_name_for_category("Cooldowns"),
+            Some("cooldowns")
+        );
+        assert_eq!(
+            ActiveEffectsContent::window_name_for_category("ActiveSpells"),
+            Some("active_spells")
+        );
+        assert_eq!(
+            ActiveEffectsContent::window_name_for_category("Nonsense"),
+            None
+        );
+    }
+
     // ==================== Serde Round-Trip Tests ====================
     // The web frontend ships StyledLine over WebSocket as JSON; these
     // pin the wire format (docs/mobile-web-frontend-plan.md, Phase 0).
@@ -660,6 +970,8 @@ mod tests {
                         text: "a kobold".to_string(),
                         coord: Some("2524,1864".to_string()),
                     }),
+                    custom_emoji: None,
+                    inline_image: None,
                 },
                 TextSegment::styled(" here.", Some("#a0a0a0".to_string()), false),
             ],
@@ -819,6 +1131,8 @@ mod tests {
                 text: "a rusty sword".to_string(),
                 coord: None,
             }),
+            custom_emoji: None,
+            inline_image: None,
         };
 
         assert_eq!(segment.span_type, SpanType::Link);
@@ -837,6 +1151,8 @@ mod tests {
             mono: false,
             span_type: SpanType::Monsterbold,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         };
 
         let seg2 = TextSegment {
@@ -847,6 +1163,8 @@ mod tests {
             mono: false,
             span_type: SpanType::Monsterbold,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         };
 
         let seg3 = TextSegment {
@@ -857,6 +1175,8 @@ mod tests {
             mono: false,
             span_type: SpanType::Monsterbold,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         };
 
         assert_eq!(seg1, seg2);
@@ -1089,6 +1409,65 @@ mod tests {
         assert_eq!(parse_time_seconds("Indefinite"), None);
         assert_eq!(parse_time_seconds(""), None);
         assert_eq!(parse_time_seconds("1:2:3:4"), None);
+    }
+
+    // ==================== Effect countdown derivation ====================
+
+    fn timed_effect(value: u32, time: &str, expires_at: Option<i64>) -> ActiveEffect {
+        ActiveEffect {
+            id: "test".to_string(),
+            text: "Test Effect".to_string(),
+            value,
+            time: time.to_string(),
+            expires_at,
+            bar_color: None,
+            text_color: None,
+        }
+    }
+
+    /// The displayed time ticks down from the absolute expiry, holds at zero
+    /// after it (the server owns removal), and falls back to the server's own
+    /// string when there is nothing to tick.
+    #[test]
+    fn effect_display_time_ticks_from_expiry() {
+        // Arrived at t=1000 with 60s remaining.
+        let effect = timed_effect(100, "00:01:00", Some(1060));
+        assert_eq!(effect.display_time(1000), "00:01:00");
+        assert_eq!(effect.display_time(1030), "00:00:30");
+        assert_eq!(effect.display_time(1059), "00:00:01");
+        // Past expiry: hold at zero, never negative.
+        assert_eq!(effect.display_time(1100), "00:00:00");
+
+        // Hours format.
+        let long = timed_effect(100, "03:06:54", Some(1000 + 11214));
+        assert_eq!(long.display_time(1000), "03:06:54");
+        assert_eq!(long.display_time(1001), "03:06:53");
+
+        // Indefinite: the server's string, untouched, at any time.
+        let indefinite = timed_effect(100, "Indefinite", None);
+        assert_eq!(indefinite.display_time(999_999), "Indefinite");
+        assert!(!indefinite.ticks());
+    }
+
+    /// The bar percent scales the server's value by the fraction of the
+    /// arrival remainder still left — smooth drain, snapping to the server's
+    /// number on each refresh (where now == arrival and the scale is 1).
+    #[test]
+    fn effect_display_value_drains_proportionally() {
+        // Arrived at t=1000: 60s left, bar at 50%.
+        let effect = timed_effect(50, "00:01:00", Some(1060));
+        assert_eq!(effect.display_value(1000), 50); // at arrival: server's number
+        assert_eq!(effect.display_value(1030), 25); // half the time -> half the fill
+        assert_eq!(effect.display_value(1060), 0); // expired -> empty
+        assert_eq!(effect.display_value(1100), 0); // held, never negative
+
+        // Unparseable duration: the raw value, untouched.
+        let indefinite = timed_effect(75, "Indefinite", None);
+        assert_eq!(indefinite.display_value(999_999), 75);
+
+        // Degenerate zero-length arrival can't divide by zero.
+        let zero = timed_effect(40, "00:00:00", Some(1000));
+        assert_eq!(zero.display_value(1000), 40);
     }
 
     // ==================== TabbedTextContent update_tabs Tests ====================

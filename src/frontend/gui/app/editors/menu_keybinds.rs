@@ -6,8 +6,8 @@
 //! `Config::save_menu_keybinds` and re-validates with the shared validator.
 
 use super::super::VellumGuiApp;
-use crate::config::{Config, MenuKeybinds};
 use crate::config::menu_keybind_validator::validate_menu_keybinds;
+use crate::config::{Config, MenuKeybinds};
 use crate::data::InputMode;
 use eframe::egui;
 
@@ -58,8 +58,17 @@ impl VellumGuiApp {
         // While a row is capturing, grab the next key press into that field.
         if let Some(idx) = state.capturing {
             self.app_core.ui_state.input_mode = InputMode::KeybindForm;
-            if let Some(press) = Self::collect_pressed_key_events(ctx).into_iter().next() {
-                let key = crate::core::menu_actions::key_event_to_string(press.key_event);
+            // Numpad presses come from eframe's channel via `handle_global_input`;
+            // see the keybind editor for why they take priority.
+            let captured = self.frame_numpad_presses.first().copied().or_else(|| {
+                Self::collect_pressed_key_events(ctx)
+                    .into_iter()
+                    .next()
+                    .map(|press| press.key_event)
+            });
+
+            if let Some(key_event) = captured {
+                let key = crate::core::menu_actions::key_event_to_string(key_event);
                 if let Some(field) = MenuKeybinds::FIELDS.get(idx) {
                     (field.set)(&mut state.working, key);
                 }
@@ -141,8 +150,7 @@ impl VellumGuiApp {
                                     ui.horizontal(|ui| {
                                         let label = if armed { "…" } else { "Capture" };
                                         if ui.small_button(label).clicked() {
-                                            state.capturing =
-                                                if armed { None } else { Some(i) };
+                                            state.capturing = if armed { None } else { Some(i) };
                                         }
                                         if ui.small_button("Default").clicked() {
                                             let def = MenuKeybinds::default();
@@ -177,11 +185,8 @@ impl VellumGuiApp {
 
         if save_request {
             let character = self.app_core.config.character.clone();
-            match Config::save_menu_keybinds(
-                &state.working,
-                state.is_global,
-                character.as_deref(),
-            ) {
+            match Config::save_menu_keybinds(&state.working, state.is_global, character.as_deref())
+            {
                 Ok(()) => {
                     // Reflect the save in the live config so menus use it now.
                     self.app_core.config.menu_keybinds = state.working.clone();

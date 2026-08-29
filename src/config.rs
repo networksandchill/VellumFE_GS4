@@ -4,83 +4,96 @@
 //! keybinds, colors, layouts, etc.), exposes helpers for resolving per-character
 //! overrides, and persists edits that come from the UI.
 
-use anyhow::{Context, Result};
 use crate::data::input::{KeyCode, KeyModifiers};
+use anyhow::{Context, Result};
 use include_dir::{include_dir, Dir};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-pub mod menu_keybind_validator;
-pub mod wrayth_import;
+mod alertpacks;
+pub mod appearance;
 mod colors;
 mod conditions;
+mod defaults_refresh;
 mod highlights;
 mod hotbars;
 mod io;
-mod macros;
-mod paths;
-pub mod pool;
-pub mod profiles;
-pub mod skins;
-mod defaults_refresh;
 mod keybinds;
 mod layout;
+mod macros;
+pub mod menu_keybind_validator;
+mod paths;
+pub mod png_meta;
+pub mod pool;
+mod presets;
+pub mod profiles;
 pub mod registry;
+pub mod room_images;
+pub mod scenes;
 mod settings;
+pub mod skin_pack;
+pub mod skins;
 mod sparse;
-mod templates;
 mod widgets;
 mod window_def;
+mod window_registry;
+pub mod wrayth_import;
 
+pub use alertpacks::{
+    pack_hash, AlertPack, AlertPackApprovals, AlertPackScope, RoomScope, SCOPE_KEY,
+};
 pub use colors::{
     ColorConfig, HarmonyRecipe, PaletteColor, PresetColor, PromptColor, SpellColorRange,
     SpellColorStyle, UiColors,
 };
-pub use highlights::{
-    highlight_web_fields, EventAction, EventPattern, HighlightPattern, RedirectMode,
-};
 pub use conditions::{
     Cmp, Condition, EffectCategory, HandSlot, NameMatch, VitalKind, VitalUnit, INJURY_AREAS,
+};
+pub use highlights::{
+    highlight_web_fields, AlertAnchor, AlertSpec, AlertTimer, EventAction, EventPattern,
+    HighlightPattern, RedirectMode,
 };
 pub use hotbars::{
     GradientDir, HotbarButton, HotbarButtonState, HotbarCountdownSource, HotbarDef, HotbarIcon,
     HotbarStyle, HotbarsConfig, IconMode,
 };
 pub use keybinds::{
-    parse_key_string, touch_wheel_action_catalog, validate_wheel_spans, AppKeybinds, KeyAction,
-    KeyBindAction, MacroAction, MenuKeybindField, MenuKeybinds, RumbleConfig, RumblePattern,
-    TuningConfig, WheelMeta, WheelSlice, WheelSpanIssue, TOUCH_WHEEL_CLIENT_ACTIONS,
-    WHEEL_MIN_SPAN_DEG,
+    canonicalize_keypad_bind, keyboard_dead_action_reason, parse_key_string,
+    reserved_combo_conflict, touch_wheel_action_catalog, validate_wheel_spans, AppKeybinds,
+    ControllerBindKey, KeyAction, KeyBindAction, MacroAction, MenuKeybindField, MenuKeybinds,
+    RumbleConfig, RumblePattern, TuningConfig, WheelMeta, WheelSlice, WheelSpanIssue,
+    CONTROLLER_BUTTON_ORDER, TOUCH_WHEEL_CLIENT_ACTIONS, WHEEL_MIN_SPAN_DEG,
 };
 pub use layout::{ContentAlign, Layout, LayoutConfig};
 pub use macros::{MacroButton, MacroGroup, MacroOption, MacrosConfig};
-pub use paths::{is_valid_layout_name, write_atomic, DialogPosition, SavedDialogPositions};
 #[cfg(test)]
 pub use paths::VELLUM_FE_DIR_TEST_LOCK;
+pub use paths::{is_valid_layout_name, write_atomic, DialogPosition, SavedDialogPositions};
+pub use presets::{IndicatorTemplateEntry, IndicatorTemplateStore, StatusIconState};
 pub use settings::{
-    ConnectionConfig, FocusConfig, Go2Config, HighlightsConfig, LoggingConfig, MapConfig,
-    SorterConfig, SorterRule, SoundConfig, StreamRoute, StreamsConfig, TargetListConfig,
-    TtsConfig, TtsSubstitution, UiConfig, WebConfig,
+    ConnectionConfig, FocusConfig, GameArtSettings, Go2Config, HighlightsConfig, LoggingConfig,
+    MapConfig, RoomImagesSettings, SorterConfig, SorterRule, SoundConfig, StreamRoute,
+    StreamsConfig, TargetListConfig, TtsConfig, TtsSubstitution, UiConfig, WebConfig,
 };
-pub use templates::{IndicatorTemplateEntry, IndicatorTemplateStore, StatusIconState};
 pub use widgets::{
     apply_compiled_text_replacements, compile_text_replacements, default_minivitals_bar_order,
-    ActiveEffectsWidgetData, BetrayerWidgetData, BorderSides, CommandInputWidgetData,
-    CompassWidgetData, CompiledTextReplacement, ContainerWidgetData, CountdownWidgetData,
-    DashboardIndicatorDef, DashboardLayout, DashboardWidgetData, DialogPanelWidgetData,
-    EncumbranceWidgetData,
-    ExperienceWidgetData,
-    GS4ExperienceWidgetData, HandIconState, HandWidgetData, HotkeybarWidgetData, IndicatorWidgetData,
-    InjuryDollWidgetData, InventoryWidgetData, ItemsWidgetData, MapWidgetData,
-    MiniVitalsWidgetData, PerceptionWidgetData,
-    PerformanceWidgetData, PlayersWidgetData, ProgressWidgetData, QuickbarDefinition,
-    QuickbarEntryConfig, QuickbarWidgetData, QuickbarsConfig, RoomWidgetData, SortDirection,
-    SpacerWidgetData, SpellsWidgetData, TabbedTextTab, TabbedTextWidgetData, TargetsWidgetData,
-    TextReplacement, TextWidgetData, WebUiWidgetData, WindowBase, WindowBinding, WindowVisibility,
+    ActiveEffectsWidgetData, BestiaryViewWidgetData, BetrayerWidgetData, BorderSides, CardRow,
+    CommandInputWidgetData, CompassWidgetData, CompiledTextReplacement, ContainerWidgetData,
+    ContainersWidgetData, CountdownWidgetData, CreatureFieldWidgetData, DashboardIndicatorDef,
+    DashboardLayout, DashboardWidgetData, DialogPanelWidgetData, EncumbranceWidgetData,
+    ExperienceWidgetData, GS4ExperienceWidgetData, HandIconState, HandWidgetData,
+    HotkeybarWidgetData, IndicatorWidgetData, InjuryDollWidgetData, InventoryWidgetData,
+    ItemsWidgetData, MapWidgetData, MiniVitalsWidgetData, MissingSpellsWidgetData,
+    MultiAccountWidgetData, PerceptionWidgetData, PerformanceWidgetData, PlayersWidgetData,
+    ProgressWidgetData, QuickbarDefinition, QuickbarEntryConfig, QuickbarWidgetData,
+    QuickbarsConfig, RoomWidgetData, SortDirection, SpacerWidgetData, SpellsWidgetData,
+    TabbedTextTab, TabbedTextWidgetData, TargetsWidgetData, TextReplacement, TextWidgetData,
+    WebUiWidgetData, WindowBase, WindowBinding, WindowVisibility, DEFAULT_INJURY_PALETTE,
 };
 pub use window_def::WindowDef;
+pub use window_registry::{RegistryBinding, WindowRegistry};
 
 // Embed default configuration files at compile time
 // Files are under defaults/globals/ to mirror the user's ~/.vellum-fe/global/ structure
@@ -93,8 +106,10 @@ const DEFAULT_HOTBARS: &str = include_str!("../defaults/globals/hotbars.toml");
 const DEFAULT_MACROS: &str = include_str!("../defaults/globals/macros.toml");
 const DEFAULT_CMDLIST: &str = include_str!("../defaults/globals/cmdlist1.xml");
 const DEFAULT_SPELL_ABBREVS: &str = include_str!("../defaults/globals/spell_abbrev.toml");
-const DEFAULT_LAYOUT_TEMPLATE: &str = include_str!("../defaults/globals/templates/layout_template.toml");
-const DEFAULT_CONFIG_TEMPLATE: &str = include_str!("../defaults/globals/templates/config_template.toml");
+const DEFAULT_LAYOUT_TEMPLATE: &str =
+    include_str!("../defaults/globals/templates/layout_template.toml");
+const DEFAULT_CONFIG_TEMPLATE: &str =
+    include_str!("../defaults/globals/templates/config_template.toml");
 
 // Embed entire directories - automatically includes all files
 static LAYOUTS_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/defaults/globals/layouts");
@@ -186,9 +201,10 @@ impl WidgetCategory {
             "indicator" | "dashboard" => Self::Status,
             "progress" | "minivitals" => Self::ProgressBar,
             "text" | "tabbedtext" => Self::TextWindow,
-            "targets" | "players" | "items" => Self::Entity,
-            "inventory" | "spells" | "injury_doll" | "experience" | "gs4_experience"
-            | "encum" | "reserve" | "perception" => Self::Character,
+            "targets" | "players" | "items" | "creaturefield" => Self::Entity,
+            "inventory" | "spells" | "missingspells" | "containers" | "injury_doll"
+            | "experience" | "gs4_experience" | "encum" | "reserve" | "perception"
+            | "multiaccount" | "quests" => Self::Character,
             "room" | "compass" | "map" => Self::Navigation,
             "quickbar" | "hotkeybar" => Self::Hotbars,
             "container" => Self::Container,
@@ -282,10 +298,13 @@ pub struct Config {
     pub highlights: HashMap<String, HighlightPattern>,
     #[serde(skip)] // Loaded from separate keybinds.toml file
     pub keybinds: HashMap<String, KeyBindAction>,
-    #[serde(skip)] // Loaded from [controller] section of global keybinds.toml
+    // Loaded from [controller] of controller.toml. Keys are canonical
+    // controller bind keys: a bare button (`south`) or a composite modifier
+    // combo (`l2+dpad_down`). Buttons declared `controller_modifier` form the
+    // held-modifier set that composite keys resolve against. (Replaced the
+    // old split base/[controller_shift] banks; legacy configs auto-migrate.)
+    #[serde(skip)]
     pub controller_binds: HashMap<String, KeyBindAction>,
-    #[serde(skip)] // Loaded from [controller_shift] (bindings while shift button held)
-    pub controller_shift_binds: HashMap<String, KeyBindAction>,
     #[serde(skip)] // Loaded from [[controller_wheel]] (default radial wheel)
     pub controller_wheel: Vec<WheelSlice>,
     #[serde(skip)] // Loaded from [controller_wheels.<name>] (named radial wheels)
@@ -326,14 +345,20 @@ pub struct Config {
     pub menu_keybinds: MenuKeybinds, // Keybinds for menu system (browsers, forms, editors)
     #[serde(default = "default_theme_name")] // Default to "dark" theme
     pub active_theme: String, // Currently active theme name
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active_skin: Option<String>, // Active GUI skin (dir name under ~/.vellum-fe/global/skins/); None = plain theme colors. In the GUI this mirrors ui_settings.active_skin in the layout file (web doll + non-GUI frontends read it here)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doll_image: Option<String>, // Injury doll image override (pool-relative, "dolls/x.png"); mirrors ui_settings.doll_image like active_skin (web doll endpoint reads it here)
+    // Appearance assignments (active skin, doll image, ...) live in their
+    // own per-character appearance.toml — see `config::appearance`. The
+    // legacy top-level `active_skin`/`doll_image` keys in config.toml are
+    // read once by its migration and otherwise ignored.
+    #[serde(skip)]
+    pub appearance: appearance::AppearanceSettings,
     #[serde(default)] // Use defaults for stream routing
     pub streams: StreamsConfig, // Stream routing configuration (drop list, fallback)
     #[serde(default)] // `[sorter]` — categorized container looks (.sorter)
     pub sorter: SorterConfig,
+    #[serde(default)] // `[room_images]` — room art by uid (.roomimages)
+    pub room_images: RoomImagesSettings,
+    #[serde(default)] // `[game_art]` — download play.net room pictures
+    pub game_art: GameArtSettings,
     #[serde(default, rename = "highlights")] // [highlights] section in config.toml
     pub highlight_settings: HighlightsConfig, // Highlight system toggles (sounds, replace, redirect, coloring)
     #[serde(default)]
@@ -350,6 +375,16 @@ pub struct Config {
     pub macros_local: MacrosConfig,
 }
 
+/// Deserialize an optional string, treating "" as None. The sparse save
+/// writes an empty string to record a deliberately cleared Option, since
+/// TOML cannot express null and an omitted key means "inherit".
+fn empty_string_as_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|s| !s.is_empty()))
+}
 
 fn default_title_position() -> String {
     "top-left".to_string()
@@ -365,6 +400,7 @@ fn default_focus_exclude() -> Vec<String> {
         "quickbar".to_string(),
         "hotkeybar".to_string(),
         "targets".to_string(),
+        "creaturefield".to_string(),
         "players".to_string(),
         "items".to_string(),
         "inventory".to_string(),
@@ -404,7 +440,11 @@ fn default_dashboard_spacing() -> u16 {
 }
 
 fn default_dashboard_hide_inactive() -> bool {
-    false
+    // Hide inactive statuses by default so a dashboard reads as "what's wrong
+    // right now" rather than a wall of dim icons. Applies to new dashboards and
+    // to any saved layout that omits the field. Users can uncheck it per
+    // dashboard in the editor.
+    true
 }
 
 pub(crate) fn default_target_entity_id() -> String {
@@ -493,7 +533,6 @@ fn default_background_color() -> String {
     "-".to_string() // transparent/no background
 }
 
-
 fn default_selection_enabled() -> bool {
     true
 }
@@ -545,7 +584,6 @@ fn default_perf_stats_height() -> u16 {
 fn default_performance_stats_enabled() -> bool {
     false // Start disabled by default
 }
-
 
 // default_command_input* functions removed - command_input is now in windows array
 

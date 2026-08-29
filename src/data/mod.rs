@@ -9,13 +9,14 @@ pub mod input;
 pub mod remote_buffer;
 pub mod ui_action;
 pub mod ui_state;
+pub mod view_kind;
 pub mod webui;
 pub mod widget;
 pub mod window;
 
 pub use input::*;
-pub use ui_action::{CommandOutcome, ShellZoneTarget, UiAction, ZoneOp};
 pub use remote_buffer::*;
+pub use ui_action::{CommandOutcome, ShellZoneTarget, UiAction, ZoneOp};
 pub use ui_state::*;
 pub use webui::*;
 pub use widget::*;

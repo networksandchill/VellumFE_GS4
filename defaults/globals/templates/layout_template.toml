@@ -422,6 +422,8 @@
 # icon = "◼"                   # Fill character (Nerd Font icon, optional)
 # color = "#ffff00"            # Timer color (optional)
 # background_color = "#333333" # Background color (optional)
+# show_when_zero = true        # Keep visible at rest as "RT: 0" (optional;
+#                              # default false = hide when the timer ends)
 
 
 # ------------------------------------------------------------
@@ -751,6 +753,11 @@
 # scar1_color = "#999999"           # Level 4 scar
 # scar2_color = "#777777"           # Level 5 scar
 # scar3_color = "#555555"           # Level 6 scar
+#
+# # Bind this window to a named doll set from the active skin
+# # ([injury_doll.sets.<name>] in skin.toml) so two doll windows can show
+# # different art from the same wound data. Omit for the default doll.
+# doll_set = "silhouette"
 
 
 # ============================================================
@@ -803,6 +810,7 @@
 # streams = []                      # Leave empty
 # buffer_size = 100                 # Command history size
 # text_color = "#ffffff"            # Input text color (optional)
+# completion_color = "#808080"      # History completion suffix (optional; theme secondary fallback)
 # cursor_color = "#ffffff"          # Cursor color (optional)
 # cursor_background_color = "#808080"  # Cursor background (optional)
 # prompt_icon = ""                 # Prompt icon (optional, Nerd Font)

@@ -46,9 +46,10 @@ impl Config {
         config.colors = ColorConfig::load(character)?;
         config.highlights = Self::load_highlights(character)?;
         config.keybinds = Self::load_keybinds(character)?;
+        // Fold any legacy [controller_shift] bank into composite modifier
+        // keys before reading the binds (idempotent, marker-guarded).
+        Self::migrate_controller_shift_layers(character);
         config.controller_binds = Self::load_controller_binds(character).unwrap_or_default();
-        config.controller_shift_binds =
-            Self::load_controller_binds_layer(true, character).unwrap_or_default();
         config.controller_wheel = Self::load_controller_wheel(character).unwrap_or_default();
         config.controller_wheels = Self::load_controller_wheels(character).unwrap_or_default();
         config.controller_wheels_meta =
@@ -180,10 +181,7 @@ impl Config {
         if !spell_abbrev_path.exists() {
             fs::write(&spell_abbrev_path, DEFAULT_SPELL_ABBREVS)
                 .context("Failed to write spell_abbrev.toml")?;
-            tracing::info!(
-                "Extracted spell_abbrev.toml to {:?}",
-                spell_abbrev_path
-            );
+            tracing::info!("Extracted spell_abbrev.toml to {:?}", spell_abbrev_path);
         }
 
         // Extract documented templates to global/templates directory
@@ -347,7 +345,12 @@ impl Config {
             match fs::rename(entry.path(), &dest) {
                 Ok(()) => tracing::info!("Migrated {:?} -> {:?}", entry.path(), dest),
                 Err(err) => {
-                    tracing::warn!("Could not migrate {:?} -> {:?}: {}", entry.path(), dest, err)
+                    tracing::warn!(
+                        "Could not migrate {:?} -> {:?}: {}",
+                        entry.path(),
+                        dest,
+                        err
+                    )
                 }
             }
         }
@@ -468,10 +471,14 @@ impl Config {
     pub fn load_character_config_only(character: Option<&str>) -> Result<Option<Self>> {
         let config_path = Self::config_path(character)?;
         if config_path.exists() {
-            let contents = fs::read_to_string(&config_path)
-                .context(format!("Failed to read character config: {:?}", config_path))?;
-            let config: Config = toml::from_str(&contents)
-                .context(format!("Failed to parse character config: {:?}", config_path))?;
+            let contents = fs::read_to_string(&config_path).context(format!(
+                "Failed to read character config: {:?}",
+                config_path
+            ))?;
+            let config: Config = toml::from_str(&contents).context(format!(
+                "Failed to parse character config: {:?}",
+                config_path
+            ))?;
             Ok(Some(config))
         } else {
             Ok(None)
@@ -512,15 +519,6 @@ impl Config {
         // Active theme: character overrides global
         self.active_theme = character_config.active_theme;
 
-        // Active skin: character overrides global. Without this line the
-        // skin picked in-app never survived a restart — Config::save
-        // writes the whole config (skin included) to the profile file,
-        // and the merge silently dropped it on the next load.
-        self.active_skin = character_config.active_skin;
-
-        // Doll image override: same restart-amnesia trap as active_skin.
-        self.doll_image = character_config.doll_image;
-
         // Streams config: character overrides global
         self.streams = character_config.streams;
 
@@ -539,6 +537,11 @@ impl Config {
 
         // Sorter (rules/order/labels/format): character overrides global.
         self.sorter = character_config.sorter;
+
+        // Room art toggle: character overrides global. Same restart-amnesia
+        // trap as active_skin — saved to the profile, dropped by the merge.
+        self.room_images = character_config.room_images;
+        self.game_art = character_config.game_art;
     }
 
     pub fn load_with_options(character: Option<&str>, port_override: Option<u16>) -> Result<Self> {
@@ -549,6 +552,10 @@ impl Config {
         // keys a file actually states override the layer below — a profile
         // file that sets one value no longer resets whole sections.
         let mut config = Self::load_layered_config(character)?;
+
+        // Appearance assignments live in their own store (with a one-time
+        // migration from the legacy config.toml mirror keys).
+        config.appearance = super::appearance::AppearanceSettings::load_or_migrate(character);
 
         // Legacy [streams] drop_unsubscribed entries become routes."<id>" =
         // "discard" and the drop list is cleared, so runtime code has one
@@ -575,9 +582,10 @@ impl Config {
         config.colors = ColorConfig::load(character)?;
         config.highlights = Self::load_highlights(character)?;
         config.keybinds = Self::load_keybinds(character)?;
+        // Fold any legacy [controller_shift] bank into composite modifier
+        // keys before reading the binds (idempotent, marker-guarded).
+        Self::migrate_controller_shift_layers(character);
         config.controller_binds = Self::load_controller_binds(character).unwrap_or_default();
-        config.controller_shift_binds =
-            Self::load_controller_binds_layer(true, character).unwrap_or_default();
         config.controller_wheel = Self::load_controller_wheel(character).unwrap_or_default();
         config.controller_wheels = Self::load_controller_wheels(character).unwrap_or_default();
         config.controller_wheels_meta =
@@ -705,7 +713,11 @@ impl Config {
         let config_path = Self::config_path(character)?;
         let base = Self::load_global_layer()?;
         Self::save_sparse(&config_path, &char_config, &base)?;
-        tracing::info!("Saved setting '{}' to character config: {:?}", key, config_path);
+        tracing::info!(
+            "Saved setting '{}' to character config: {:?}",
+            key,
+            config_path
+        );
         Ok(())
     }
 
@@ -727,7 +739,6 @@ impl Config {
             }
         }
     }
-
 }
 
 impl Default for Config {
@@ -752,8 +763,11 @@ impl Default for Config {
                 selection_auto_copy: default_selection_auto_copy(),
                 drag_modifier_key: default_drag_modifier_key(),
                 min_command_length: default_min_command_length(),
+                effect_countdown: true,
                 emoji_shortcodes: true,
                 color_emoji: true,
+                custom_emoji_size: 1.0,
+                custom_emoji_spacing: 0.2,
                 sorter_enabled: false,
                 performance_stats_enabled: default_performance_stats_enabled(),
                 perf_stats_x: default_perf_stats_x(),
@@ -777,33 +791,38 @@ impl Default for Config {
                 color_mode: ColorMode::default(),
                 timestamp_position: TimestampPosition::default(),
                 command_echo: default_command_echo(),
+                keep_open_on_quit: true,
+                split_jump_button: true,
+                split_jump_button_position: "right".to_string(),
+                history_suggestions: true,
                 betrayer_active_color: default_betrayer_active_color(),
                 focus: FocusConfig::default(),
                 terminal_title: String::new(),
                 progress_bar_style: crate::config::settings::default_progress_bar_style(),
                 menu_border_style: crate::config::settings::default_menu_border_style(),
             },
-            highlights: HashMap::new(),     // Loaded from highlights.toml
-            keybinds: HashMap::new(),       // Loaded from keybinds.toml
-            controller_binds: HashMap::new(), // Loaded from [controller] of keybinds.toml
-            controller_shift_binds: HashMap::new(), // Loaded from [controller_shift]
-            controller_wheel: Vec::new(),   // Loaded from [[controller_wheel]]
+            highlights: HashMap::new(), // Loaded from highlights.toml
+            keybinds: HashMap::new(),   // Loaded from keybinds.toml
+            controller_binds: HashMap::new(), // Loaded from [controller] of controller.toml
+            controller_wheel: Vec::new(), // Loaded from [[controller_wheel]]
             controller_wheels: HashMap::new(), // Loaded from [controller_wheels.<name>]
-            touch_wheel: Vec::new(),        // Loaded from [touch_wheel] slices
+            touch_wheel: Vec::new(),    // Loaded from [touch_wheel] slices
 
             controller_wheels_meta: HashMap::new(), // Loaded from [controller_wheels_meta.<name>]
-            controller_overlay: Vec::new(), // Loaded from [controller_overlay]
+            controller_overlay: Vec::new(),         // Loaded from [controller_overlay]
             controller_rumble: RumbleConfig::default(),
             controller_tuning: TuningConfig::default(),
             hotbars: HotbarsConfig::default(), // Loaded from hotbars.toml
             app_keybinds: AppKeybinds::default(), // Loaded from [app] section of keybinds.toml
-            colors: ColorConfig::default(), // Loaded from colors.toml
+            colors: ColorConfig::default(),    // Loaded from colors.toml
             sound: SoundConfig::default(),
             tts: TtsConfig::default(),
             target_list: TargetListConfig::default(),
             logging: LoggingConfig::default(),
             streams: StreamsConfig::default(), // Stream routing config
             sorter: SorterConfig::default(),
+            room_images: RoomImagesSettings::default(),
+            game_art: GameArtSettings::default(),
             highlight_settings: HighlightsConfig::default(), // Highlight system toggles
             quickbars: QuickbarsConfig::default(),
             web: WebConfig::default(), // Web server off by default
@@ -815,8 +834,7 @@ impl Default for Config {
             character: None,                // Set at runtime via load_with_options
             menu_keybinds: MenuKeybinds::default(),
             active_theme: default_theme_name(),
-            active_skin: None,
-            doll_image: None,
+            appearance: super::appearance::AppearanceSettings::default(),
         }
     }
 }
@@ -845,6 +863,12 @@ mod tests {
         assert_eq!(shipped.ui.perf_stats_width, code.ui.perf_stats_width);
     }
 
+    // The `.setskin none` restart-amnesia repro tests lived here while
+    // active_skin/doll_image were layered config.toml settings; the whole
+    // bug class is structural to sparse layering and is why appearance
+    // moved to its own whole-file store — see config::appearance's tests
+    // for the surviving semantics (clear persists, no resurrection).
+
     /// Every serialized root field that Config::save writes into the
     /// profile config must survive merge_with — fields missing from the
     /// merge silently revert to global/defaults on the next load (this
@@ -853,7 +877,6 @@ mod tests {
     fn merge_with_keeps_profile_root_fields() {
         let mut character = Config::default();
         character.active_theme = "custom".to_string();
-        character.active_skin = Some("parchment".to_string());
         character.web.enabled = true;
         character.go2.saved.insert("bank".to_string(), 1234);
 
@@ -861,19 +884,8 @@ mod tests {
         merged.merge_with(character);
 
         assert_eq!(merged.active_theme, "custom");
-        assert_eq!(merged.active_skin.as_deref(), Some("parchment"));
         assert!(merged.web.enabled);
         assert_eq!(merged.go2.saved.get("bank").copied(), Some(1234));
-    }
-
-    /// `.setskin none` writes a profile config without the key; the merge
-    /// must land on None, not resurrect a stale global value.
-    #[test]
-    fn merge_with_clears_skin_when_profile_has_none() {
-        let mut global = Config::default();
-        global.active_skin = Some("stale".to_string());
-        global.merge_with(Config::default());
-        assert_eq!(global.active_skin, None);
     }
 
     /// The migration splits every `[controller*]` table out of keybinds.toml
@@ -904,8 +916,16 @@ command = \"look\"
         // Controller doc got every controller table.
         assert!(controller.contains("[controller]"), "{}", controller);
         assert!(controller.contains("[controller_tuning]"), "{}", controller);
-        assert!(controller.contains("[[controller_wheel]]"), "{}", controller);
-        assert!(controller.contains("start = \"interact_mode\""), "{}", controller);
+        assert!(
+            controller.contains("[[controller_wheel]]"),
+            "{}",
+            controller
+        );
+        assert!(
+            controller.contains("start = \"interact_mode\""),
+            "{}",
+            controller
+        );
         // And the keyboard tables were left out of it.
         assert!(!controller.contains("[user]"), "{}", controller);
         assert!(!controller.contains("[app]"), "{}", controller);
@@ -935,11 +955,11 @@ command = \"look\"
     }
 
     #[test]
-    fn copy_setting_routes_active_skin() {
+    fn copy_setting_routes_registered_keys() {
         let mut src = Config::default();
-        src.active_skin = Some("parchment".to_string());
+        src.active_theme = "parchment".to_string();
         let mut dest = Config::default();
-        Config::copy_setting(&mut dest, &src, "active_skin");
-        assert_eq!(dest.active_skin.as_deref(), Some("parchment"));
+        Config::copy_setting(&mut dest, &src, "active_theme");
+        assert_eq!(dest.active_theme, "parchment");
     }
 }

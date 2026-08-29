@@ -24,10 +24,12 @@ impl VellumGuiApp {
             .collapsible(false)
             .default_width(320.0)
             .show(ctx, |ui| {
-                for label in &dialog.display_labels {
-                    ui.label(&label.value);
-                }
+                // In anchor-grid mode the labels are drawn positioned inside
+                // the canvas below; only the flow fallback lists them here.
                 if positioned.is_none() {
+                    for label in &dialog.display_labels {
+                        ui.label(&label.value);
+                    }
                     for bar in &dialog.progress_bars {
                         let mut progress =
                             egui::ProgressBar::new(bar.value.min(100) as f32 / 100.0)
@@ -62,20 +64,31 @@ impl VellumGuiApp {
 
                 let mut clicked_index: Option<usize> = None;
                 let mut dropdown_change: Option<(usize, String)> = None;
+                let mut link_clicked: Option<usize> = None;
 
                 if let Some((controls, (content_w, content_h))) = positioned {
                     // Anchor-grid mode (combat window etc.): controls at
-                    // the game's pixel positions inside a fixed canvas.
+                    // the game's pixel positions inside a fixed canvas,
+                    // uniformly scaled so egui's fonts fit the rects the
+                    // game sized for its own smaller dialog font (see
+                    // dialog_grid_scale).
+                    let scale = Self::dialog_grid_scale(ui, &dialog, &controls);
+                    // Shrink to fit rather than reserving more than the
+                    // window offers: an oversized allocation becomes a
+                    // minimum egui enforces, pinning the window open.
+                    let avail_w = ui.available_width().max(1.0);
+                    let want_w = content_w * scale;
+                    let scale = scale * if want_w > avail_w { avail_w / want_w } else { 1.0 };
                     let (canvas_rect, _) = ui.allocate_exact_size(
-                        egui::vec2(content_w, content_h),
+                        egui::vec2((content_w * scale).min(avail_w), content_h * scale),
                         egui::Sense::hover(),
                     );
                     let origin = canvas_rect.min;
                     for control in &controls {
                         let (x, y, w, h) = control.rect;
                         let rect = egui::Rect::from_min_size(
-                            origin + egui::vec2(x, y),
-                            egui::vec2(w, h),
+                            origin + egui::vec2(x, y) * scale,
+                            egui::vec2(w, h) * scale,
                         );
                         match control.kind {
                             crate::data::ui_state::PositionedControlKind::Button(index) => {
@@ -83,8 +96,11 @@ impl VellumGuiApp {
                                     continue;
                                 };
                                 let clicked = if button.is_radio {
-                                    ui.put(rect, egui::RadioButton::new(button.selected, &button.label))
-                                        .clicked()
+                                    ui.put(
+                                        rect,
+                                        egui::RadioButton::new(button.selected, &button.label),
+                                    )
+                                    .clicked()
                                 } else {
                                     ui.put(rect, egui::Button::new(&button.label).small())
                                         .clicked()
@@ -97,12 +113,9 @@ impl VellumGuiApp {
                                 let Some(dropdown) = dialog.dropdowns.get(index) else {
                                     continue;
                                 };
-                                if let Some(value) = Self::dropdown_combo(
-                                    ui,
-                                    rect,
-                                    &dialog.id,
-                                    dropdown,
-                                ) {
+                                if let Some(value) =
+                                    Self::dropdown_combo(ui, rect, &dialog.id, dropdown)
+                                {
                                     dropdown_change = Some((index, value));
                                 }
                             }
@@ -116,6 +129,68 @@ impl VellumGuiApp {
                                         .text(bar.text.clone()),
                                 );
                             }
+                            crate::data::ui_state::PositionedControlKind::Label(index) => {
+                                let Some(label) = dialog.display_labels.get(index) else {
+                                    continue;
+                                };
+                                // Honor Wrayth `justify` (bitfield; low two bits =
+                                // left/center/right) by painting into the resolved
+                                // rect; rows are single-line.
+                                if !label.value.is_empty() {
+                                    let (anchor, pos) = match label.align() {
+                                        crate::data::LabelAlign::Right => {
+                                            (egui::Align2::RIGHT_CENTER, rect.right_center())
+                                        }
+                                        crate::data::LabelAlign::Center => {
+                                            (egui::Align2::CENTER_CENTER, rect.center())
+                                        }
+                                        crate::data::LabelAlign::Left => {
+                                            (egui::Align2::LEFT_CENTER, rect.left_center())
+                                        }
+                                    };
+                                    ui.painter().text(
+                                        pos,
+                                        anchor,
+                                        &label.value,
+                                        egui::FontId::proportional(
+                                            (rect.height() - 3.0).clamp(8.0, 14.0),
+                                        ),
+                                        ui.visuals().text_color(),
+                                    );
+                                }
+                            }
+                            crate::data::ui_state::PositionedControlKind::Link(index) => {
+                                let Some(link) = dialog.links.get(index) else {
+                                    continue;
+                                };
+                                let text = egui::RichText::new(&link.label)
+                                    .color(ui.visuals().hyperlink_color);
+                                if ui
+                                    .put(rect, egui::Button::new(text).small().frame(false))
+                                    .clicked()
+                                {
+                                    link_clicked = Some(index);
+                                }
+                            }
+                            crate::data::ui_state::PositionedControlKind::SpinBox(index) => {
+                                // The popup owns its dialog mutably: edit the
+                                // value in place; %id% placeholders pick it up.
+                                let Some(spin) = dialog.spinboxes.get_mut(index) else {
+                                    continue;
+                                };
+                                let range = spin.min..=spin.max.max(spin.min);
+                                ui.put(
+                                    rect,
+                                    egui::DragValue::new(&mut spin.value).range(range).speed(25),
+                                );
+                            }
+                            crate::data::ui_state::PositionedControlKind::Skin(_) => {
+                                // Backdrop art needs the skin store, which this
+                                // popup path doesn't thread; skins are a resident
+                                // dialog-panel feature (rendered there). The
+                                // numeric bars/text below still show.
+                            }
+                            crate::data::ui_state::PositionedControlKind::Image(_) => {}
                         }
                     }
                 } else {
@@ -165,6 +240,17 @@ impl VellumGuiApp {
                         .dropdowns
                         .get(index)
                         .map(|d| d.command.clone())
+                        .unwrap_or_default();
+                    if !command.trim().is_empty() {
+                        let resolved = dialog.command_with_placeholders(&command);
+                        command_to_send = Some(format!("{}\n", resolved));
+                    }
+                }
+                if let Some(index) = link_clicked {
+                    let command = dialog
+                        .links
+                        .get(index)
+                        .map(|l| l.command.clone())
                         .unwrap_or_default();
                     if !command.trim().is_empty() {
                         let resolved = dialog.command_with_placeholders(&command);

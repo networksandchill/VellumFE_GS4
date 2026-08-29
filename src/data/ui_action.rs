@@ -87,6 +87,8 @@ pub enum UiAction {
     Keybinds,
     AddKeybind,
     MenuKeybinds,
+    /// Open the status-abbreviation map editor (target_list.status_abbrev).
+    EditStatusAbbrev,
     Controller,
     Hotbars,
     /// The Jinx asset-manager panel (`.jinx gui`). GUI-only.
@@ -101,6 +103,11 @@ pub enum UiAction {
     SetTheme(String),
     EditTheme,
     SorterEdit,
+    /// Open the room-art editor (image -> rooms mappings).
+    RoomImagesEdit,
+    /// Open the alert-pack browser (installed packs, enable toggles,
+    /// and the trust digest for packs carrying replace/redirect rules).
+    AlertPacks,
     /// Open the touch-wheel editor (the phone's long-press radial wheel).
     TouchWheelEditor,
 
@@ -144,8 +151,14 @@ pub enum UiAction {
     // Stream routing menu entries (TUI `.streams` menu)
     StreamActions(String),
     StreamPickWindow(String),
-    StreamRoute { kind: String, stream: String },
-    StreamSubscribe { window: String, stream: String },
+    StreamRoute {
+        kind: String,
+        stream: String,
+    },
+    StreamSubscribe {
+        window: String,
+        stream: String,
+    },
     StreamNewWindow(String),
 
     // TOML (TUI) layout load, from the Layouts menu
@@ -164,7 +177,17 @@ pub enum UiAction {
         keep_skin: bool,
     },
     ListLayouts,
-    ResizeLayout,
+    /// `.resize` — refit windows to the current size. Bare: stretch the
+    /// arrangement to fill the window (TUI: reflow the cell grid). With a
+    /// name (GUI only): adopt just the GEOMETRY of that saved layout —
+    /// window positions/sizes rescaled into the current window — touching
+    /// nothing else (no defs, visibility, z-order, skin, or OS geometry).
+    ResizeLayout(Option<String>),
+    /// `.anchorinfer` (GUI only) — one-shot opt-in: synthesize snap
+    /// anchors for windows whose edges already sit flush (±1.5px) against
+    /// a pane edge or a sibling edge, and report what was anchored.
+    /// Deliberately never automatic: old layouts must load unchanged.
+    AnchorInfer,
     SaveSkin(String),
     UiExport(Vec<String>),
     UiImport(Vec<String>),
@@ -173,12 +196,30 @@ pub enum UiAction {
     PackEditor,
 
     // GUI shell zones
-    Zone { zone: ShellZoneTarget, op: ZoneOp },
+    Zone {
+        zone: ShellZoneTarget,
+        op: ZoneOp,
+    },
 
     // Lich WebUI bridge (GUI)
     WebUiPicker,
     WebUiOff,
     WebUiOpen(String),
+
+    // Session control
+    /// Re-establish the game connection after a drop, reusing the retained
+    /// connection inputs (Direct config re-auths; Lich re-attaches). A single
+    /// manual attempt — the frontend owns the runtime, so it does the work.
+    Reconnect,
+
+    // SSH launcher (cold-start a headless Lich on the home PC, then attach)
+    /// Launch a character via the SSH launcher: SSH into the configured home
+    /// PC, cold-start its headless Lich, then attach. Payload is the character
+    /// name (looked up in ssh-launcher.toml).
+    Launch(String),
+    /// Open the SSH launcher editor (SSH target, launch command, per-character
+    /// ports, generate/show the launcher public key). GUI-first.
+    LauncherEditor,
 
     // Diagnostics
     SnapDebug,
@@ -205,6 +246,9 @@ impl UiAction {
         }
         if let Some(name) = body.strip_prefix("makeskin:") {
             return Some(UiAction::MakeSkin(name.to_string()));
+        }
+        if let Some(name) = body.strip_prefix("launch:") {
+            return Some(UiAction::Launch(name.to_string()));
         }
         if let Some(name) = body.strip_prefix("harmonyskin:") {
             return Some(UiAction::HarmonySkin(name.to_string()));
@@ -262,6 +306,9 @@ impl UiAction {
                 keep_skin,
             });
         }
+        if let Some(name) = body.strip_prefix("layout:resize:") {
+            return Some(UiAction::ResizeLayout(Some(name.to_string())));
+        }
         if let Some(name) = body.strip_prefix("saveskin:") {
             return Some(UiAction::SaveSkin(name.to_string()));
         }
@@ -293,6 +340,7 @@ impl UiAction {
             "keybinds" => UiAction::Keybinds,
             "addkeybind" => UiAction::AddKeybind,
             "menukeybinds" => UiAction::MenuKeybinds,
+            "editstatusabbrev" => UiAction::EditStatusAbbrev,
             "controller" => UiAction::Controller,
             "hotbars" => UiAction::Hotbars,
             "jinxpanel" => UiAction::JinxPanel,
@@ -305,6 +353,8 @@ impl UiAction {
             "themes" => UiAction::Themes,
             "edittheme" => UiAction::EditTheme,
             "sorteredit" => UiAction::SorterEdit,
+            "roomimagesedit" => UiAction::RoomImagesEdit,
+            "alertpacks" => UiAction::AlertPacks,
             "touchwheel" => UiAction::TouchWheelEditor,
             "skins" => UiAction::Skins,
             "reloadskin" => UiAction::ReloadSkin,
@@ -323,6 +373,8 @@ impl UiAction {
             "indicators" => UiAction::EditIndicators,
             "webui" => UiAction::WebUiPicker,
             "webui:off" => UiAction::WebUiOff,
+            "reconnect" => UiAction::Reconnect,
+            "launchereditor" => UiAction::LauncherEditor,
             "snapdebug" => UiAction::SnapDebug,
             "performance:dump" => UiAction::PerformanceDump,
             "layout:save" => UiAction::SaveLayout(None),
@@ -331,7 +383,8 @@ impl UiAction {
                 keep_skin: false,
             },
             "layout:list" => UiAction::ListLayouts,
-            "layout:resize" => UiAction::ResizeLayout,
+            "layout:resize" => UiAction::ResizeLayout(None),
+            "anchorinfer" => UiAction::AnchorInfer,
             "uiexport" => UiAction::UiExport(Vec::new()),
             "uiimport" => UiAction::UiImport(Vec::new()),
             "packeditor" => UiAction::PackEditor,
@@ -353,6 +406,7 @@ impl std::fmt::Display for UiAction {
             UiAction::Keybinds => write!(f, "action:keybinds"),
             UiAction::AddKeybind => write!(f, "action:addkeybind"),
             UiAction::MenuKeybinds => write!(f, "action:menukeybinds"),
+            UiAction::EditStatusAbbrev => write!(f, "action:editstatusabbrev"),
             UiAction::Controller => write!(f, "action:controller"),
             UiAction::Hotbars => write!(f, "action:hotbars"),
             UiAction::JinxPanel => write!(f, "action:jinxpanel"),
@@ -366,6 +420,8 @@ impl std::fmt::Display for UiAction {
             UiAction::SetTheme(name) => write!(f, "action:settheme:{name}"),
             UiAction::EditTheme => write!(f, "action:edittheme"),
             UiAction::SorterEdit => write!(f, "action:sorteredit"),
+            UiAction::RoomImagesEdit => write!(f, "action:roomimagesedit"),
+            UiAction::AlertPacks => write!(f, "action:alertpacks"),
             UiAction::TouchWheelEditor => write!(f, "action:touchwheel"),
             UiAction::Skins => write!(f, "action:skins"),
             UiAction::SetSkin(name) => write!(f, "action:setskin:{name}"),
@@ -410,7 +466,11 @@ impl std::fmt::Display for UiAction {
                 keep_skin: true,
             } => write!(f, "action:layout:load:{name}:keep-skin"),
             UiAction::ListLayouts => write!(f, "action:layout:list"),
-            UiAction::ResizeLayout => write!(f, "action:layout:resize"),
+            UiAction::ResizeLayout(None) => write!(f, "action:layout:resize"),
+            UiAction::ResizeLayout(Some(name)) => {
+                write!(f, "action:layout:resize:{name}")
+            }
+            UiAction::AnchorInfer => write!(f, "action:anchorinfer"),
             UiAction::SaveSkin(name) => write!(f, "action:saveskin:{name}"),
             UiAction::UiExport(args) if args.is_empty() => write!(f, "action:uiexport"),
             UiAction::UiExport(args) => write!(f, "action:uiexport:{}", args.join(" ")),
@@ -423,6 +483,9 @@ impl std::fmt::Display for UiAction {
             UiAction::WebUiPicker => write!(f, "action:webui"),
             UiAction::WebUiOff => write!(f, "action:webui:off"),
             UiAction::WebUiOpen(page) => write!(f, "action:webui:open:{page}"),
+            UiAction::Reconnect => write!(f, "action:reconnect"),
+            UiAction::Launch(name) => write!(f, "action:launch:{name}"),
+            UiAction::LauncherEditor => write!(f, "action:launchereditor"),
             UiAction::SnapDebug => write!(f, "action:snapdebug"),
             UiAction::PerformanceDump => write!(f, "action:performance:dump"),
         }
@@ -458,6 +521,7 @@ mod tests {
             UiAction::Keybinds,
             UiAction::AddKeybind,
             UiAction::MenuKeybinds,
+            UiAction::EditStatusAbbrev,
             UiAction::Controller,
             UiAction::Hotbars,
             UiAction::JinxPanel,
@@ -471,6 +535,8 @@ mod tests {
             UiAction::SetTheme("gruvbox".into()),
             UiAction::EditTheme,
             UiAction::SorterEdit,
+            UiAction::RoomImagesEdit,
+            UiAction::AlertPacks,
             UiAction::TouchWheelEditor,
             UiAction::Skins,
             UiAction::SetSkin("wrayth".into()),
@@ -520,7 +586,9 @@ mod tests {
                 keep_skin: true,
             },
             UiAction::ListLayouts,
-            UiAction::ResizeLayout,
+            UiAction::ResizeLayout(None),
+            UiAction::ResizeLayout(Some("mine".into())),
+            UiAction::AnchorInfer,
             UiAction::SaveSkin("mine".into()),
             UiAction::UiExport(Vec::new()),
             UiAction::UiExport(vec!["mypack".into(), "highlights".into()]),
@@ -532,6 +600,9 @@ mod tests {
             UiAction::WebUiPicker,
             UiAction::WebUiOff,
             UiAction::WebUiOpen("bigshot".into()),
+            UiAction::Reconnect,
+            UiAction::Launch("Nisugi".into()),
+            UiAction::LauncherEditor,
             UiAction::SnapDebug,
             UiAction::PerformanceDump,
             UiAction::PackEditor,
@@ -553,7 +624,10 @@ mod tests {
     #[test]
     fn legacy_spellings_and_junk() {
         // Both historical window-list spellings parse to one variant.
-        assert_eq!(UiAction::parse("action:windows"), Some(UiAction::WindowList));
+        assert_eq!(
+            UiAction::parse("action:windows"),
+            Some(UiAction::WindowList)
+        );
         assert_eq!(
             UiAction::parse("action:listwindows"),
             Some(UiAction::WindowList)

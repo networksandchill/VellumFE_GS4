@@ -29,7 +29,9 @@ pub struct Countdown {
     cast_color: Option<String>,
     background_color: Option<String>,
     transparent_background: bool,
-    icon: char, // Character to use for countdown blocks
+    icon: char,            // Character to use for countdown blocks
+    show_when_zero: bool,  // Keep "label 0" visible at rest instead of hiding
+    count_past_zero: bool, // Run negative after expiry (window timers like pulse)
 }
 
 impl Countdown {
@@ -49,6 +51,8 @@ impl Countdown {
             background_color: None,
             transparent_background: false,
             icon: '█', // Default to filled block
+            show_when_zero: false,
+            count_past_zero: false,
         }
     }
 
@@ -59,6 +63,20 @@ impl Countdown {
     /// Set the title color; None makes the title follow the border color.
     pub fn set_title_color(&mut self, title_color: Option<String>) {
         self.title_color = title_color;
+    }
+
+    /// When true, the timer stays visible at rest showing "label  0" (no
+    /// blocks) instead of hiding when it reaches zero.
+    pub fn set_show_when_zero(&mut self, show: bool) {
+        self.show_when_zero = show;
+    }
+
+    /// When true, an expired timer keeps counting (-1, -2, ...) instead of
+    /// clamping at 0 - for timers whose expiry is a window, not a moment
+    /// (the pulse clock reads 0 at the earliest arrival and runs negative
+    /// through the min..max window).
+    pub fn set_count_past_zero(&mut self, count: bool) {
+        self.count_past_zero = count;
     }
 
     pub fn set_border_config(
@@ -108,20 +126,57 @@ impl Countdown {
         self.cast_color = color;
     }
 
-    /// Get remaining seconds
-    /// Applies server_time_offset to local time to account for clock drift
-    fn remaining_seconds(&self, server_time_offset: i64) -> (i64, bool) {
-        let local_time = SystemTime::now()
+    /// Whole seconds left on whichever timer is driving the bar, plus
+    /// whether that timer is cast RT. Cast RT wins when it outlasts the
+    /// normal roundtime, so one widget can show both.
+    fn active_remaining(&self, server_time_offset: i64, now_ms: i64) -> (i64, bool) {
+        let rt = Self::remaining_seconds_from(self.end_time, server_time_offset, now_ms);
+        let cast = Self::remaining_seconds_from(self.cast_end_time, server_time_offset, now_ms);
+        if cast > rt { (cast, true) } else { (rt, false) }
+    }
+
+    /// Get remaining whole seconds, ceiling-rounded ("time until free").
+    ///
+    /// Applies server_time_offset to local time to account for clock drift.
+    /// Uses millisecond precision for "now" so we don't add up to ~1s of
+    /// floor bias on top of the server's whole-second RT/CT timestamp; the
+    /// old `.as_secs()` truncation biased "now" earlier, making the timer
+    /// read high. Ceiling means a displayed "1" persists until RT actually
+    /// clears, then blanks within one ~16ms render frame.
+    #[cfg(test)]
+    fn remaining_seconds(&self, server_time_offset: i64) -> i64 {
+        let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let adjusted_time = local_time + server_time_offset;
-        let rt = self.end_time - adjusted_time;
-        let cast = self.cast_end_time - adjusted_time;
-        if cast > rt {
-            (cast, true)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        Self::remaining_seconds_from(self.end_time, server_time_offset, now_ms)
+    }
+
+    /// Pure ceiling math, split out so the boundary behavior is testable
+    /// without depending on the wall clock. `end_time` and
+    /// `server_time_offset` are whole-second server-domain values;
+    /// `now_ms` carries millisecond precision.
+    fn remaining_seconds_from(end_time: i64, server_time_offset: i64, now_ms: i64) -> i64 {
+        // Lift the whole-second values into the millisecond domain so we
+        // don't add floor bias on top of the server's 1s granularity.
+        let remaining_ms = end_time * 1000 - (now_ms + server_time_offset * 1000);
+        if remaining_ms <= 0 {
+            0
         } else {
-            (rt, false)
+            (remaining_ms + 999) / 1000 // integer ceiling
+        }
+    }
+
+    /// Signed variant for count-past-zero timers: positive future values
+    /// ceiling like [`Self::remaining_seconds_from`]; overdue values floor
+    /// (0 for the first second past expiry, then -1, -2, ...).
+    fn remaining_seconds_signed_from(end_time: i64, server_time_offset: i64, now_ms: i64) -> i64 {
+        let remaining_ms = end_time * 1000 - (now_ms + server_time_offset * 1000);
+        if remaining_ms >= 0 {
+            (remaining_ms + 999) / 1000
+        } else {
+            // Whole seconds overdue: 1..999ms -> 0, 1000..1999ms -> -1, ...
+            -((-remaining_ms) / 1000)
         }
     }
 
@@ -206,8 +261,19 @@ impl Countdown {
             return;
         }
 
-        let (remaining, is_cast) = self.remaining_seconds(server_time_offset);
-        let remaining = remaining.max(0) as u32;
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        let (signed, is_cast) = if self.count_past_zero && self.end_time > 0 {
+            (
+                Self::remaining_seconds_signed_from(self.end_time, server_time_offset, now_ms),
+                false,
+            )
+        } else {
+            self.active_remaining(server_time_offset, now_ms)
+        };
+        let remaining = signed.max(0) as u32;
 
         let text_color = if is_cast {
             self.cast_color
@@ -235,15 +301,23 @@ impl Countdown {
             }
         }
 
-        // If countdown is 0, leave it blank (invisible)
-        if remaining == 0 {
+        // If countdown is 0, leave it blank (invisible) unless configured to
+        // stay visible — then fall through to render " 0" with no blocks
+        // (blocks_to_show computes to 0 for remaining == 0).
+        // Count-past-zero timers with a real end time never blank: the
+        // negative depth IS the information.
+        if remaining == 0 && !self.show_when_zero && !(self.count_past_zero && signed < 0) {
             return;
         }
 
         // Right-align the number so it doesn't shift when going from 10->9
         // Reserve 2 chars for the number + 1 for space = 3 total
-        // Format: " 9 ████████" or "10 ████████"
-        let remaining_text = format!("{:>2} ", remaining);
+        // Format: " 9 ████████" or "10 ████████" (or "-4 " when overdue)
+        let remaining_text = if signed < 0 {
+            format!("{:>2} ", signed.max(-99))
+        } else {
+            format!("{:>2} ", remaining)
+        };
         let text_width = remaining_text.len() as u16; // Always 3 chars
 
         // Dynamic block-based countdown - adapts to widget width
@@ -308,6 +382,29 @@ mod tests {
     }
 
     #[test]
+    fn test_remaining_seconds_ceilings_partial() {
+        // Deterministic boundary check on the pure ceiling helper.
+        // end = 110s, offset 0; sweep "now" across the final two seconds.
+        let end = 110;
+        // 1001ms remaining -> ceilings to 2.
+        assert_eq!(Countdown::remaining_seconds_from(end, 0, 108_999), 2);
+        // Exactly 1000ms remaining -> 1.
+        assert_eq!(Countdown::remaining_seconds_from(end, 0, 109_000), 1);
+        // 1ms remaining -> still 1.
+        assert_eq!(Countdown::remaining_seconds_from(end, 0, 109_999), 1);
+        // 0ms remaining -> 0.
+        assert_eq!(Countdown::remaining_seconds_from(end, 0, 110_000), 0);
+        // Past end -> clamped to 0, never negative.
+        assert_eq!(Countdown::remaining_seconds_from(end, 0, 200_000), 0);
+    }
+
+    #[test]
+    fn test_remaining_seconds_applies_server_offset() {
+        // Server clock 5s ahead: end 110s, now 100_000ms, offset +5 -> 5s.
+        assert_eq!(Countdown::remaining_seconds_from(110, 5, 100_000), 5);
+    }
+
+    #[test]
     fn test_render_blank_when_elapsed() {
         let mut countdown = Countdown::new("RT");
         countdown.set_border_config(false, None, None);
@@ -336,6 +433,75 @@ mod tests {
 
         let line = buffer_line(&buf, 0, area.width);
         assert!(line.contains('#'));
+    }
+
+    #[test]
+    fn test_render_zero_visible_when_show_when_zero() {
+        let mut countdown = Countdown::new("RT");
+        countdown.set_border_config(false, None, None);
+        countdown.set_show_when_zero(true);
+        countdown.set_end_time(now_seconds() - 1); // elapsed => remaining 0
+
+        let area = Rect::new(0, 0, 8, 1);
+        let mut buf = Buffer::empty(area);
+        let theme = crate::theme::AppTheme::default();
+        countdown.render(area, &mut buf, 0, &theme);
+
+        // Shows the right-aligned "0" (no blocks) instead of going blank.
+        let line = buffer_line(&buf, 0, area.width);
+        assert_eq!(line.trim(), "0", "got: {:?}", line);
+    }
+
+    #[test]
+    fn test_render_zero_hidden_by_default() {
+        // Default (show_when_zero = false) still blanks at rest.
+        let mut countdown = Countdown::new("RT");
+        countdown.set_border_config(false, None, None);
+        countdown.set_end_time(now_seconds() - 1);
+
+        let area = Rect::new(0, 0, 8, 1);
+        let mut buf = Buffer::empty(area);
+        let theme = crate::theme::AppTheme::default();
+        countdown.render(area, &mut buf, 0, &theme);
+
+        assert!(buffer_line(&buf, 0, area.width).trim().is_empty());
+    }
+
+    #[test]
+    fn test_signed_math_counts_whole_seconds_overdue() {
+        // end = 100s. 999ms overdue -> 0; 1000ms -> -1; 29s -> -29.
+        assert_eq!(Countdown::remaining_seconds_signed_from(100, 0, 100_999), 0);
+        assert_eq!(
+            Countdown::remaining_seconds_signed_from(100, 0, 101_000),
+            -1
+        );
+        assert_eq!(
+            Countdown::remaining_seconds_signed_from(100, 0, 129_000),
+            -29
+        );
+        // Future values still ceiling like the clamped helper.
+        assert_eq!(Countdown::remaining_seconds_signed_from(100, 0, 98_999), 2);
+    }
+
+    #[test]
+    fn test_render_negative_when_count_past_zero() {
+        let mut countdown = Countdown::new("Pulse");
+        countdown.set_border_config(false, None, None);
+        countdown.set_count_past_zero(true);
+        countdown.set_end_time(now_seconds() - 4); // ~4s overdue
+
+        let area = Rect::new(0, 0, 8, 1);
+        let mut buf = Buffer::empty(area);
+        let theme = crate::theme::AppTheme::default();
+        countdown.render(area, &mut buf, 0, &theme);
+
+        let line = buffer_line(&buf, 0, area.width);
+        let shown = line.trim();
+        assert!(
+            shown == "-4" || shown == "-3" || shown == "-5",
+            "negative overdue rendered, got {:?}",
+            line
+        );
     }
 
     #[test]

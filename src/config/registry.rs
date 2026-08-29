@@ -73,14 +73,22 @@ impl SettingValue {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingKind {
     Bool,
-    Int { min: i64, max: i64 },
-    Float { min: f64, max: f64 },
+    Int {
+        min: i64,
+        max: i64,
+    },
+    Float {
+        min: f64,
+        max: f64,
+    },
     /// Free text. `Text` settings are never empty-as-None.
     Text,
     /// Optional free text; empty input clears the value to None.
     OptionalText,
     /// One of a fixed set of string options.
-    Enum { options: &'static [&'static str] },
+    Enum {
+        options: &'static [&'static str],
+    },
     /// A list of free-text entries.
     List,
 }
@@ -136,19 +144,19 @@ pub struct SettingDef {
 /// key-path prefix. The enforcement test rejects any config leaf that is
 /// neither registered nor under one of these.
 pub const EXEMPT_PREFIXES: &[&str] = &[
-    "event_patterns",             // pattern map; highlights editor territory
-    "menu_keybinds",              // 26-field struct; .menukeybinds editor (TUI menu_keybind_editor + GUI editors/menu_keybinds)
-    "quickbars",                  // quickbar definitions (config template docs)
-    "ui.layout",                  // legacy empty section
-    "target_list.status_abbrev",  // abbreviation map; targets editor later
-    "go2.saved",                  // captured travel targets (.go2 save)
-    "go2.pathcodes",              // captured maze routes, never hand-edited
-    "tts.substitutions",          // pattern/replacement pairs; Accessibility panel
-    "streams.routes",             // per-stream route map; dedicated Streams panel editor later
-    "ui.sorter_enabled",          // legacy home of sorter.enabled; migrated at load
-    "sorter.category_order",      // ordered list; `.sorter edit` editor
-    "sorter.labels",              // rename map; `.sorter edit` editor
-    "sorter.rules",               // structured rules; `.sorter edit` editor
+    "event_patterns",            // pattern map; highlights editor territory
+    "menu_keybinds", // 26-field struct; .menukeybinds editor (TUI menu_keybind_editor + GUI editors/menu_keybinds)
+    "quickbars",     // quickbar definitions (config template docs)
+    "ui.layout",     // legacy empty section
+    "target_list.status_abbrev", // Map (no registry Kind); bespoke editors in both frontends
+    "go2.saved",     // captured travel targets (.go2 save)
+    "go2.pathcodes", // captured maze routes, never hand-edited
+    "tts.substitutions", // pattern/replacement pairs; Accessibility panel
+    "streams.routes", // per-stream route map; dedicated Streams panel editor later
+    "ui.sorter_enabled", // legacy home of sorter.enabled; migrated at load
+    "sorter.category_order", // ordered list; `.sorter edit` editor
+    "sorter.labels", // rename map; `.sorter edit` editor
+    "sorter.rules",  // structured rules; `.sorter edit` editor
 ];
 
 macro_rules! bool_entry {
@@ -391,10 +399,33 @@ static REGISTRY: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             "Commands shorter than this are not saved to history", 0..=100, usize, ui.min_command_length),
         bool_entry!("ui.command_echo", "Command Echo", "UI",
             "Echo sent commands into the main window", ui.command_echo),
+        bool_entry!("ui.effect_countdown", "Effect Countdown", "UI",
+            "Tick effect bars down every second between server refreshes (off = show the server's ~10s snapshots)", ui.effect_countdown),
+        bool_entry!("ui.keep_open_on_quit", "Keep Open On Quit", "UI",
+            "After .quit, detach but keep the window open (.quit again or .exit closes it)", ui.keep_open_on_quit),
+        bool_entry!("ui.split_jump_button", "Split Jump Button", "UI",
+            "Show a jump-to-newest button on the split-scrollback divider (GUI)", ui.split_jump_button),
+        enum_entry!("ui.split_jump_button_position", "Split Jump Button Position", "UI",
+            "Where the jump-to-newest button sits on the divider",
+            &["left", "center", "right"], ui.split_jump_button_position),
+        bool_entry!("ui.history_suggestions", "History Suggestions", "UI",
+            "Ghost the newest matching history entry in the command input; Tab accepts it", ui.history_suggestions),
         bool_entry!("ui.emoji_shortcodes", "Emoji Shortcodes", "UI",
             "Render :grin:-style shortcodes in incoming text as emoji", ui.emoji_shortcodes),
         bool_entry!("ui.color_emoji", "Color Emoji", "UI",
             "Draw emoji in color in the GUI (monochrome when off)", ui.color_emoji),
+        float_entry!("ui.custom_emoji_size", "Custom Emoji Size", "UI",
+            "Custom emoji image size as a multiple of the text row height (1.0 = line height)",
+            0.5..=3.0, ui.custom_emoji_size),
+        float_entry!("ui.custom_emoji_spacing", "Custom Emoji Spacing", "UI",
+            "Breathing room around a custom emoji, as a fraction of row height added to its width",
+            0.0..=1.5, ui.custom_emoji_spacing),
+        bool_entry!("game_art.enabled", "Game Room Pictures", "Appearance",
+            "Download GemStone's own room pictures from play.net and show them in the story window (off by default; sends requests to play.net)",
+            game_art.enabled),
+        bool_entry!("room_images.enabled", "Room Images", "Appearance",
+            "Show art for rooms mapped in room_images.toml (.roomimages; art lives in global/images/inline)",
+            room_images.enabled),
         bool_entry!("sorter.enabled", "Sort Container Looks", "UI",
             "Categorize 'look in container' output by item type (.sorter; rules/order/renames in '.sorter edit')",
             sorter.enabled),
@@ -419,10 +450,10 @@ static REGISTRY: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
         // ---- Appearance ---------------------------------------------
         text_entry!("active_theme", "Active Theme", "Appearance",
             "Currently active theme name", active_theme),
-        opt_text_entry!("active_skin", "Active Skin", "Appearance",
-            "GUI skin directory under ~/.vellum-fe/global/skins (empty = plain theme colors)", active_skin),
-        opt_text_entry!("doll_image", "Injury Doll Image", "Appearance",
-            "Injury doll override as a pool path (dolls/<file>.png); empty = the active skin's doll", doll_image),
+        // active_skin / doll_image moved to the per-character appearance
+        // store (config::appearance) — assignments are whole-file state
+        // with their own editors (.setskin, Appearance menus), not layered
+        // settings.
         // ---- Terminal (TUI) -----------------------------------------
         SettingDef {
             key: "ui.color_mode",
@@ -599,6 +630,8 @@ static REGISTRY: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             "Text color for boss creatures", target_list.boss_color),
         opt_text_entry!("target_list.challenging_color", "Challenging Color", "Targets",
             "Text color for challenging creatures", target_list.challenging_color),
+        opt_text_entry!("target_list.dead_color", "Dead Color", "Targets",
+            "Text color for dead players in the players window", target_list.dead_color),
         // ---- Logging -------------------------------------------------
         bool_entry!("logging.enabled", "Raw Logging", "Logging",
             "Capture raw XML from the network layer", logging.enabled),
@@ -649,9 +682,25 @@ static REGISTRY: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
             "Enable redirect patterns", highlight_settings.redirect_enabled),
         bool_entry!("highlights.coloring_enabled", "Coloring", "Highlights",
             "Enable color highlighting", highlight_settings.coloring_enabled),
+        // ---- Overlay alerts -----------------------------------------
+        bool_entry!("highlights.alerts_enabled", "Overlay Alerts", "Highlights",
+            "Show banner/art/flash alerts raised by highlight patterns",
+            highlight_settings.alerts_enabled),
+        bool_entry!("highlights.alerts_reduce_motion", "Alerts: Reduce Motion", "Highlights",
+            "Show alert text instead of animated art, and suppress screen flashes",
+            highlight_settings.alerts_reduce_motion),
+        float_entry!("highlights.alerts_max_opacity", "Alerts: Max Opacity", "Highlights",
+            "Ceiling on alert opacity so overlays never fully hide the text beneath them",
+            0.05..=1.0, highlight_settings.alerts_max_opacity),
+        float_entry!("highlights.alerts_flash_intensity", "Alerts: Flash Intensity", "Highlights",
+            "Scales alert screen-flash brightness; 0 disables flashes entirely (photosensitivity)",
+            0.0..=1.0, highlight_settings.alerts_flash_intensity),
         // ---- Web (phone) --------------------------------------------
         bool_entry!("web.enabled", "Web Server", "Web",
             "Enable the embedded web server for phones", web.enabled),
+        bool_entry!("web.multiaccount", "Multi-Account Status", "Web",
+            "Share status with, and show, your other characters running on this machine (the Characters window). Binds to localhost only.",
+            web.multiaccount),
         SettingDef {
             key: "web.port",
             label: "Web Port",
@@ -718,15 +767,45 @@ static REGISTRY: LazyLock<Vec<SettingDef>> = LazyLock::new(|| {
         // ---- Map -----------------------------------------------------
         opt_text_entry!("map.lich_dir", "Lich Directory", "Map",
             "Lich install dir for mapdb discovery (empty = auto)", map.lich_dir),
-        opt_text_entry!("map.mapdb_path", "Mapdb Path", "Map",
-            "Explicit mapdb JSON file (overrides discovery)", map.mapdb_path),
+        opt_text_entry!("map.mapdb_path", "Map Data Path", "Map",
+            "Folder = newest map data inside (recommended); a specific .json file pins that exact build (overrides discovery)", map.mapdb_path),
         text_entry!("map.mapdb_repo", "Mapdb Repo", "Map",
             "GitHub owner/repo for mapdb downloads (empty disables)", map.mapdb_repo),
         bool_entry!("map.mapping_mode", "Mapping Mode", "Map",
             "Sketch unmapped rooms as ghost overlays", map.mapping_mode),
+        list_entry!("map.pinned_tags", "Pinned Map Markers", "Map",
+            "Service-tag categories drawn as room markers (bank, inn, ...)", map.pinned_tags),
+        text_entry!("map.creature_highlight", "Creature Highlight", "Map",
+            "Fill color for rooms where the selected creature spawns (hex)", map.creature_highlight),
         // ---- Travel --------------------------------------------------
         bool_entry!("go2.native_map_clicks", "Native Map Clicks", "Travel",
             "Map clicks travel natively instead of sending ;go2", go2.native_map_clicks),
+        text_entry!("go2.weaponsack", "Weapon Sack", "Travel",
+            "Container the hands-stow uses for a weapon when your ready sheath doesn't cover it (name)", go2.weaponsack),
+        text_entry!("go2.lootsack", "Loot Sack", "Travel",
+            "Fallback container the hands-stow uses for anything not routed by ready/sheath/weapon sack (name)", go2.lootsack),
+        bool_entry!("go2.lich_fallback", "Lich ;go2 Fallback", "Travel",
+            "When native .go2 can't cross an edge, hand off to Lich's ;go2 (Lich connections only)", go2.lich_fallback),
+        bool_entry!("go2.use_seeking", "Use Voln Seeking", "Travel",
+            "Route through Voln Symbol of Seeking edges (only takes effect for a Voln Master)", go2.use_seeking),
+        bool_entry!("go2.use_portmasters", "Use Portmasters", "Travel",
+            "Route through portmaster ship travel (costs silver - keep enough on hand or enable Get Silvers)", go2.use_portmasters),
+        bool_entry!("go2.get_silvers", "Get Silvers", "Travel",
+            "Let go2 withdraw from the bank to fund paid travel when you're short", go2.get_silvers),
+        bool_entry!("go2.get_return_trip_silvers", "Get Return Trip Silvers", "Travel",
+            "Also withdraw enough to fund the return trip", go2.get_return_trip_silvers),
+        bool_entry!("go2.use_urchins", "Use Urchin Guides", "Travel",
+            "Route through urchin guides (needs active access - run 'urchin status'; off while mounted)", go2.use_urchins),
+        bool_entry!("go2.use_day_pass", "Use Day Passes", "Travel",
+            "Route through Chronomage day-pass edges using a valid pass in your Day Pass Sack", go2.use_day_pass),
+        text_entry!("go2.buy_day_pass", "Buy Day Pass", "Travel",
+            "When to buy a pass if none is held: on/yes, off/no, or a town-pair list like 'sol,wl imt,wl' (needs Get Silvers)", go2.buy_day_pass),
+        text_entry!("go2.day_pass_sack", "Day Pass Sack", "Travel",
+            "Container holding your Chronomage day passes (noun or name fragment)", go2.day_pass_sack),
+        text_entry!("go2.fwi_trinket", "Four Winds Trinket", "Travel",
+            "Your Isle of Four Winds trinket, by name (e.g. 'silver trinket') - the item travel turns to warp", go2.fwi_trinket),
+        text_entry!("go2.rogue_password", "Rogue Guild Password", "Travel",
+            "Your Rogue Guild door verb sequence, comma-separated (e.g. 'kick, slap, turn, scratch, kick, slap')", go2.rogue_password),
     ];
     defs.sort_by_key(|def| def.key);
     defs
@@ -766,7 +845,11 @@ mod tests {
             SettingValue::Float(current) => {
                 let bumped = match def.kind {
                     SettingKind::Float { min, max } => {
-                        if current + 0.125 <= max { current + 0.125 } else { (min + max) / 3.0 }
+                        if current + 0.125 <= max {
+                            current + 0.125
+                        } else {
+                            (min + max) / 3.0
+                        }
                     }
                     _ => current + 0.125,
                 };
@@ -901,7 +984,9 @@ mod tests {
                 assert!(
                     (a - b).abs() < 1e-5,
                     "{} did not round-trip through set/get ({} vs {})",
-                    def.key, a, b
+                    def.key,
+                    a,
+                    b
                 );
             } else {
                 assert_eq!(

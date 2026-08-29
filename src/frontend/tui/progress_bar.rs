@@ -375,7 +375,6 @@ impl ProgressBar {
             }
         }
     }
-
 }
 
 /// Powerline half-circle end caps (Nerd Font, U+E0B6 / U+E0B4).

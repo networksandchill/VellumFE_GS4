@@ -138,6 +138,11 @@ const bootLich = (() => {
 // them), and only there does a non-loopback page offer "back to the app".
 const inShell = /(?:^#|&)app=1(?:&|$)/.test(location.hash);
 
+// nativepicker=1: the native app shell owns remote-server management via its
+// own character picker, so the in-page Remote login tab is hidden. A plain
+// browser (no app=1) keeps its Remote tab as its only way to attach.
+const nativePicker = /(?:^#|&)nativepicker=1(?:&|$)/.test(location.hash);
+
 // #remote=host:port — the shell has a remembered remote server (the
 // pairing token stays in native secure storage; only the address rides
 // the fragment for display).
@@ -339,11 +344,79 @@ pane.addEventListener("scroll", () => {
   autoScroll = atBottom();
 }, { passive: true });
 
+// Press-and-hold an inline image to see it full size; release to dismiss.
+// Mirrors the GUI (and Wrayth's own behavior). Uses pointer events so touch
+// and mouse behave the same, and cancels the browser's long-press menu on
+// mobile so holding shows the picture instead of a context menu.
+function attachInlineImageZoom(img) {
+  let overlay = null;
+  const dismiss = () => {
+    if (overlay) {
+      overlay.remove();
+      overlay = null;
+    }
+  };
+  img.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    dismiss();
+    overlay = document.createElement("div");
+    overlay.className = "inline-image-zoom";
+    const big = document.createElement("img");
+    big.src = img.src;
+    big.alt = img.alt;
+    overlay.appendChild(big);
+    document.body.appendChild(overlay);
+    // Release anywhere dismisses, including outside the image.
+    window.addEventListener("pointerup", dismiss, { once: true });
+    window.addEventListener("pointercancel", dismiss, { once: true });
+  });
+  img.addEventListener("contextmenu", (event) => event.preventDefault());
+}
+
 function renderLine(line) {
   const div = document.createElement("div");
   div.className = "line";
   for (const seg of line.segments) {
     if (!seg.text) continue;
+    // Custom emoji: the segment text is the literal `:name:` shortcode and
+    // seg.custom_emoji is the resolved name. Render the picture inline; the
+    // alt/title degrade to `:name:` text if the image can't load. GIF/APNG
+    // animate natively in the browser.
+    if (seg.custom_emoji) {
+      const img = document.createElement("img");
+      img.className = "custom-emoji";
+      img.src = `/emoji/${encodeURIComponent(seg.custom_emoji)}?token=${encodeURIComponent(pairingToken)}`;
+      const label = seg.text || `:${seg.custom_emoji}:`;
+      img.alt = label;
+      img.title = label;
+      div.appendChild(img);
+      continue;
+    }
+    // Inline image (<vellumImg>): a real picture floated beside the text.
+    // The browser's own CSS float does the wrapping, so the following lines
+    // flow around it and rejoin below with no layout math on our side.
+    // Height is set in `em` so it tracks the reader's font size, matching
+    // the GUI's "height in text rows" model.
+    if (seg.inline_image) {
+      // Mark the line so CSS can drop flex layout: flex items never float.
+      div.classList.add("has-inline-image");
+      const img = document.createElement("img");
+      img.className = "inline-image";
+      const info = seg.inline_image;
+      img.src = `/image/${encodeURIComponent(info.name)}?token=${encodeURIComponent(pairingToken)}`;
+      // Clamp to the same 8-row cap the GUI applies (INLINE_IMAGE_MAX_ROWS in
+      // data/widget.rs): the parser itself allows up to 64, and an unclamped
+      // rows='40' would fill a phone screen while the GUI shows 8 rows.
+      const MAX_IMAGE_ROWS = 8;
+      img.style.height = `${Math.min(MAX_IMAGE_ROWS, Math.max(1, info.rows || 1))}em`;
+      img.style.float = info.align === "right" ? "right" : "left";
+      const label = seg.text || `[img:${info.name}]`;
+      img.alt = label;
+      img.title = label;
+      attachInlineImageZoom(img);
+      div.appendChild(img);
+      continue;
+    }
     const span = document.createElement("span");
     span.textContent = seg.text;
     if (seg.fg) span.style.color = seg.fg;
@@ -575,7 +648,13 @@ function setEffects(categories) {
     category: cat.category,
     effects: cat.effects.map(e => {
       const seconds = parseEffectSeconds(e.time);
-      return { ...e, expiresAt: seconds === null ? null : now + seconds * 1000 };
+      // arrivalSeconds anchors the bar-fill scaling below: the server's
+      // percent drains proportionally as the remaining time ticks down.
+      return {
+        ...e,
+        expiresAt: seconds === null ? null : now + seconds * 1000,
+        arrivalSeconds: seconds,
+      };
     }),
   }));
   renderEffects();
@@ -639,7 +718,15 @@ function buildEffectRows(target) {
       bar.className = "fx-bar";
       const fill = document.createElement("div");
       fill.className = "fx-fill";
-      fill.style.width = `${Math.max(0, Math.min(100, e.value))}%`;
+      // Mirror the desktop countdown: scale the server's percent by the
+      // fraction of the arrival remainder still left, so the bar drains
+      // between refreshes instead of jumping every ~10s.
+      let value = e.value;
+      if (e.expiresAt !== null && e.arrivalSeconds > 0) {
+        const remaining = Math.max(0, (e.expiresAt - now) / 1000);
+        value = Math.min(value, (value * remaining) / e.arrivalSeconds);
+      }
+      fill.style.width = `${Math.max(0, Math.min(100, value))}%`;
       if (e.bar_color) fill.style.background = e.bar_color;
       bar.appendChild(fill);
       row.append(line, bar);
@@ -723,34 +810,59 @@ function handleSnapshot(d) {
         buffers.delete(stream);
       }
     }
+    // A full snapshot removes every stream except main. If the view was
+    // pointed at one of the deleted streams, activeStream would still name a
+    // gone buffer: incoming main text fails the `stream === activeStream`
+    // paint check and files as unread forever, and with only main left the
+    // chip bar hides itself — a permanently blank pane with no chip to tap
+    // back. Snap the active stream back to main.
+    if (!buffers.has(activeStream)) {
+      activeStream = "main";
+    }
     pane.replaceChildren();
     autoScroll = true;
     updateChips();
   } else if (d.mode === "gap") {
     appendMarker("— missed output —");
   }
-  for (const item of d.text) appendText(item.seq, item.stream, item.line);
-  flushPendingLines();
-  setCharacter(d.character);
-  setVitals(d.vitals);
-  setRoom(d.room);
-  setHands(d.hands || {});
-  setIndicators(d.indicators || {});
-  setEffects(d.effects || []);
-  setSpells(d.spellbook || []);
-  setInjuries(d.injuries || {});
-  setTargets(d.targets || []);
-  setRoomEntities(d.entities || {});
-  setPortals(d.portals || []);
-  setCharInfo(d.char_info || {});
-  setRt(d.rt);
-  if (d.map_scene) setMapScene(d.map_scene);
-  setMapState(d.map_state || {});
+  // SESSION ROUTING FIRST, and every other setter fault-isolated. One
+  // setter throwing (a WebKit quirk, a malformed field) must never stop
+  // the rest of the snapshot from applying — before this, an exception
+  // anywhere above setSession left the login overlay permanently hidden:
+  // a dead game view with a "live" socket label and no way to log in
+  // (iOS TestFlight build 80 field report).
+  const safely = (label, fn) => {
+    try { fn(); } catch (err) {
+      console.error(`snapshot ${label} failed:`, err);
+      reportClientFault(`${label}: ${err && err.message ? err.message : err}`);
+    }
+  };
   // Sidecar servers (TUI/GUI hosting) don't send session info; treat the
   // session as an implicitly-connected one we can't control.
-  setSession(d.session || { state: "connected", session_control: false });
+  safely("session", () => setSession(d.session || { state: "connected", session_control: false }));
+  // d.text is omitted entirely when there's no scrollback (fresh core,
+  // watch-mode snapshots). Iterating it bare threw before the fault
+  // isolation existed — killing setSession behind it: THE iOS dead-game-
+  // view bug (login overlay never shown). Named by the fault strip live.
+  safely("text", () => { for (const item of d.text || []) appendText(item.seq, item.stream, item.line); flushPendingLines(); });
+  safely("character", () => setCharacter(d.character));
+  safely("vitals", () => setVitals(d.vitals));
+  safely("room", () => setRoom(d.room));
+  safely("hands", () => setHands(d.hands || {}));
+  safely("indicators", () => setIndicators(d.indicators || {}));
+  safely("effects", () => setEffects(d.effects || []));
+  safely("spellbook", () => setSpells(d.spellbook || []));
+  safely("injuries", () => setInjuries(d.injuries || {}));
+  safely("doll", () => setDollState({ variant: d.doll_variant, hidden: d.doll_hidden }));
+  safely("targets", () => setTargets(d.targets || []));
+  safely("entities", () => setRoomEntities(d.entities || {}));
+  safely("portals", () => setPortals(d.portals || []));
+  safely("char_info", () => setCharInfo(d.char_info || {}));
+  safely("rt", () => setRt(d.rt));
+  safely("map_scene", () => { if (d.map_scene) setMapScene(d.map_scene); });
+  safely("map_state", () => setMapState(d.map_state || {}));
   // WebUI pages ride the snapshot so a connecting client has the picker list.
-  if (Array.isArray(d.webui_pages)) { webuiState.pages = d.webui_pages; webuiState.connected = true; }
+  safely("webui", () => { if (Array.isArray(d.webui_pages)) { webuiState.pages = d.webui_pages; webuiState.connected = true; } });
   if (autoScroll) scrollToBottom();
 }
 
@@ -794,6 +906,7 @@ function handleMessage(msg) {
     case "session": setSession(msg.d); break;
     case "profiles": renderProfiles(msg.d.list || []); break;
     case "config_file": handleConfigReply(msg.d); break;
+    case "launcher_ssh": handleLauncherSshReply(msg.d); break;
     case "sound": playRemoteSound(msg.d); break;
     case "highlights": handleHighlightsReply(msg.d); break;
     case "colors": handleColorsReply(msg.d); break;
@@ -807,6 +920,7 @@ function handleMessage(msg) {
     case "webui_notice": handleWebUiNotice(msg.d); break;
     case "webui_connected": webuiState.connected = !!msg.d.connected; renderWebUiIfOpen(); break;
     case "injuries": setInjuries(msg.d); break;
+    case "doll": setDollState(msg.d); break;
     case "targets": setTargets(msg.d); break;
     case "entities": setRoomEntities(msg.d); break;
     case "portals": setPortals(msg.d); break;
@@ -880,6 +994,29 @@ document.addEventListener("visibilitychange", () => {
 // login screen; sidecar servers (TUI/GUI hosting) never advertise the
 // capability and never see any of this.
 
+// On-page fault surface: client-side exceptions on a phone are otherwise
+// invisible (no dev console). Faults stack in a small dismissible red strip
+// so a field report can say WHICH setter/API failed instead of "it's broke".
+function reportClientFault(message) {
+  let strip = document.getElementById("client-fault-strip");
+  if (!strip) {
+    strip = document.createElement("div");
+    strip.id = "client-fault-strip";
+    strip.style.cssText =
+      "position:fixed;bottom:0;left:0;right:0;z-index:9999;background:#7a1f1f;" +
+      "color:#fff;font:12px monospace;padding:4px 8px;white-space:pre-wrap;";
+    strip.addEventListener("click", () => strip.remove());
+    document.body.appendChild(strip);
+  }
+  strip.textContent += (strip.textContent ? "\n" : "client fault (tap to dismiss)\n") + message;
+}
+window.addEventListener("error", (e) => {
+  reportClientFault(`js: ${e.message} @ ${e.filename ? e.filename.split("/").pop() : "?"}:${e.lineno}`);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  reportClientFault(`promise: ${e.reason && e.reason.message ? e.reason.message : e.reason}`);
+});
+
 let session = { state: "connected", session_control: false };
 let profilesRequested = false;
 
@@ -919,6 +1056,14 @@ const SESSION_PROGRESS = {
 const LOGIN_FLOW_STATES = ["idle", "disconnected", "authenticating", "connecting"];
 
 function updateSessionUi(prevState) {
+  updateSessionUiInner(prevState);
+  // Game-only chrome hides while the login overlay is up: the wheel puck
+  // opens the command wheel, which has no meaning before a session exists
+  // (and it visually pollutes the login screen). CSS keys off this class.
+  document.body.classList.toggle("login-open", !sessionOverlay.hidden);
+}
+
+function updateSessionUiInner(prevState) {
   if (!session.session_control) {
     sessionOverlay.hidden = true;
     sessionBanner.hidden = true;
@@ -1073,7 +1218,23 @@ function setLoginMode(mode) {
 modeDirectBtn.addEventListener("click", () => setLoginMode("direct"));
 modeLichBtn.addEventListener("click", () => setLoginMode("lich"));
 modeRemoteBtn.addEventListener("click", () => setLoginMode("remote"));
-modeRemoteBtn.hidden = !inShell;
+// The Remote tab is a shell-only affordance, and the native picker replaces
+// it when present.
+modeRemoteBtn.hidden = !inShell || nativePicker;
+
+// Characters button in the login form's bottom action row: opens the native
+// character picker (saved remote servers / Scan QR / Add manually). Shell +
+// native-picker builds only — a plain browser has no picker to open. This
+// replaces the shells' old floating top-left overlay icon.
+{
+  const charactersBtn = document.getElementById("session-characters");
+  if (inShell && nativePicker) {
+    charactersBtn.hidden = false;
+    charactersBtn.addEventListener("click", () => {
+      location.href = "vellum://remote/picker";
+    });
+  }
+}
 
 // Deep-linked Lich target: open the Lich tab prefilled and let the user
 // press Connect.
@@ -1086,8 +1247,9 @@ if (bootLich) {
 }
 
 // Remembered remote server: one-tap row above the manual fields. Connect
-// and Forget are shell actions — the token never reaches this page.
-if (shellRemote && inShell) {
+// and Forget are shell actions — the token never reaches this page. Skipped
+// under the native picker, which owns saved servers.
+if (shellRemote && inShell && !nativePicker) {
   const row = document.getElementById("remote-saved");
   document.getElementById("remote-saved-name").textContent = "Saved server";
   document.getElementById("remote-saved-detail").textContent =
@@ -1106,8 +1268,9 @@ if (shellRemote && inShell) {
 }
 
 // Deep-linked remote server (.webinfo app QR): open the Remote tab
-// prefilled and let the user press Connect.
-if (bootRemote && inShell) {
+// prefilled and let the user press Connect. Skipped under the native picker
+// (the native shell handles the scanned deep link itself).
+if (bootRemote && inShell && !nativePicker) {
   remoteHostInput.value = bootRemote.host;
   remotePortInput.value = bootRemote.port;
   remoteTokenInput.value = bootRemote.token;
@@ -1175,12 +1338,16 @@ sessionForm.addEventListener("submit", (ev) => {
     const name = lichNameInput.value.trim();
     if (!host || !/^\d+$/.test(port)) return;
     const save = document.getElementById("lich-save").checked;
+    // The custom launch command (mobile cold-start): if the port is down on
+    // connect, SSH-launch it before attaching. Empty = plain attach.
+    const launch = document.getElementById("lich-launch").value.trim();
     sendJson("connect", {
       mode: "lich",
       host,
       port,
       character: name || null,
       profile_name: save ? (name || `${host}:${port}`) : null,
+      custom_launch: launch || null,
     });
     profilesRequested = false;
     return;
@@ -1641,16 +1808,6 @@ let touchLastDepth = 0;   // gpWheel.path.length last frame (detect descend)
 let touchLastPoint = null;
 let touchDwellTick = 0;
 
-// Elements whose own gestures own a long-press (or that shouldn't spawn a
-// wheel): the wheel must not steal from them.
-function touchWheelExcluded(target) {
-  return !!target.closest(
-    "#chips, #macro-rail, .float-btn, .drawer, .drawer-handle, #repeat-btn, " +
-    "span.link, #wheel-overlay, #sheet, #map-overlay, #session-overlay, " +
-    ".overlay, input, textarea, button, a, #interact-bar",
-  );
-}
-
 // Normalize a client point to the aim vector the wheel machine expects:
 // (x right, yUp up), magnitude 0..1 at the deflection radius.
 function touchAimVector(clientX, clientY) {
@@ -1699,6 +1856,10 @@ function openTouchWheel(clientX, clientY) {
       wheelAim(x, yUp);
     }
   }, 33);
+  // Turn the overlay into an inert scrim: it now catches pointer events
+  // (so a lift fires a slice, not a link underneath) and dims the text a
+  // touch. Cleared in closeTouchWheel. The gamepad wheel never sets this.
+  wheelOverlay.classList.add("wheel-scrim");
 }
 
 function closeTouchWheel() {
@@ -1708,6 +1869,13 @@ function closeTouchWheel() {
   touchLastPoint = null;
   clearInterval(touchDwellTick);
   touchDwellTick = 0;
+  wheelOverlay.classList.remove("wheel-scrim");
+  // The lift that closes the wheel may be caught by the document-level
+  // release path rather than the puck's own handler (pointer capture
+  // retargets, but be robust either way), so clear the puck's pressed
+  // state here too — otherwise the ring stays visually "held".
+  const puck = document.getElementById("wheel-puck");
+  if (puck) puck.classList.remove("puck-active");
   hideWheel();
 }
 
@@ -1738,41 +1906,110 @@ function touchWheelRelease() {
   if (real != null) fireTouchLeaf([...path, real]);
 }
 
-// Long-press detection: arm a timer on pointerdown, open the wheel if the
-// thumb stays roughly put until it elapses; any real movement or lift before
-// then cancels (it was a tap/scroll, not a wheel gesture).
-document.addEventListener("pointerdown", (ev) => {
-  if (ev.pointerType === "mouse" && ev.button !== 0) return;
-  if (gpWheel) return;
-  if (touchWheelExcluded(ev.target)) return;
-  const startX = ev.clientX;
-  const startY = ev.clientY;
-  const pointerId = ev.pointerId;
-  clearTimeout(touchLongPressTimer);
-  touchLongPressTimer = setTimeout(() => {
-    openTouchWheel(startX, startY);
-    touchActiveId = pointerId;
-  }, TOUCH_WHEEL_LONGPRESS_MS);
+// ---- Wheel puck: the touch wheel's trigger ---------------------------------
+// A faint, draggable button (#wheel-puck) is the ONLY thing that opens the
+// touch wheel. This is deliberate: the old design armed a long-press on any
+// pointerdown across the whole document, which fought iOS text selection (the
+// magnifier loupe) and left links tappable underneath. By owning its own
+// gesture, the puck never competes with the scrolling text — pressing it can't
+// arm the OS loupe, and once the wheel is open the overlay scrim (wheel-scrim)
+// swallows taps meant for links below.
+//
+// Gestures on the puck:
+//   • quick press+hold (no movement)  -> long-press opens the wheel here
+//   • press + move past DRAG_EPS      -> drag the puck to a new home
+// A drag cancels the pending open. Position persists per device in
+// uiPrefs.wheelPuckPos (fractions of the viewport), mirroring the interact bar.
+const wheelPuck = document.getElementById("wheel-puck");
+const PUCK_DRAG_EPS = 8; // px of movement before a press becomes a drag
 
-  // Cancel the long-press if the thumb wanders before it fires.
-  const onEarlyMove = (mv) => {
-    if (Math.hypot(mv.clientX - startX, mv.clientY - startY) > 10 && !gpWheel) {
-      clearTimeout(touchLongPressTimer);
-      cleanup();
+// Place the puck from persisted fractions (clamped into the viewport). The
+// CSS anchors it by its own center (margin:-26px), so left/top are the center.
+function applyWheelPuckPos() {
+  const p = uiPrefs.wheelPuckPos;
+  const x = Number.isFinite(p && p.x) ? p.x : 0.5;
+  const y = Number.isFinite(p && p.y) ? p.y : 0.78;
+  wheelPuck.style.left = `${Math.min(0.97, Math.max(0.03, x)) * 100}%`;
+  wheelPuck.style.top = `${Math.min(0.95, Math.max(0.05, y)) * 100}%`;
+}
+// Initial placement happens after uiPrefs loads (see applyUiPrefs), since
+// uiPrefs is declared further down and reading it here would hit its TDZ.
+
+(function attachWheelPuck() {
+  let pointerId = null;
+  let startX = 0, startY = 0;
+  let dragging = false;
+
+  const puckCenter = () => {
+    const r = wheelPuck.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  };
+
+  const clearHold = () => { clearTimeout(touchLongPressTimer); touchLongPressTimer = 0; };
+
+  wheelPuck.addEventListener("pointerdown", (ev) => {
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    if (gpWheel) return; // a wheel is already up
+    ev.preventDefault();
+    pointerId = ev.pointerId;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    dragging = false;
+    wheelPuck.classList.add("puck-active");
+    try { wheelPuck.setPointerCapture(ev.pointerId); } catch { /* ok */ }
+    // Arm the open at the puck's own center so the wheel always blooms in a
+    // stable, known place regardless of exactly where the thumb landed.
+    clearHold();
+    touchLongPressTimer = setTimeout(() => {
+      if (dragging) return;
+      const c = puckCenter();
+      openTouchWheel(c.x, c.y);
+      touchActiveId = pointerId; // the same thumb now aims the wheel
+    }, TOUCH_WHEEL_LONGPRESS_MS);
+  });
+
+  wheelPuck.addEventListener("pointermove", (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    // Once the wheel is open, aiming is handled by the document-level
+    // pointermove below (touchActiveId path); the puck stops dragging.
+    if (gpWheel) return;
+    if (!dragging &&
+        Math.hypot(ev.clientX - startX, ev.clientY - startY) < PUCK_DRAG_EPS) {
+      return; // still a tap/hold, not a drag
     }
-  };
-  const cleanup = () => {
-    document.removeEventListener("pointermove", onEarlyMove);
-    document.removeEventListener("pointerup", onEarlyUp);
-    document.removeEventListener("pointercancel", onEarlyUp);
-  };
-  const onEarlyUp = () => { clearTimeout(touchLongPressTimer); cleanup(); };
-  document.addEventListener("pointermove", onEarlyMove);
-  document.addEventListener("pointerup", onEarlyUp);
-  document.addEventListener("pointercancel", onEarlyUp);
-});
+    dragging = true;
+    clearHold(); // moving cancels the pending open
+    wheelPuck.style.left = `${(ev.clientX / window.innerWidth) * 100}%`;
+    wheelPuck.style.top = `${(ev.clientY / window.innerHeight) * 100}%`;
+  });
 
-// While the touch wheel is up, its pointer drives aiming and lift fires.
+  const endPuck = (ev) => {
+    if (ev.pointerId !== pointerId) return;
+    clearHold();
+    wheelPuck.classList.remove("puck-active");
+    try { wheelPuck.releasePointerCapture(ev.pointerId); } catch { /* ok */ }
+    if (dragging) {
+      // Persist the dropped position as viewport fractions (per device).
+      uiPrefs.wheelPuckPos = {
+        x: ev.clientX / window.innerWidth,
+        y: ev.clientY / window.innerHeight,
+      };
+      saveUiPrefs();
+      applyWheelPuckPos();
+    }
+    // If the wheel opened, its own release path (document pointerup below)
+    // fires the aimed slice; nothing to do here.
+    pointerId = null;
+    dragging = false;
+  };
+  wheelPuck.addEventListener("pointerup", endPuck);
+  wheelPuck.addEventListener("pointercancel", endPuck);
+  wheelPuck.addEventListener("contextmenu", (ev) => ev.preventDefault());
+})();
+
+// While the touch wheel is up, the driving pointer aims it and its lift fires
+// the committed slice. These stay document-level because the thumb slides off
+// the puck and onto the overlay scrim as it aims.
 document.addEventListener("pointermove", (ev) => {
   if (touchActiveId === null || ev.pointerId !== touchActiveId) return;
   ev.preventDefault();
@@ -3059,6 +3296,8 @@ const OPACITY_SETTINGS = [
   ["drawer", "Side drawers", "--drawer-alpha", 93],
   ["sheet", "Bottom menus", "--sheet-alpha", 100],
   ["interact", "Interact bar", "--interact-alpha", 93],
+  ["wheelpuck", "Wheel puck", "--puck-alpha", 35],
+  ["wheeldim", "Wheel backdrop dim", "--wheel-dim-alpha", 25],
 ];
 
 const CHROME_TOGGLES = [
@@ -3069,6 +3308,10 @@ const CHROME_TOGGLES = [
   ["hands", "Hands"],
   ["fx", "Effect pills"],
   ["chips", "Stream chips"],
+  ["wheelpuck", "Wheel puck"],
+  // Inline history ghost in the command input (Tab accepts). Client-side
+  // pref on purpose: web history itself lives in localStorage.
+  ["suggest", "Input history suggestion"],
 ];
 
 function saveUiPrefs() {
@@ -3095,6 +3338,7 @@ function applyUiPrefs() {
     root.style.setProperty(cssVar, String(Math.min(100, Math.max(20, pct)) / 100));
   }
   applyInteractPos();
+  applyWheelPuckPos();
 }
 applyUiPrefs();
 
@@ -3195,6 +3439,7 @@ function openSettingsSheet() {
     );
   }
   sheetButton("Client settings (saved on host)", openClientSettings);
+  sheetButton("SSH launcher (cold-start Lich)", openLauncherSsh);
   sheetButton("Streams (saved on host)", openStreamsPanel);
   sheetButton("Touch wheel (long-press ring)", () => openTouchWheelEditor("profile"));
   // Lich WebUI panels — only on a Lich-attached session.
@@ -3210,9 +3455,16 @@ function openSettingsSheet() {
   // same ground. Tuck the four file buttons behind one disclosure so they're
   // reachable for import/export power users without crowding the main sheet.
   sheetButton("Advanced: edit config files…", openAdvancedConfigSheet);
-  // Viewing a desktop server from inside the app shell: the way home.
-  // (The shell swaps the WebView back to its embedded login page.)
-  if (inShell && location.hostname !== "127.0.0.1") {
+  // The way to the native character picker from inside the app shell. On
+  // the login screen the form's own Characters button covers this; once
+  // connected, this sheet entry is the only route — so offer it on local
+  // play too, not just remote pages. (Shell actions the WebView container
+  // intercepts and swaps the view for.)
+  if (inShell && nativePicker) {
+    sheetButton("Characters", () => {
+      location.href = "vellum://remote/picker";
+    });
+  } else if (inShell && location.hostname !== "127.0.0.1") {
     sheetButton("Leave this server (app login)", () => {
       location.href = "vellum://local";
     });
@@ -3938,6 +4190,7 @@ function insertMacroText(text) {
   }
   cmdInput.value += text;
   if (send) submitInput();
+  else updateCommandSuggestion();
 }
 
 // A button or menu option, post-confirm: type-in entries stay local,
@@ -4442,12 +4695,32 @@ function openMacroEditor(existing) {
 
 const inputForm = document.getElementById("input-row");
 const cmdInput = document.getElementById("cmd-input");
+const cmdSuggestion = document.getElementById("cmd-suggestion");
+const cmdSuggestionPrefix = document.getElementById("cmd-suggestion-prefix");
+const cmdSuggestionSuffix = document.getElementById("cmd-suggestion-suffix");
 const repeatBtn = document.getElementById("repeat-btn");
 
 let cmdHistory = [];
 try {
   cmdHistory = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
 } catch { /* corrupted storage — start fresh */ }
+
+let commandCompletion = null;
+
+function updateCommandSuggestion() {
+  const input = cmdInput.value;
+  const cursorAtEnd = cmdInput.selectionStart === input.length
+    && cmdInput.selectionEnd === input.length;
+  commandCompletion = input && cursorAtEnd && !uiPrefs.hide.suggest
+    ? cmdHistory.find((command) => command.startsWith(input) && command.length > input.length) || null
+    : null;
+  cmdSuggestion.hidden = !commandCompletion;
+  cmdSuggestionPrefix.textContent = commandCompletion ? input : "";
+  cmdSuggestionSuffix.textContent = commandCompletion
+    ? commandCompletion.slice(input.length)
+    : "";
+  cmdSuggestion.scrollLeft = cmdInput.scrollLeft;
+}
 
 function recordHistory(text) {
   if (cmdHistory[0] === text) return;
@@ -4467,6 +4740,7 @@ function submitInput() {
   sendCommand(text);
   recordHistory(text);
   cmdInput.value = "";
+  updateCommandSuggestion();
 }
 
 inputForm.addEventListener("submit", (ev) => {
@@ -4503,12 +4777,21 @@ repeatBtn.addEventListener("click", () => {
   if (cmdHistory[0]) sendCommand(cmdHistory[0]);
 });
 
-// Hardware keyboard: up/down arrows browse cmdHistory in the input field.
+// Hardware keyboard: Tab accepts the visible completion; up/down browse
+// command history in the input field.
 let historyIndex = -1;
 cmdInput.addEventListener("keydown", (ev) => {
-  if (ev.key === "ArrowUp") {
+  if (ev.key === "Tab" && commandCompletion && !uiPrefs.hide.suggest
+      && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+    cmdInput.value = commandCompletion;
+    cmdInput.setSelectionRange(commandCompletion.length, commandCompletion.length);
+    historyIndex = -1;
+    updateCommandSuggestion();
+    ev.preventDefault();
+  } else if (ev.key === "ArrowUp") {
     if (historyIndex < cmdHistory.length - 1) historyIndex += 1;
     if (cmdHistory[historyIndex]) cmdInput.value = cmdHistory[historyIndex];
+    updateCommandSuggestion();
     ev.preventDefault();
   } else if (ev.key === "ArrowDown") {
     historyIndex -= 1;
@@ -4518,11 +4801,17 @@ cmdInput.addEventListener("keydown", (ev) => {
     } else {
       cmdInput.value = cmdHistory[historyIndex] || "";
     }
+    updateCommandSuggestion();
     ev.preventDefault();
   } else {
     historyIndex = -1;
   }
 });
+cmdInput.addEventListener("input", updateCommandSuggestion);
+cmdInput.addEventListener("click", updateCommandSuggestion);
+cmdInput.addEventListener("keyup", updateCommandSuggestion);
+cmdInput.addEventListener("scroll", updateCommandSuggestion);
+cmdInput.addEventListener("select", updateCommandSuggestion);
 
 // ---- Text size --------------------------------------------------------------
 // Story-text size, adjusted live from a stepper sheet. Roaming pref:
@@ -4907,9 +5196,13 @@ function renderTray() {
 
 // ---- Right drawer: injury doll + status -------------------------------------
 
+// Mirrors the shared DEFAULT_INJURY_PALETTE (config/widgets.rs) so the same
+// wound renders the same color on phone and desktop. Keep in sync if that
+// constant changes. (Per-widget config overrides aren't forwarded to the phone
+// yet — a separate, larger item.)
 const LEVEL_COLORS = {
-  1: "#d9b44f", 2: "#e08a2e", 3: "#d9534f", // wounds
-  4: "#8a8f98", 5: "#a98f6e", 6: "#7a5c49", // scars
+  1: "#aa5500", 2: "#ff8800", 3: "#ff0000", // wounds
+  4: "#999999", 5: "#777777", 6: "#555555", // scars
 };
 
 // Viewer-mirrored like the game's doll: the character's left side draws on
@@ -4949,12 +5242,56 @@ function injuryText(level) {
 // scales freely — same coordinates as the desktop, any display size.
 
 let dollSkin = null;      // /doll.json payload when base art is active
-let dollNatural = null;   // { w, h } of the base image, measured client-side
+// Natural {w,h} of each set's base image, keyed "" (default) or the
+// variant name — variant bases can be different sizes, so each measures
+// on first use.
+let dollNaturals = {};
+// Host-pushed doll state ("doll" message): the active variant name (null
+// = default set) and the parts the active set's hidden_when conditions
+// suppress. The host evaluates all conditions; the client only switches.
+let dollVariantName = null;
+let dollHidden = new Set();
 
-function dollImageUrl(kind, part, level) {
+function dollImageUrl(kind, part, level, variant) {
   let url = `/doll/image?kind=${kind}&token=${encodeURIComponent(pairingToken)}`;
   if (part) url += `&part=${encodeURIComponent(part)}&level=${level}`;
+  if (variant) url += `&variant=${encodeURIComponent(variant)}`;
   return url;
+}
+
+// The set the doll should draw right now: the host-pushed variant when
+// the payload actually carries it, else the default (top-level) set.
+function activeDollSet() {
+  if (
+    dollVariantName &&
+    dollSkin &&
+    dollSkin.variants &&
+    dollSkin.variants[dollVariantName]
+  ) {
+    return { key: dollVariantName, set: dollSkin.variants[dollVariantName] };
+  }
+  return { key: "", set: dollSkin };
+}
+
+// Measure one set's base image (anchors are fractions of it, so the SVG
+// viewBox needs the natural size). Re-renders the drawer when it lands.
+function measureDollBase(key) {
+  if (!dollSkin || dollNaturals[key]) return;
+  const img = new Image();
+  img.onload = () => {
+    dollNaturals[key] = { w: img.naturalWidth, h: img.naturalHeight };
+    if (drawerRight.classList.contains("open")) renderStatusDrawer();
+  };
+  // Default base failing means no skinned doll at all; a variant base
+  // failing just leaves that variant unmeasured (vector doll shows).
+  img.onerror = () => { if (key === "") dollSkin = null; };
+  img.src = dollImageUrl("base", null, 0, key || null);
+}
+
+function setDollState(d) {
+  dollVariantName = (d && d.variant) || null;
+  dollHidden = new Set((d && d.hidden) || []);
+  if (drawerRight.classList.contains("open")) renderStatusDrawer();
 }
 
 function fetchDollSkin() {
@@ -4962,21 +5299,12 @@ function fetchDollSkin() {
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
       dollSkin = d && d.base ? d : null;
-      dollNatural = null;
+      dollNaturals = {};
       if (!dollSkin) {
         if (drawerRight.classList.contains("open")) renderStatusDrawer();
         return;
       }
-      // The anchors are fractions of the image, so the client needs its
-      // natural size to build the SVG viewBox; measure it here rather
-      // than shipping image-decoding on the server.
-      const img = new Image();
-      img.onload = () => {
-        dollNatural = { w: img.naturalWidth, h: img.naturalHeight };
-        if (drawerRight.classList.contains("open")) renderStatusDrawer();
-      };
-      img.onerror = () => { dollSkin = null; };
-      img.src = dollImageUrl("base");
+      measureDollBase("");
     })
     .catch(() => { dollSkin = null; });
 }
@@ -4993,27 +5321,50 @@ function dotNumeralColor(hex) {
   return 0.299 * r + 0.587 * g + 0.114 * b > 140 ? "#000000" : "#ffffff";
 }
 
-// SVG for the skinned doll: base image, then per injured part either the
-// skin's overlay art (stacked full-canvas, like the GUI) or a generated
-// dot at the anchor — solid circle + numeral for wounds, ring for scars.
+// SVG for the skinned doll: base image, then per part either the skin's
+// overlay art for its current state (stacked full-canvas, like the GUI)
+// or a generated dot at the anchor — solid circle + numeral for wounds,
+// ring for scars. A part with ANY overlay art (healthy or severity) is
+// fully hand-drawn: a state with no art lets the base show through, never
+// a dot. Parts without art keep the dot behavior. Mirrors the GUI rule.
 function skinDollSvg() {
-  const { w, h } = dollNatural;
-  const dots = dollSkin.dots || {};
+  const { key: setKey, set } = activeDollSet();
+  const variant = setKey || null;
+  const { w, h } = dollNaturals[setKey];
+  const dots = set.dots || {};
   const woundColor = safeColor(dots.wound_color, "#e02020");
   const scarColor = safeColor(dots.scar_color, "#b8b8b8");
   const opacity = typeof dots.opacity === "number" ? Math.min(Math.max(dots.opacity, 0), 1) : 0.9;
   const r = Math.max(((dots.diameter || 0.07) * h) / 2, 3);
   const fontSize = Math.max(r * 1.3, 8);
-  const parts = [`<image href="${dollImageUrl("base")}" width="${w}" height="${h}"/>`];
-  for (const [id, level] of Object.entries(injuries).sort()) {
-    if (!level || level > 6) continue;
-    if (((dollSkin.overlays || {})[id] || []).includes(level)) {
-      parts.push(
-        `<image href="${dollImageUrl("overlay", id, level)}" width="${w}" height="${h}"/>`
-      );
+  const parts = [`<image href="${dollImageUrl("base", null, 0, variant)}" width="${w}" height="${h}"/>`];
+  const overlays = set.overlays || {};
+  const healthySet = new Set(set.healthy || []);
+  // Walk the canonical anchor keys, not the injuries map: fully healthy
+  // parts are absent from the map, and a hand-drawn part needs its
+  // level-0 (healthy) layer drawn too.
+  for (const id of Object.keys(set.anchors || {}).sort()) {
+    const level = Number(injuries[id]) || 0;
+    if (level > 6) continue;
+    // Host-suppressed part (hidden_when holds, e.g. a hand under a
+    // severed arm): draw nothing at all — no overlay, no dot.
+    if (dollHidden.has(id)) continue;
+    const handDrawn = healthySet.has(id) || (overlays[id] || []).length > 0;
+    if (handDrawn) {
+      if (level === 0 && healthySet.has(id)) {
+        parts.push(
+          `<image href="${dollImageUrl("overlay", id, 0, variant)}" width="${w}" height="${h}"/>`
+        );
+      } else if (level >= 1 && (overlays[id] || []).includes(level)) {
+        parts.push(
+          `<image href="${dollImageUrl("overlay", id, level, variant)}" width="${w}" height="${h}"/>`
+        );
+      }
+      // A state with no art: the base shows through, deliberately.
       continue;
     }
-    const anchor = (dollSkin.anchors || {})[id];
+    if (!level) continue;
+    const anchor = (set.anchors || {})[id];
     if (!anchor) continue; // unknown part: the injured list below still names it
     const cx = anchor[0] * w;
     const cy = anchor[1] * h;
@@ -5116,8 +5467,12 @@ function renderStatusDrawer() {
   }
 
   // Doll: skinned (base art + dots at calibrated anchors) when the active
-  // skin ships doll art, the built-in vector figure otherwise.
-  const skinned = !!(dollSkin && dollNatural);
+  // skin ships doll art, the built-in vector figure otherwise. The active
+  // set's base measures lazily on first use (variant bases can differ in
+  // size); the vector doll covers the gap until the measure lands.
+  const activeKey = dollSkin ? activeDollSet().key : "";
+  if (dollSkin && !dollNaturals[activeKey]) measureDollBase(activeKey);
+  const skinned = !!(dollSkin && dollNaturals[activeKey]);
   const doll = document.createElement("div");
   doll.id = "status-doll";
   if (skinned) {
@@ -5601,6 +5956,148 @@ csOverlay.querySelector("#cs-close").addEventListener("click", () => {
   csOverlay.hidden = true;
   csPendingGet = null;
 });
+
+// ---- SSH launcher settings (phone SSH setup) -------------------------------
+// A compact sheet: SSH user/host/port/OS + a Generate-key button that shows the
+// authorized_keys line to paste on the home PC. The private key never leaves
+// the host's secure store.
+
+let launcherSshReqCounter = 0;
+let launcherSshPendingGet = null;
+let launcherSshPendingPut = null;
+let launcherSshState = null; // last settings snapshot
+let launcherSshPublicKey = null;
+
+function openLauncherSsh() {
+  openSheet("SSH launcher");
+  sheetNote("Loading…", false);
+  launcherSshPendingGet = ++launcherSshReqCounter;
+  sendJson("launcher_ssh_get", { request_id: launcherSshPendingGet });
+}
+
+function handleLauncherSshReply(d) {
+  if (d.request_id !== launcherSshPendingGet && d.request_id !== launcherSshPendingPut) return;
+  launcherSshPendingGet = null;
+  launcherSshPendingPut = null;
+  if (d.settings) launcherSshState = d.settings;
+  if (d.public_key) launcherSshPublicKey = d.public_key;
+  // Only redraw if the sheet is still the launcher one.
+  if (!sheet.hidden) renderLauncherSsh(d.error, d.saved);
+}
+
+function renderLauncherSsh(error, saved) {
+  const s = launcherSshState || { user: "", host: "", port: 22, remote_os: "windows", key_saved: false };
+  sheetTitle.textContent = "SSH launcher";
+  sheetItems.replaceChildren();
+
+  const intro = document.createElement("div");
+  intro.className = "sheet-empty";
+  intro.textContent =
+    "Set up SSH so a saved Lich login with a launch command can cold-start Lich when the port is down.";
+  sheetItems.appendChild(intro);
+
+  const field = (label, value, opts = {}) => {
+    const wrap = document.createElement("label");
+    wrap.className = "ssh-field";
+    const span = document.createElement("span");
+    span.textContent = label;
+    const input = document.createElement("input");
+    input.type = opts.numeric ? "text" : "text";
+    if (opts.numeric) input.inputMode = "numeric";
+    input.value = value == null ? "" : String(value);
+    input.autocapitalize = "off";
+    input.autocorrect = "off";
+    input.spellcheck = false;
+    if (opts.placeholder) input.placeholder = opts.placeholder;
+    wrap.append(span, input);
+    sheetItems.appendChild(wrap);
+    return input;
+  };
+
+  const userIn = field("SSH user", s.user, { placeholder: "e.g. shawn" });
+  const hostIn = field("SSH host override", s.host, { placeholder: "(blank = Lich host)" });
+  const portIn = field("SSH port", s.port, { numeric: true, placeholder: "22" });
+
+  const osWrap = document.createElement("label");
+  osWrap.className = "ssh-field";
+  const osSpan = document.createElement("span");
+  osSpan.textContent = "Home PC OS";
+  const osSel = document.createElement("select");
+  for (const [val, lbl] of [["windows", "Windows"], ["unix", "Unix/macOS"]]) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = lbl;
+    if (s.remote_os === val) opt.selected = true;
+    osSel.appendChild(opt);
+  }
+  osWrap.append(osSpan, osSel);
+  sheetItems.appendChild(osWrap);
+
+  // Key state + public line.
+  const keyState = document.createElement("div");
+  keyState.className = "sheet-empty";
+  keyState.textContent = s.key_saved ? "✓ launcher key stored" : "No launcher key yet.";
+  sheetItems.appendChild(keyState);
+
+  if (launcherSshPublicKey) {
+    const keyBox = document.createElement("textarea");
+    keyBox.className = "ssh-pubkey";
+    keyBox.readOnly = true;
+    keyBox.rows = 3;
+    keyBox.value = launcherSshPublicKey;
+    sheetItems.appendChild(keyBox);
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "sheet-item";
+    copyBtn.textContent = "Copy public key";
+    copyBtn.addEventListener("click", () => {
+      try { navigator.clipboard.writeText(launcherSshPublicKey); } catch { /* ok */ }
+    });
+    sheetItems.appendChild(copyBtn);
+    const hint = document.createElement("div");
+    hint.className = "sheet-empty";
+    hint.textContent = "Paste this into ~/.ssh/authorized_keys on the home PC.";
+    sheetItems.appendChild(hint);
+  }
+
+  if (error) {
+    const err = document.createElement("div");
+    err.className = "sheet-empty editor-error";
+    err.textContent = error;
+    sheetItems.appendChild(err);
+  } else if (saved) {
+    const ok = document.createElement("div");
+    ok.className = "sheet-empty";
+    ok.textContent = "Saved.";
+    sheetItems.appendChild(ok);
+  }
+
+  const put = (generate) => {
+    launcherSshPendingPut = ++launcherSshReqCounter;
+    sendJson("launcher_ssh_put", {
+      request_id: launcherSshPendingPut,
+      user: userIn.value.trim(),
+      host: hostIn.value.trim(),
+      port: (portIn.value.trim().match(/^\d+$/) ? parseInt(portIn.value.trim(), 10) : 22),
+      remote_os: osSel.value,
+      generate_key: !!generate,
+    });
+  };
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "sheet-item";
+  saveBtn.textContent = "Save";
+  saveBtn.addEventListener("click", () => put(false));
+  sheetItems.appendChild(saveBtn);
+
+  const genBtn = document.createElement("button");
+  genBtn.type = "button";
+  genBtn.className = "sheet-item";
+  genBtn.textContent = s.key_saved ? "Regenerate key" : "Generate key";
+  genBtn.addEventListener("click", () => put(true));
+  sheetItems.appendChild(genBtn);
+}
 
 function openClientSettings() {
   csOverlay.hidden = false;

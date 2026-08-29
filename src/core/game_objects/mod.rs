@@ -28,8 +28,10 @@
 
 pub mod inv_scan;
 pub mod parse;
+pub mod ready_stow;
 
 pub use parse::parse_anchor;
+pub use ready_stow::{ReadyKey, ReadyStow, StowKey};
 
 use std::collections::HashMap;
 
@@ -54,11 +56,7 @@ pub struct GameItem {
 }
 
 impl GameItem {
-    pub fn new(
-        id: impl Into<String>,
-        noun: impl Into<String>,
-        name: impl Into<String>,
-    ) -> Self {
+    pub fn new(id: impl Into<String>, noun: impl Into<String>, name: impl Into<String>) -> Self {
         GameItem {
             id: id.into(),
             noun: noun.into(),
@@ -150,11 +148,17 @@ pub struct Container {
 impl Container {
     /// The id to use in game commands (`put X in #<here>`): the `target`
     /// object id when known, else `#<id>` for normal numeric containers.
-    /// Strips a leading `#` since callers add their own.
+    /// Strips a leading `#` since callers add their own. A `_direct_` target
+    /// (the parser's marker for a container reached by a "direct" command, not
+    /// a real object id) is not a usable game id, so fall back to the stream
+    /// id — a stow into `#_direct_` just errors ("I could not find what you
+    /// were referring to").
     pub fn command_target(&self) -> String {
         match &self.target {
-            Some(t) => t.trim_start_matches('#').to_string(),
-            None => self.id.clone(),
+            Some(t) if t.trim_start_matches('#') != "_direct_" && !t.trim().is_empty() => {
+                t.trim_start_matches('#').to_string()
+            }
+            _ => self.id.clone(),
         }
     }
 }
@@ -179,6 +183,9 @@ pub struct GameObjects {
     right_hand: Option<GameItem>,
     /// exist id -> status, from the last INVENTORY FULL scan.
     statuses: HashMap<String, ItemStatus>,
+    /// READY/STOW list state (sheath + default stow container + store rules),
+    /// filled from the game feed. Drives the hands stow cascade (P2).
+    ready_stow: ReadyStow,
     pub generation: u64,
 }
 
@@ -364,6 +371,21 @@ impl GameObjects {
         self.statuses.insert(item_id, status);
     }
 
+    /// Feed a game line to the READY/STOW parser (from `ready list`/`stow
+    /// list` output). `text` is the flat line; `link` is the first item link
+    /// on it, if any. Bumps the generation when it touches ready/stow state.
+    pub fn parse_ready_stow_line(&mut self, text: &str, link: Option<GameItem>) {
+        if self.ready_stow.parse(text, link) {
+            self.generation += 1;
+        }
+    }
+
+    /// The READY/STOW state (sheath, default stow, store rules) — read by the
+    /// hands stow cascade.
+    pub fn ready_stow(&self) -> &ReadyStow {
+        &self.ready_stow
+    }
+
     // ---- queries (the consumer surface) ----
 
     pub fn container(&self, id: &str) -> Option<&Container> {
@@ -448,7 +470,11 @@ impl GameObjects {
             return Some(c);
         }
         // substring on the raw query
-        if let Some(c) = self.containers.values().find(|c| c.title_lower.contains(&q)) {
+        if let Some(c) = self
+            .containers
+            .values()
+            .find(|c| c.title_lower.contains(&q))
+        {
             return Some(c);
         }
         let words = parse::strip_articles(&q);
@@ -466,6 +492,69 @@ impl GameObjects {
         self.containers
             .values()
             .find(|c| parse::title_matches_words(&c.title_lower, &words))
+    }
+
+    /// Find one of YOUR items by name, anywhere you can reach it: hands,
+    /// worn, at-feet, or inside a tracked container. Returns the item and
+    /// where it lives.
+    ///
+    /// Matching mirrors [`find_container`] — exact, then substring, then
+    /// per-word subsequence — so "silver trinket" finds "a silver filigreed
+    /// trinket". That last tier is what Lich's mapdb procs express as
+    /// `name.split(' ').join('.*')`.
+    ///
+    /// Search order is deliberate: hands first (a held item needs no
+    /// retrieval), then worn/at-feet, then containers. A caller that wants
+    /// the cheapest route to an item gets it by taking the first hit.
+    pub fn find_item(&self, query: &str) -> Option<(&GameItem, Location)> {
+        let q = query.to_lowercase();
+        let words = parse::strip_articles(&q);
+        let matches = |item: &GameItem| {
+            let name = item.name.to_lowercase();
+            name == q
+                || name.contains(&q)
+                || item.noun.eq_ignore_ascii_case(&q)
+                || (!words.is_empty() && parse::title_matches_words(&name, &words))
+        };
+
+        for (hand, slot) in [
+            (Hand::Left, &self.left_hand),
+            (Hand::Right, &self.right_hand),
+        ] {
+            if let Some(item) = slot.as_ref().filter(|i| matches(i)) {
+                return Some((item, Location::Hand(hand)));
+            }
+        }
+        if let Some(item) = self.worn.iter().find(|i| matches(i)) {
+            return Some((item, Location::Worn));
+        }
+        if let Some(item) = self.at_feet.iter().find(|i| matches(i)) {
+            return Some((item, Location::AtFeet));
+        }
+        // Stable container order so repeated lookups don't flip between two
+        // equally-matching items in different bags.
+        let mut ids: Vec<&String> = self.containers.keys().collect();
+        ids.sort();
+        for id in ids {
+            let container = &self.containers[id];
+            if let Some(item) = container.items.iter().find(|i| matches(i)) {
+                return Some((item, Location::Container(container.id.clone())));
+            }
+        }
+        None
+    }
+
+    /// The container holding `item_id`, if we've seen its contents.
+    ///
+    /// This is what lets a crossing put an item back where it came from
+    /// without scraping `<a exist=...>` links out of a `get` response the way
+    /// the mapdb procs do — the registry already knows.
+    pub fn container_holding(&self, item_id: &str) -> Option<&Container> {
+        let mut ids: Vec<&String> = self.containers.keys().collect();
+        ids.sort();
+        ids.into_iter()
+            .map(|id| &self.containers[id])
+            .find(|c| c.items.iter().any(|i| i.id == item_id))
     }
 
     // ---- classification (delegates to the data-pack classifier) ----
@@ -502,11 +591,7 @@ mod tests {
     fn container_ingest_and_command_target() {
         let mut reg = GameObjects::default();
         // Normal container: target == #id.
-        reg.register_container(
-            "77".into(),
-            "Bandolier".into(),
-            Some("#77".into()),
-        );
+        reg.register_container("77".into(), "Bandolier".into(), Some("#77".into()));
         reg.add_container_item("77", GameItem::new("101", "crystal", "quartz crystal"));
         assert_eq!(reg.items_in("77").len(), 1);
         assert_eq!(reg.container("77").unwrap().command_target(), "77");
@@ -517,13 +602,70 @@ mod tests {
     }
 
     #[test]
+    fn find_item_matches_words_in_order_across_every_location() {
+        let mut reg = GameObjects::default();
+        reg.register_container(
+            "77".into(),
+            "boar hide bandolier".into(),
+            Some("#77".into()),
+        );
+        reg.add_container_item(
+            "77",
+            GameItem::new("500", "trinket", "silver filigreed trinket"),
+        );
+        reg.set_worn(vec![GameItem::new("600", "cloak", "heavy wool cloak")]);
+
+        // Per-word subsequence: what the mapdb procs express as
+        // `name.split(' ').join('.*')`.
+        let (item, loc) = reg
+            .find_item("silver trinket")
+            .expect("found in a container");
+        assert_eq!(item.id, "500");
+        assert_eq!(loc, Location::Container("77".into()));
+        // And we know which bag to put it back in — no link scraping needed.
+        assert_eq!(reg.container_holding("500").unwrap().id, "77");
+
+        // Worn items are reachable too.
+        assert_eq!(reg.find_item("wool cloak").unwrap().0.id, "600");
+        // A bare noun works.
+        assert_eq!(reg.find_item("trinket").unwrap().0.id, "500");
+        assert!(reg.find_item("emerald ring").is_none());
+    }
+
+    #[test]
+    fn find_item_prefers_a_held_item_over_a_stowed_one() {
+        // Search order matters: a held item needs no retrieval, so a caller
+        // taking the first hit gets the cheapest route to the item.
+        let mut reg = GameObjects::default();
+        reg.register_container("77".into(), "bandolier".into(), Some("#77".into()));
+        reg.add_container_item("77", GameItem::new("500", "trinket", "silver trinket"));
+        reg.set_hand(
+            Hand::Right,
+            Some(GameItem::new("501", "trinket", "silver trinket")),
+        );
+
+        let (item, loc) = reg.find_item("silver trinket").unwrap();
+        assert_eq!(item.id, "501", "the held one wins");
+        assert_eq!(loc, Location::Hand(Hand::Right));
+    }
+
+    #[test]
     fn find_container_is_article_and_abbreviation_tolerant() {
         let mut reg = GameObjects::default();
         reg.register_container("77".into(), "iron boar hide bandolier".into(), None);
         reg.register_container("88".into(), "coal black purse".into(), None);
-        assert_eq!(reg.find_container("my bando").map(|c| &c.id), Some(&"77".into()));
-        assert_eq!(reg.find_container("boar hide").map(|c| &c.id), Some(&"77".into()));
-        assert_eq!(reg.find_container("my purse").map(|c| &c.id), Some(&"88".into()));
+        assert_eq!(
+            reg.find_container("my bando").map(|c| &c.id),
+            Some(&"77".into())
+        );
+        assert_eq!(
+            reg.find_container("boar hide").map(|c| &c.id),
+            Some(&"77".into())
+        );
+        assert_eq!(
+            reg.find_container("my purse").map(|c| &c.id),
+            Some(&"88".into())
+        );
         assert!(reg.find_container("my locker").is_none());
     }
 
@@ -615,10 +757,7 @@ mod tests {
     fn carried_is_worn_plus_hands() {
         let mut reg = GameObjects::default();
         reg.set_worn(vec![GameItem::new("1", "cloak", "wool cloak")]);
-        reg.set_hands(
-            Some(GameItem::new("2", "sword", "short sword")),
-            None,
-        );
+        reg.set_hands(Some(GameItem::new("2", "sword", "short sword")), None);
         let carried: Vec<&str> = reg.carried().iter().map(|i| i.id.as_str()).collect();
         assert_eq!(carried, vec!["1", "2"]);
     }

@@ -171,6 +171,8 @@ impl PerceptionWindow {
                     mono: false,
                     span_type: SpanType::Normal,
                     link_data: entry.link_data.clone(),
+                    custom_emoji: None,
+                    inline_image: None,
                 };
 
                 // Apply highlights
@@ -376,6 +378,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -390,6 +393,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         }]);
         window.set_entries(vec![
@@ -428,6 +432,7 @@ mod tests {
             bold: false,
             color_entire_line: true,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -442,6 +447,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         }]);
         window.set_entries(vec![PerceptionEntry {
@@ -471,6 +477,7 @@ mod tests {
             bold: true,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -485,6 +492,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         }]);
         window.set_entries(vec![PerceptionEntry {
@@ -513,6 +521,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -527,6 +536,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         }]);
         window.set_entries(vec![PerceptionEntry {
@@ -555,6 +565,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -569,6 +580,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         }]);
         window.set_entries(vec![PerceptionEntry {
@@ -598,6 +610,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -612,6 +625,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         }]);
         window.set_replace_enabled(false);
@@ -642,6 +656,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -656,6 +671,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         }]);
         window.set_entries(vec![PerceptionEntry {

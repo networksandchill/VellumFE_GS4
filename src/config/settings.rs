@@ -11,6 +11,14 @@ fn default_highlights_enabled() -> bool {
     true
 }
 
+fn default_custom_emoji_size() -> f32 {
+    1.0
+}
+
+fn default_custom_emoji_spacing() -> f32 {
+    0.2
+}
+
 /// Configuration for highlight system toggles.
 /// Allows disabling specific highlight features without deleting patterns.
 /// Note: System highlights (monsterbold, links, roomname) are NOT affected by these toggles.
@@ -28,6 +36,35 @@ pub struct HighlightsConfig {
     /// Enable color highlighting
     #[serde(default = "default_highlights_enabled")]
     pub coloring_enabled: bool,
+
+    // ---- Overlay alerts (accessibility-critical) --------------------
+    /// Master switch for overlay alerts. First-class and prominent by
+    /// design: anything that paints animation over the screen must be
+    /// killable in one click, without hunting for the rule that did it.
+    #[serde(default = "default_highlights_enabled")]
+    pub alerts_enabled: bool,
+    /// Degrade motion: art overlays fall back to their banner text and
+    /// flashes are suppressed. For vestibular sensitivity and for players
+    /// who simply want the information without the animation.
+    #[serde(default)]
+    pub alerts_reduce_motion: bool,
+    /// Hard ceiling on alert opacity (0.05..=1.0). Alerts paint OVER combat
+    /// prose; an ambiance overlay that hides the text it decorates is its
+    /// own failure mode, so the user always keeps a floor of readability.
+    #[serde(default = "default_alert_opacity")]
+    pub alerts_max_opacity: f32,
+    /// Scales flash brightness (0.0..=1.0). Photosensitivity ceiling: 0.0
+    /// disables flashes outright while leaving banners and art alone.
+    #[serde(default = "default_alert_flash_intensity")]
+    pub alerts_flash_intensity: f32,
+}
+
+fn default_alert_opacity() -> f32 {
+    0.85
+}
+
+fn default_alert_flash_intensity() -> f32 {
+    0.5
 }
 
 impl Default for HighlightsConfig {
@@ -37,6 +74,10 @@ impl Default for HighlightsConfig {
             replace_enabled: true,
             redirect_enabled: true,
             coloring_enabled: true,
+            alerts_enabled: true,
+            alerts_reduce_motion: false,
+            alerts_max_opacity: default_alert_opacity(),
+            alerts_flash_intensity: default_alert_flash_intensity(),
         }
     }
 }
@@ -52,7 +93,6 @@ pub struct ConnectionConfig {
 
     // --- Direct Connection (all optional) ---
     // Credentials can be stored here or passed via CLI. CLI arguments override these values.
-
     /// Account name for direct connection
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
@@ -97,12 +137,48 @@ pub struct UiConfig {
     // Command echo settings
     #[serde(default = "default_command_echo")]
     pub command_echo: bool, // Echo sent commands into main window
+    /// Tick effect bars (buffs/debuffs/cooldowns/spells) down every second
+    /// between server refreshes, derived from each effect's absolute expiry.
+    /// Off shows the server's last snapshot, which refreshes at most every
+    /// ~10 seconds — calmer, but the numbers sit stale between updates.
+    #[serde(default = "default_true")]
+    pub effect_countdown: bool,
+    /// After `.quit`: detach from the game/Lich but keep the app window open
+    /// (a second `.quit`, or `.exit`, closes it). Off restores the old
+    /// behavior — `.quit` closes the window immediately. Desktop only; the
+    /// phone/web client has no OS window and is unaffected.
+    #[serde(default = "default_true")]
+    pub keep_open_on_quit: bool,
+    /// Show a "jump to newest" button on the split-scrollback divider (GUI).
+    /// Clicking it scrolls the history pane back to the tail, which re-arms
+    /// follow and merges the panes.
+    #[serde(default = "default_true")]
+    pub split_jump_button: bool,
+    /// Where the jump-to-newest button sits on the divider: "left",
+    /// "center", or "right".
+    #[serde(default = "default_split_jump_button_position")]
+    pub split_jump_button_position: String,
+    /// Inline (fish-style) history suggestions in the command input: the
+    /// newest matching history entry ghosts after the cursor, Tab accepts it
+    /// (after dot-command completion settles). Off hides the ghost and
+    /// returns Tab fully to its classic behavior. The web client has its own
+    /// client-side toggle (history lives in the browser).
+    #[serde(default = "default_true")]
+    pub history_suggestions: bool,
     /// Render `:grin:`-style shortcodes in incoming text as emoji
     #[serde(default = "default_true")]
     pub emoji_shortcodes: bool,
     /// Draw emoji in color in the GUI (monochrome when off)
     #[serde(default = "default_true")]
     pub color_emoji: bool,
+    /// Custom-emoji image size as a multiple of the text row height
+    /// (1.0 = same height as the line; >1 makes them stand out above the line).
+    #[serde(default = "default_custom_emoji_size")]
+    pub custom_emoji_size: f32,
+    /// Horizontal breathing room around a custom emoji, as a fraction of the
+    /// row height added to its inline width (0.0 = tight, higher = more space).
+    #[serde(default = "default_custom_emoji_spacing")]
+    pub custom_emoji_spacing: f32,
     /// LEGACY: migrated to `[sorter].enabled` at load (`SorterConfig`);
     /// kept readable one release so old files carry their value over.
     #[serde(default)]
@@ -240,8 +316,15 @@ impl Default for UiConfig {
             drag_modifier_key: default_drag_modifier_key(),
             min_command_length: default_min_command_length(),
             command_echo: default_command_echo(),
+            effect_countdown: true,
+            keep_open_on_quit: true,
+            split_jump_button: true,
+            split_jump_button_position: default_split_jump_button_position(),
+            history_suggestions: true,
             emoji_shortcodes: true,
             color_emoji: true,
+            custom_emoji_size: default_custom_emoji_size(),
+            custom_emoji_spacing: default_custom_emoji_spacing(),
             sorter_enabled: false,
             performance_stats_enabled: default_performance_stats_enabled(),
             perf_stats_x: default_perf_stats_x(),
@@ -446,6 +529,11 @@ pub struct TargetListConfig {
     /// Text color for "challenging" creatures (from <crtrStatus>)
     #[serde(default = "default_challenging_color")]
     pub challenging_color: Option<String>,
+    /// Text color for dead players (room roster "the body of <name>") and,
+    /// by extension, any entry flagged dead. Dim by default so corpses read
+    /// as faded rather than competing with living players.
+    #[serde(default = "default_dead_color")]
+    pub dead_color: Option<String>,
 }
 
 fn default_boss_color() -> Option<String> {
@@ -454,6 +542,10 @@ fn default_boss_color() -> Option<String> {
 
 fn default_challenging_color() -> Option<String> {
     Some("#ffaa55".to_string())
+}
+
+fn default_dead_color() -> Option<String> {
+    Some("#888888".to_string())
 }
 
 fn default_target_status_position() -> String {
@@ -498,6 +590,7 @@ impl Default for TargetListConfig {
             excluded_nouns: default_excluded_nouns(),
             boss_color: default_boss_color(),
             challenging_color: default_challenging_color(),
+            dead_color: default_dead_color(),
         }
     }
 }
@@ -718,6 +811,28 @@ impl StreamsConfig {
     }
 }
 
+/// `[room_images]` — show art for rooms mapped in room_images.toml
+/// (`.roomimages`). The mappings themselves live in their own file; only
+/// the master switch belongs in config.toml.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoomImagesSettings {
+    /// Fill the game's empty `sprite` slot with mapped room art. Off by
+    /// default: a user opts in after installing art, and turning it off
+    /// stops injection on the next room change without touching mappings.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// `[game_art]` — download GemStone's own room pictures
+/// (`<resource picture='N'/>`) from play.net and show them in the story
+/// window. OFF by default: this is outbound traffic to a third party the
+/// user did not initiate, so it is always an explicit opt-in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GameArtSettings {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 /// `[sorter]` — categorized container looks (`.sorter`, sorter.lic's
 /// native cousin). The transform lives in `core/sorter.rs`; the editor is
 /// `.sorter edit`. `ui.sorter_enabled` is the legacy home of `enabled`
@@ -786,7 +901,9 @@ impl SorterRule {
     /// True when this rule matches the item. Empty matchers are wildcards.
     pub fn matches(&self, name: &str, noun: &str) -> bool {
         let name_ok = self.name_match.is_empty()
-            || name.to_lowercase().contains(&self.name_match.to_lowercase());
+            || name
+                .to_lowercase()
+                .contains(&self.name_match.to_lowercase());
         let noun_ok = self.noun.is_empty() || noun.eq_ignore_ascii_case(&self.noun);
         name_ok && noun_ok
     }
@@ -832,6 +949,51 @@ pub struct WebConfig {
     /// pref like `story_size`. Empty = unset (phone's own order).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chip_order: Vec<String>,
+    /// Share this session's status with, and read status from, other
+    /// VellumFE instances on this machine (the `multiaccount` widget).
+    ///
+    /// On by default, unlike `enabled`: the multi-account display is
+    /// useless unless the instances can see each other, and gating it
+    /// behind the phone server would leave the widget silently empty for
+    /// anyone who never turned that on. `local_status_only()` is what the
+    /// runtime actually checks — this flag alone starts the sidecar bound
+    /// to loopback, serving status to siblings but no phone client.
+    #[serde(default = "default_true")]
+    pub multiaccount: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_split_jump_button_position() -> String {
+    "right".to_string()
+}
+
+impl WebConfig {
+    /// Whether to run the sidecar at all: either the phone server is on, or
+    /// multi-account needs it for sibling discovery.
+    pub fn should_serve(&self) -> bool {
+        self.enabled || self.multiaccount
+    }
+
+    /// True when the sidecar exists ONLY to serve sibling status. It still
+    /// binds loopback and still authenticates, but nothing is being invited
+    /// in from the network — `bind` stays 127.0.0.1 regardless of config.
+    pub fn local_status_only(&self) -> bool {
+        !self.enabled && self.multiaccount
+    }
+
+    /// Address to bind. Status-only mode forces loopback: enabling the
+    /// multi-account widget must never expose a session to the LAN, even
+    /// if `bind` was left at 0.0.0.0 from an earlier phone setup.
+    pub fn effective_bind(&self) -> &str {
+        if self.local_status_only() {
+            "127.0.0.1"
+        } else {
+            &self.bind
+        }
+    }
 }
 
 fn default_web_port() -> u16 {
@@ -846,6 +1008,7 @@ impl Default for WebConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            multiaccount: true,
             port: default_web_port(),
             bind: default_web_bind(),
             pinned: false,
@@ -872,6 +1035,78 @@ pub struct Go2Config {
     /// ("Your route is: ...") — never hand-edited.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pathcodes: std::collections::BTreeMap<String, Vec<String>>,
+    /// Container the hands-stow cascade drops a WEAPON into when the READY
+    /// sheath doesn't cover it (Lich's `UserVars.weaponsack`). By display
+    /// name; the stow resolves it against your tracked containers. Empty =
+    /// unset (falls through to lootsack / any container).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub weaponsack: String,
+    /// Fallback container the hands-stow cascade uses for anything not routed
+    /// by ready/sheath/weaponsack (Lich's `UserVars.lootsack`). By display
+    /// name. Empty = unset (falls through to any inventory container).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lootsack: String,
+    /// When native `.go2` reaches an edge it can't cross yet, fall back to
+    /// Lich's `;go2 <dest>` (a regression bandaid, off by default). Only fires
+    /// on a Lich connection — a direct connection has no Lich to hand off to.
+    #[serde(default)]
+    pub lich_fallback: bool,
+    /// Route through Voln Symbol of Seeking edges (Lich's `$go2_use_seeking`).
+    /// Only takes effect for a Voln Master (rank 26) — enabling it as a
+    /// non-seeker is a no-op at routing time. Off by default.
+    #[serde(default)]
+    pub use_seeking: bool,
+    /// Route through portmaster (ship travel) edges (Lich's
+    /// `UserVars.mapdb_use_portmasters`). These cost silver; keep enough on
+    /// hand or enable `get_silvers` for auto bank-withdraw. Off by default.
+    #[serde(default)]
+    pub use_portmasters: bool,
+    /// Permission for go2 to withdraw from the bank to fund paid travel
+    /// (Lich's `$go2_get_silvers`). When on and you're short, go2 routes to
+    /// the nearest bank, withdraws the shortfall, and continues. Off by
+    /// default.
+    #[serde(default)]
+    pub get_silvers: bool,
+    /// Also pre-fund the return trip when withdrawing (Lich's
+    /// `get return trip silvers`). Off by default.
+    #[serde(default)]
+    pub get_return_trip_silvers: bool,
+    /// Route through urchin-guide edges (Lich's `UserVars.mapdb_use_urchins`).
+    /// Requires active (non-expired) urchin access — run `urchin status` to
+    /// refresh it. Auto-disabled while mounted. Off by default.
+    #[serde(default)]
+    pub use_urchins: bool,
+    /// Route through Chronomage day-pass edges (Lich's
+    /// `UserVars.mapdb_use_day_pass`). Uses a valid pass held in
+    /// [`day_pass_sack`]; buying is gated separately by [`buy_day_pass`]. Off
+    /// by default.
+    #[serde(default)]
+    pub use_day_pass: bool,
+    /// Whether/when to BUY a day pass when none is held (Lich's tri-state
+    /// `UserVars.mapdb_buy_day_pass`): "on"/"yes"/"true" = buy for any pair,
+    /// "off"/"no"/empty = never buy (use-only), or a comma town-pair list like
+    /// "sol,wl imt,wl" limiting buys to those routes. Requires Get Silvers to
+    /// cover a shortfall. Empty = never buy.
+    #[serde(default)]
+    pub buy_day_pass: String,
+    /// The container holding your Chronomage day passes (Lich's
+    /// `UserVars.day_pass_sack`) — a noun or name fragment, resolved against
+    /// inventory. Day-pass travel is skipped if unset or unresolvable.
+    #[serde(default)]
+    pub day_pass_sack: String,
+    /// Your Isle of Four Winds trinket, by name (Lich's
+    /// `UserVars.mapdb_fwi_trinket`) — the item `turn` warps you with. A name
+    /// fragment resolved against inventory; the words are matched in order so
+    /// "silver trinket" finds "a silver filigreed trinket". Empty = the
+    /// trinket portal isn't used (its edges fall back).
+    #[serde(default)]
+    pub fwi_trinket: String,
+    /// Your Rogue Guild door password (Lich's `UserVars.rogue_password`):
+    /// the comma-separated verb sequence performed on the guild door, e.g.
+    /// "kick, slap, turn, scratch, kick, slap". Empty = guild shortcuts
+    /// aren't used (their edges fall back).
+    #[serde(default)]
+    pub rogue_password: String,
 }
 
 impl Default for Go2Config {
@@ -880,6 +1115,19 @@ impl Default for Go2Config {
             saved: Default::default(),
             native_map_clicks: true,
             pathcodes: Default::default(),
+            weaponsack: String::new(),
+            lootsack: String::new(),
+            lich_fallback: false,
+            use_seeking: false,
+            use_portmasters: false,
+            get_silvers: false,
+            get_return_trip_silvers: false,
+            use_urchins: false,
+            use_day_pass: false,
+            buy_day_pass: String::new(),
+            day_pass_sack: String::new(),
+            fwi_trinket: String::new(),
+            rogue_password: String::new(),
         }
     }
 }
@@ -914,6 +1162,25 @@ pub struct MapConfig {
     /// evidence feeds future mapdb submissions); this only gates rendering.
     #[serde(default)]
     pub mapping_mode: bool,
+    /// Service-tag categories drawn as room markers on the map (Saga-style
+    /// pinned tags). Edited from the map explorer's Markers picker.
+    #[serde(default = "default_pinned_tags")]
+    pub pinned_tags: Vec<String>,
+    /// Fill color for rooms where the creature selected in the map
+    /// explorer spawns. One color for every creature — the highlight marks
+    /// "these rooms", it does not identify which creature.
+    #[serde(default = "default_creature_highlight")]
+    pub creature_highlight: String,
+}
+
+fn default_creature_highlight() -> String {
+    "#c2414d".to_string()
+}
+
+fn default_pinned_tags() -> Vec<String> {
+    ["town", "bank", "inn", "mail", "forge"]
+        .map(String::from)
+        .to_vec()
 }
 
 impl Default for MapConfig {
@@ -923,6 +1190,8 @@ impl Default for MapConfig {
             mapdb_path: None,
             mapdb_repo: default_mapdb_repo(),
             mapping_mode: false,
+            pinned_tags: default_pinned_tags(),
+            creature_highlight: default_creature_highlight(),
         }
     }
 }
@@ -930,6 +1199,81 @@ impl Default for MapConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- Web sidecar gating -------------------------------------------
+
+    /// The multi-account display is useless unless instances can see each
+    /// other, so it must NOT require turning on the phone server. Shipping it
+    /// gated behind `enabled` (false by default) made the widget silently
+    /// empty for everyone who had never set up phone access.
+    #[test]
+    fn multiaccount_is_on_by_default_and_starts_the_sidecar() {
+        let web = WebConfig::default();
+        assert!(!web.enabled, "phone server stays opt-in");
+        assert!(web.multiaccount, "sibling status is on by default");
+        assert!(
+            web.should_serve(),
+            "the sidecar must run for sibling discovery"
+        );
+        assert!(web.local_status_only());
+    }
+
+    #[test]
+    fn phone_server_alone_is_not_status_only() {
+        let web = WebConfig {
+            enabled: true,
+            multiaccount: false,
+            ..Default::default()
+        };
+        assert!(web.should_serve());
+        assert!(!web.local_status_only());
+    }
+
+    #[test]
+    fn both_off_means_no_sidecar_at_all() {
+        let web = WebConfig {
+            enabled: false,
+            multiaccount: false,
+            ..Default::default()
+        };
+        assert!(!web.should_serve(), "opting out of both must cost nothing");
+    }
+
+    /// Enabling the multi-account widget must never expose a session to the
+    /// network, even if `bind` was left at 0.0.0.0 from an earlier phone
+    /// setup. Status-only mode forces loopback.
+    #[test]
+    fn status_only_mode_forces_loopback_bind() {
+        let web = WebConfig {
+            enabled: false,
+            multiaccount: true,
+            bind: "0.0.0.0".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            web.effective_bind(),
+            "127.0.0.1",
+            "status-only must not honor a LAN bind"
+        );
+
+        // With the phone server deliberately on, the user's bind is theirs.
+        let web = WebConfig {
+            enabled: true,
+            bind: "0.0.0.0".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(web.effective_bind(), "0.0.0.0");
+    }
+
+    /// An existing config predates this field; it must read as on rather
+    /// than defaulting to false and leaving the widget dead.
+    #[test]
+    fn an_older_config_without_the_field_gets_multiaccount_on() {
+        let web: WebConfig =
+            toml::from_str("enabled = false\nport = 8040\n").expect("parse legacy web section");
+        assert!(web.multiaccount);
+        assert!(web.should_serve());
+    }
 
     // ---- StreamRoute string form --------------------------------------
 
@@ -940,7 +1284,10 @@ mod tests {
             (StreamRoute::Main, "main"),
             (StreamRoute::Window("bounty".to_string()), "window:bounty"),
             // Window names keep their exact case and inner punctuation.
-            (StreamRoute::Window("My Window".to_string()), "window:My Window"),
+            (
+                StreamRoute::Window("My Window".to_string()),
+                "window:My Window",
+            ),
         ];
         for (route, text) in cases {
             assert_eq!(route.to_string(), text);
@@ -955,7 +1302,15 @@ mod tests {
 
     #[test]
     fn stream_route_rejects_unknown_strings() {
-        for bad in ["", "garbage", "Discard", "MAIN", "window:", "windows:foo", "drop"] {
+        for bad in [
+            "",
+            "garbage",
+            "Discard",
+            "MAIN",
+            "window:",
+            "windows:foo",
+            "drop",
+        ] {
             let err = bad.parse::<StreamRoute>().unwrap_err();
             assert!(
                 err.contains("stream route"),
@@ -985,7 +1340,10 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.routes["speech"], StreamRoute::Discard);
         assert_eq!(cfg.routes["ooc"], StreamRoute::Main);
-        assert_eq!(cfg.routes["bounty"], StreamRoute::Window("bounty".to_string()));
+        assert_eq!(
+            cfg.routes["bounty"],
+            StreamRoute::Window("bounty".to_string())
+        );
 
         // And a bad value fails loudly, not silently.
         let err = toml::from_str::<StreamsConfig>(
@@ -1003,10 +1361,16 @@ mod tests {
     #[test]
     fn migration_converts_drop_list_to_discard_routes() {
         let mut cfg = StreamsConfig::default();
-        assert!(!cfg.drop_unsubscribed.is_empty(), "default drop list feeds migration");
+        assert!(
+            !cfg.drop_unsubscribed.is_empty(),
+            "default drop list feeds migration"
+        );
         let dropped = cfg.drop_unsubscribed.clone();
         cfg.migrate_drop_list_to_routes();
-        assert!(cfg.drop_unsubscribed.is_empty(), "legacy list cleared in memory");
+        assert!(
+            cfg.drop_unsubscribed.is_empty(),
+            "legacy list cleared in memory"
+        );
         for id in dropped {
             assert_eq!(cfg.routes.get(&id), Some(&StreamRoute::Discard), "{}", id);
         }
@@ -1018,15 +1382,19 @@ mod tests {
             drop_unsubscribed: vec!["speech".to_string(), "Bounty".to_string()],
             ..Default::default()
         };
-        cfg.routes
-            .insert("speech".to_string(), StreamRoute::Main);
-        cfg.routes
-            .insert("bounty".to_string(), StreamRoute::Window("bounty".to_string()));
+        cfg.routes.insert("speech".to_string(), StreamRoute::Main);
+        cfg.routes.insert(
+            "bounty".to_string(),
+            StreamRoute::Window("bounty".to_string()),
+        );
         cfg.migrate_drop_list_to_routes();
         assert!(cfg.drop_unsubscribed.is_empty());
         // Existing route wins over the drop-list entry, case-insensitively.
         assert_eq!(cfg.routes["speech"], StreamRoute::Main);
-        assert_eq!(cfg.routes["bounty"], StreamRoute::Window("bounty".to_string()));
+        assert_eq!(
+            cfg.routes["bounty"],
+            StreamRoute::Window("bounty".to_string())
+        );
         assert!(!cfg.routes.contains_key("Bounty"));
     }
 

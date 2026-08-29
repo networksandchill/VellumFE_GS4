@@ -2,50 +2,75 @@
 //! colors). Editors are egui windows that buffer edits and apply them through
 //! the shared core config layer, so both frontends stay in sync.
 
+mod alertpacks;
 mod colors;
 #[cfg(feature = "gamepad")]
 mod controller;
+mod creature_calibration;
 mod custom_windows;
 mod dashboard;
 mod doll_calibration;
-mod jinx;
+mod frame_calibration;
 mod hand_icons;
 mod highlights;
 mod hotbars;
 mod indicators;
+mod jinx;
 mod keybinds;
 mod known_windows;
+mod launcher;
 mod menu_keybinds;
 mod packs;
+mod room_images;
 mod settings;
 mod sorter;
+mod tabs;
 mod themes;
 mod touch_wheel;
-mod windows;
 
+pub(super) use alertpacks::AlertPacksEditorState;
 pub(super) use colors::ColorsEditorState;
 #[cfg(feature = "gamepad")]
 pub(super) use controller::ControllerEditorState;
 pub(super) use custom_windows::CustomWindowsEditorState;
 pub(super) use dashboard::DashboardEditorState;
+pub(crate) use creature_calibration::CreatureCalibrationState;
 pub(super) use doll_calibration::DollCalibrationState;
-pub(super) use jinx::JinxPanelState;
+pub(crate) use frame_calibration::FrameCalibrationState;
 pub(super) use hand_icons::HandIconsEditorState;
 pub(super) use highlights::HighlightEditorState;
 pub(super) use hotbars::HotbarEditorState;
 pub(super) use indicators::IndicatorTemplatesEditorState;
+pub(super) use jinx::JinxPanelState;
 pub(super) use keybinds::KeybindEditorState;
 pub(super) use known_windows::KnownWindowsEditorState;
+pub(super) use launcher::LauncherEditorState;
 pub(super) use menu_keybinds::MenuKeybindEditorState;
 pub(super) use packs::PackEditorState;
-pub(super) use settings::SettingsEditorState;
+pub(super) use room_images::RoomImagesEditorState;
+pub(super) use settings::{settings_sections, SettingsEditorState};
 pub(super) use sorter::SorterEditorState;
+pub(super) use tabs::TabEditorState;
 pub(super) use themes::{ThemeBrowserState, ThemeEditorState};
 pub(super) use touch_wheel::TouchWheelEditorState;
-pub(super) use windows::WindowEditorState;
+
+/// Shared by the Tab Editor and the context menu's Streams "+" picker.
+pub(in super::super) use custom_windows::append_stream_id;
+pub(in super::super) use custom_windows::parse_streams;
 
 use super::{theme, VellumGuiApp};
 use eframe::egui;
+
+/// What a hosted calibrator did this frame: system-message text for the
+/// host to surface, whether saved art must be re-resolved, and whether the
+/// user dismissed the window. Lets the calibrators run under both the game
+/// GUI and Vellum Studio.
+#[derive(Default)]
+pub(crate) struct CalibrationOutcome {
+    pub messages: Vec<String>,
+    pub reload_art: bool,
+    pub closed: bool,
+}
 
 impl VellumGuiApp {
     /// Request that the editor window with `window_id` be raised to the top
@@ -79,16 +104,21 @@ impl VellumGuiApp {
         self.render_theme_browser(ctx);
         self.render_theme_editor(ctx);
         self.render_indicator_templates_editor(ctx);
-        self.render_window_editor(ctx);
+        self.render_tab_editor(ctx);
         self.render_hand_icons_editor(ctx);
         self.render_custom_windows_editor(ctx);
         self.render_known_windows_editor(ctx);
         self.render_dashboard_editor(ctx);
         self.render_jinx_panel(ctx);
+        self.render_room_images_editor(ctx);
         self.render_sorter_editor(ctx);
+        self.render_launcher_editor(ctx);
         self.render_touch_wheel_editor(ctx);
         self.render_doll_calibration(ctx);
+        self.render_frame_calibration(ctx);
+        self.render_creature_calibration(ctx);
         self.render_pack_editor(ctx);
+        self.render_alertpacks_editor(ctx);
     }
 }
 
@@ -174,10 +204,7 @@ pub(super) fn icon_ref_picker(
                     current,
                     Some(crate::data::IconRef::SheetCell { sheet: s, .. }) if s == sheet
                 );
-                if ui
-                    .selectable_label(is, format!("sheet: {sheet}"))
-                    .clicked()
-                {
+                if ui.selectable_label(is, format!("sheet: {sheet}")).clicked() {
                     picked = Some(IconRefPick::Ref(crate::data::IconRef::SheetCell {
                         sheet: sheet.clone(),
                         cell: 1,
@@ -223,15 +250,11 @@ pub(super) fn sheet_cell_grid(
                         let Some((texture, uv)) = art.sheet_cell(sheet, cell, grayscale) else {
                             continue;
                         };
-                        let (rect, response) = ui
-                            .allocate_exact_size(egui::vec2(THUMB, THUMB), egui::Sense::click());
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(THUMB, THUMB), egui::Sense::click());
                         if ui.is_rect_visible(rect) {
-                            ui.painter().image(
-                                texture.texture,
-                                rect,
-                                uv,
-                                egui::Color32::WHITE,
-                            );
+                            ui.painter()
+                                .image(texture.texture, rect, uv, egui::Color32::WHITE);
                             let selected = *current_cell == cell;
                             if selected || response.hovered() {
                                 let stroke = if selected {
@@ -264,7 +287,7 @@ pub(super) fn sheet_cell_grid(
 pub(super) fn pool_picker_rows(category: &str) -> Vec<(String, String)> {
     crate::config::pool::list_category(category)
         .into_iter()
-        .map(|image| (image.pool_path.clone(), image.stem().to_string()))
+        .map(|image| (image.pool_path.clone(), image.display_label()))
         .collect()
 }
 

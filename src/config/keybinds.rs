@@ -13,6 +13,169 @@ pub struct MacroAction {
     pub macro_text: String, // e.g., "sw\r" for southwest movement
 }
 
+/// GUI-frontend reserved key combos: the OS/winit layer synthesizes
+/// Copy/Cut/Paste EVENTS for these beneath the key layer, and the GUI cannot
+/// reliably consume them. Binding a DIFFERENT action there would make one
+/// key do two things, so both keybind editors refuse the bind and show the
+/// returned reason. Binding the matching clipboard action itself is allowed
+/// (same behavior, just stated explicitly). The TUI has no such floor — a
+/// raw-mode terminal owns its keys — so this check is GUI-scoped; the combos
+/// are refused outright because a saved bind applies to both frontends.
+pub fn reserved_combo_conflict(key: &str, action: &KeyBindAction) -> Option<String> {
+    let normalized: String = key
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let (natural, event_name) = match normalized.as_str() {
+        "ctrl+c" | "cmd+c" => ("copy", "copy"),
+        // No `cut` action exists in the vocabulary, so ctrl+x is always
+        // refused — anything bound there would double with the OS cut.
+        "ctrl+x" | "cmd+x" => ("", "cut"),
+        "ctrl+v" | "cmd+v" => ("paste", "paste"),
+        _ => return None,
+    };
+    if let KeyBindAction::Action(name) = action {
+        if !natural.is_empty() && name.eq_ignore_ascii_case(natural) {
+            return None;
+        }
+    }
+    Some(format!(
+        "'{key}' is reserved in the GUI frontend: the OS delivers it as a {event_name} event \
+         beneath the key layer, so this binding would make one key do two things there. Pick \
+         another combo{}.",
+        if natural.is_empty() {
+            String::new()
+        } else {
+            format!(" (binding the '{natural}' action to an additional key is fine)")
+        }
+    ))
+}
+
+/// Actions that only function inside the controller layer — the gamepad
+/// runtime interprets them directly, and the keyboard dispatch path routes
+/// them into arms no frontend implements. Bound to a keyboard key they would
+/// be silently dead, so the keybind editors refuse them with this reason.
+/// (Distinct from `ActionScope::Controller`, which keyboard-functional
+/// actions like the scroll set also use for editor grouping.)
+pub fn keyboard_dead_action_reason(action: &KeyBindAction) -> Option<String> {
+    let KeyBindAction::Action(name) = action else {
+        return None;
+    };
+    let dead = matches!(
+        name.as_str(),
+        "interact_select"
+            | "menu_up"
+            | "menu_down"
+            | "menu_left"
+            | "menu_right"
+            | "menu_cancel"
+            | "controller_shift"
+            | "controller_modifier"
+    ) || name.starts_with("controller_wheel");
+    dead.then(|| {
+        format!(
+            "'{name}' only works from a controller (the gamepad layer interprets it directly) — \
+             a keyboard bind would do nothing. Configure it in the Controller editor instead."
+        )
+    })
+}
+
+/// Canonical controller button order, used to sort a modifier set so that
+/// `l2+r1` and `r1+l2` collapse to one key. Mirrors the frontend's
+/// `GAMEPAD_BUTTON_NAMES`; kept here so the `config` layer stays free of any
+/// `frontend` import (see `tests/architecture.rs`). Buttons not listed sort
+/// after all listed ones, alphabetically, so an unknown name never panics.
+pub const CONTROLLER_BUTTON_ORDER: [&str; 17] = [
+    "south",
+    "east",
+    "north",
+    "west",
+    "dpad_up",
+    "dpad_down",
+    "dpad_left",
+    "dpad_right",
+    "l1",
+    "r1",
+    "l2",
+    "r2",
+    "l3",
+    "r3",
+    "select",
+    "start",
+    "guide",
+];
+
+fn controller_button_rank(name: &str) -> usize {
+    CONTROLLER_BUTTON_ORDER
+        .iter()
+        .position(|b| *b == name)
+        .unwrap_or(CONTROLLER_BUTTON_ORDER.len())
+}
+
+/// A controller binding key: a (possibly empty) set of held modifier buttons
+/// plus the button being pressed. The canonical string form is the modifiers
+/// in [`CONTROLLER_BUTTON_ORDER`] order joined by `+`, followed by the button
+/// — e.g. `"l2+r1+dpad_down"`. A bare binding (no modifiers) is just the
+/// button name, so pre-modifier configs (`south`, `l2`, …) parse unchanged.
+///
+/// This type is the single source of truth for that string form: both the
+/// runtime resolver and the TOML serializer build/parse keys through it, so
+/// the two can never disagree on ordering or separator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControllerBindKey {
+    /// Held modifier buttons, stored in canonical order, deduplicated.
+    pub mods: Vec<String>,
+    /// The button being pressed.
+    pub button: String,
+}
+
+impl ControllerBindKey {
+    /// Build a key from a pressed button and an unordered modifier set,
+    /// canonicalizing the modifiers (sort by [`CONTROLLER_BUTTON_ORDER`],
+    /// dedup, and drop any modifier equal to the pressed button).
+    pub fn new(button: impl Into<String>, mods: impl IntoIterator<Item = String>) -> Self {
+        let button = button.into();
+        let mut mods: Vec<String> = mods.into_iter().filter(|m| *m != button).collect();
+        mods.sort_by(|a, b| {
+            controller_button_rank(a)
+                .cmp(&controller_button_rank(b))
+                .then_with(|| a.cmp(b))
+        });
+        mods.dedup();
+        Self { button, mods }
+    }
+
+    /// Parse a canonical (or bare) key string. The last `+`-segment is the
+    /// pressed button; everything before it is the modifier set. Re-sorts so
+    /// a hand-written out-of-order key still canonicalizes. Returns None on
+    /// an empty string.
+    pub fn parse(key: &str) -> Option<Self> {
+        if key.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<&str> = key.split('+').filter(|s| !s.is_empty()).collect();
+        let button = parts.pop()?.to_string();
+        let mods = parts.into_iter().map(|s| s.to_string());
+        Some(Self::new(button, mods))
+    }
+
+    /// The canonical string form (modifiers in canonical order, then button).
+    pub fn canonical(&self) -> String {
+        if self.mods.is_empty() {
+            self.button.clone()
+        } else {
+            format!("{}+{}", self.mods.join("+"), self.button)
+        }
+    }
+
+    /// True when this key carries no modifiers (a base-layer binding).
+    pub fn is_bare(&self) -> bool {
+        self.mods.is_empty()
+    }
+}
+
 impl KeyBindAction {
     /// Returns the type name of this keybind action
     pub fn type_name(&self) -> &'static str {
@@ -145,6 +308,14 @@ pub enum KeyAction {
     // Travel
     StopTravel, // Cancel the active .go2 trip (Esc does this by default)
 
+    // Targeting: step the reticule across the creature field in drawn
+    // (left→right screen) order and emit an explicit `target #<exist_id>`.
+    // Deliberately NOT the game's TARGET NEXT, whose room order is a
+    // newest-first stack unrelated to screen position — and which has no
+    // PREVIOUS counterpart at all.
+    TargetNext,
+    TargetPrevious,
+
     // Interact mode: pointer-free entity focus cycling (controller-friendly)
     InteractMode, // Toggle interact mode on/off
 
@@ -166,7 +337,17 @@ pub enum KeyAction {
     // Controller shift modifier: while the bound button is held, other
     // buttons resolve against [controller_shift]. Handled entirely by the
     // gamepad layer; a no-op from a keyboard key.
+    //
+    // Legacy: superseded by ControllerModifier + composite keys. Retained so
+    // pre-migration configs still parse; auto-migration rewrites these on
+    // load (see migrate_controller_shift_text).
     ControllerShift,
+
+    // Controller modifier button: a button declared as a modifier has no
+    // action of its own; while held it becomes part of the modifier set that
+    // other buttons resolve against (e.g. `l2+dpad_down`). Handled entirely
+    // by the gamepad layer; a no-op from a keyboard key.
+    ControllerModifier,
 
     // Controller radial wheel: hold the bound button to show the command
     // wheel, pick a slice with the left stick, release to fire. Handled
@@ -234,73 +415,423 @@ impl KeyAction {
     /// `from_str` and listed in `EXEMPT_ACTIONS`).
     pub const ACTIONS: &'static [ActionDef] = &[
         // ---- Command input ----
-        ActionDef { name: "send_command", action: KeyAction::SendCommand, label: "Send Command", category: "Command", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_left", action: KeyAction::CursorLeft, label: "Cursor Left", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_right", action: KeyAction::CursorRight, label: "Cursor Right", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_word_left", action: KeyAction::CursorWordLeft, label: "Cursor Word Left", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_word_right", action: KeyAction::CursorWordRight, label: "Cursor Word Right", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_home", action: KeyAction::CursorHome, label: "Cursor Home", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_end", action: KeyAction::CursorEnd, label: "Cursor End", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_backspace", action: KeyAction::CursorBackspace, label: "Backspace", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_delete", action: KeyAction::CursorDelete, label: "Delete", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_delete_word", action: KeyAction::CursorDeleteWord, label: "Delete Word", category: "Cursor", scope: ActionScope::Keyboard },
-        ActionDef { name: "cursor_clear_line", action: KeyAction::CursorClearLine, label: "Clear Line", category: "Cursor", scope: ActionScope::Keyboard },
+        ActionDef {
+            name: "send_command",
+            action: KeyAction::SendCommand,
+            label: "Send Command",
+            category: "Command",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_left",
+            action: KeyAction::CursorLeft,
+            label: "Cursor Left",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_right",
+            action: KeyAction::CursorRight,
+            label: "Cursor Right",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_word_left",
+            action: KeyAction::CursorWordLeft,
+            label: "Cursor Word Left",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_word_right",
+            action: KeyAction::CursorWordRight,
+            label: "Cursor Word Right",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_home",
+            action: KeyAction::CursorHome,
+            label: "Cursor Home",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_end",
+            action: KeyAction::CursorEnd,
+            label: "Cursor End",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_backspace",
+            action: KeyAction::CursorBackspace,
+            label: "Backspace",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_delete",
+            action: KeyAction::CursorDelete,
+            label: "Delete",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_delete_word",
+            action: KeyAction::CursorDeleteWord,
+            label: "Delete Word",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "cursor_clear_line",
+            action: KeyAction::CursorClearLine,
+            label: "Clear Line",
+            category: "Cursor",
+            scope: ActionScope::Keyboard,
+        },
         // ---- History ----
-        ActionDef { name: "previous_command", action: KeyAction::PreviousCommand, label: "Previous Command", category: "History", scope: ActionScope::Keyboard },
-        ActionDef { name: "next_command", action: KeyAction::NextCommand, label: "Next Command", category: "History", scope: ActionScope::Keyboard },
-        ActionDef { name: "send_last_command", action: KeyAction::SendLastCommand, label: "Send Last Command", category: "History", scope: ActionScope::Keyboard },
-        ActionDef { name: "send_second_last_command", action: KeyAction::SendSecondLastCommand, label: "Send Second-Last Command", category: "History", scope: ActionScope::Keyboard },
+        ActionDef {
+            name: "previous_command",
+            action: KeyAction::PreviousCommand,
+            label: "Previous Command",
+            category: "History",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "next_command",
+            action: KeyAction::NextCommand,
+            label: "Next Command",
+            category: "History",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "send_last_command",
+            action: KeyAction::SendLastCommand,
+            label: "Send Last Command",
+            category: "History",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "send_second_last_command",
+            action: KeyAction::SendSecondLastCommand,
+            label: "Send Second-Last Command",
+            category: "History",
+            scope: ActionScope::Keyboard,
+        },
         // ---- Windows / scrolling ----
-        ActionDef { name: "switch_current_window", action: KeyAction::SwitchCurrentWindow, label: "Switch Current Window", category: "Window", scope: ActionScope::Keyboard },
-        ActionDef { name: "scroll_current_window_up_one", action: KeyAction::ScrollCurrentWindowUpOne, label: "Scroll Up One", category: "Scroll", scope: ActionScope::Controller },
-        ActionDef { name: "scroll_current_window_down_one", action: KeyAction::ScrollCurrentWindowDownOne, label: "Scroll Down One", category: "Scroll", scope: ActionScope::Controller },
-        ActionDef { name: "scroll_current_window_up_page", action: KeyAction::ScrollCurrentWindowUpPage, label: "Scroll Up Page", category: "Scroll", scope: ActionScope::Controller },
-        ActionDef { name: "scroll_current_window_down_page", action: KeyAction::ScrollCurrentWindowDownPage, label: "Scroll Down Page", category: "Scroll", scope: ActionScope::Controller },
-        ActionDef { name: "scroll_current_window_home", action: KeyAction::ScrollCurrentWindowHome, label: "Scroll To Top", category: "Scroll", scope: ActionScope::Controller },
-        ActionDef { name: "scroll_current_window_end", action: KeyAction::ScrollCurrentWindowEnd, label: "Scroll To Bottom", category: "Scroll", scope: ActionScope::Controller },
-        ActionDef { name: "scroll_all_windows_end", action: KeyAction::ScrollAllWindowsEnd, label: "Scroll All To Bottom", category: "Scroll", scope: ActionScope::Controller },
-        // ---- Search ----
-        ActionDef { name: "start_search", action: KeyAction::StartSearch, label: "Start Search", category: "Search", scope: ActionScope::Keyboard },
-        ActionDef { name: "next_search_match", action: KeyAction::NextSearchMatch, label: "Next Match", category: "Search", scope: ActionScope::Keyboard },
-        ActionDef { name: "prev_search_match", action: KeyAction::PrevSearchMatch, label: "Previous Match", category: "Search", scope: ActionScope::Keyboard },
-        ActionDef { name: "clear_search", action: KeyAction::ClearSearch, label: "Clear Search", category: "Search", scope: ActionScope::Keyboard },
+        ActionDef {
+            name: "switch_current_window",
+            action: KeyAction::SwitchCurrentWindow,
+            label: "Switch Current Window",
+            category: "Window",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "scroll_current_window_up_one",
+            action: KeyAction::ScrollCurrentWindowUpOne,
+            label: "Scroll Up One",
+            category: "Scroll",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "scroll_current_window_down_one",
+            action: KeyAction::ScrollCurrentWindowDownOne,
+            label: "Scroll Down One",
+            category: "Scroll",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "scroll_current_window_up_page",
+            action: KeyAction::ScrollCurrentWindowUpPage,
+            label: "Scroll Up Page",
+            category: "Scroll",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "scroll_current_window_down_page",
+            action: KeyAction::ScrollCurrentWindowDownPage,
+            label: "Scroll Down Page",
+            category: "Scroll",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "scroll_current_window_home",
+            action: KeyAction::ScrollCurrentWindowHome,
+            label: "Scroll To Top",
+            category: "Scroll",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "scroll_current_window_end",
+            action: KeyAction::ScrollCurrentWindowEnd,
+            label: "Scroll To Bottom",
+            category: "Scroll",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "scroll_all_windows_end",
+            action: KeyAction::ScrollAllWindowsEnd,
+            label: "Scroll All To Bottom",
+            category: "Scroll",
+            scope: ActionScope::Controller,
+        },        // ---- Search ----
+        ActionDef {
+            name: "start_search",
+            action: KeyAction::StartSearch,
+            label: "Start Search",
+            category: "Search",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "next_search_match",
+            action: KeyAction::NextSearchMatch,
+            label: "Next Match",
+            category: "Search",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "prev_search_match",
+            action: KeyAction::PrevSearchMatch,
+            label: "Previous Match",
+            category: "Search",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "clear_search",
+            action: KeyAction::ClearSearch,
+            label: "Clear Search",
+            category: "Search",
+            scope: ActionScope::Keyboard,
+        },
         // ---- Tabs ----
-        ActionDef { name: "next_tab", action: KeyAction::NextTab, label: "Next Tab", category: "Tabs", scope: ActionScope::Keyboard },
-        ActionDef { name: "prev_tab", action: KeyAction::PrevTab, label: "Previous Tab", category: "Tabs", scope: ActionScope::Keyboard },
-        ActionDef { name: "next_unread_tab", action: KeyAction::NextUnreadTab, label: "Next Unread Tab", category: "Tabs", scope: ActionScope::Keyboard },
+        ActionDef {
+            name: "next_tab",
+            action: KeyAction::NextTab,
+            label: "Next Tab",
+            category: "Tabs",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "prev_tab",
+            action: KeyAction::PrevTab,
+            label: "Previous Tab",
+            category: "Tabs",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "next_unread_tab",
+            action: KeyAction::NextUnreadTab,
+            label: "Next Unread Tab",
+            category: "Tabs",
+            scope: ActionScope::Keyboard,
+        },
         // ---- Clipboard ----
-        ActionDef { name: "copy", action: KeyAction::Copy, label: "Copy", category: "Clipboard", scope: ActionScope::Keyboard },
-        ActionDef { name: "paste", action: KeyAction::Paste, label: "Paste", category: "Clipboard", scope: ActionScope::Keyboard },
-        ActionDef { name: "select_all", action: KeyAction::SelectAll, label: "Select All", category: "Clipboard", scope: ActionScope::Keyboard },
+        ActionDef {
+            name: "copy",
+            action: KeyAction::Copy,
+            label: "Copy",
+            category: "Clipboard",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "paste",
+            action: KeyAction::Paste,
+            label: "Paste",
+            category: "Clipboard",
+            scope: ActionScope::Keyboard,
+        },
+        ActionDef {
+            name: "select_all",
+            action: KeyAction::SelectAll,
+            label: "Select All",
+            category: "Clipboard",
+            scope: ActionScope::Keyboard,
+        },
         // ---- System toggles ----
-        ActionDef { name: "toggle_performance_stats", action: KeyAction::TogglePerformanceStats, label: "Toggle Performance Stats", category: "System", scope: ActionScope::Controller },
-        ActionDef { name: "toggle_sounds", action: KeyAction::ToggleSounds, label: "Toggle Sounds", category: "System", scope: ActionScope::Controller },
+        ActionDef {
+            name: "toggle_performance_stats",
+            action: KeyAction::TogglePerformanceStats,
+            label: "Toggle Performance Stats",
+            category: "System",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "toggle_sounds",
+            action: KeyAction::ToggleSounds,
+            label: "Toggle Sounds",
+            category: "System",
+            scope: ActionScope::Controller,
+        },
         // ---- Travel ----
-        ActionDef { name: "stop_travel", action: KeyAction::StopTravel, label: "Stop Travel", category: "Travel", scope: ActionScope::Controller },
+        ActionDef {
+            name: "stop_travel",
+            action: KeyAction::StopTravel,
+            label: "Stop Travel",
+            category: "Travel",
+            scope: ActionScope::Controller,
+        },
+        // ---- Targeting ----
+        // "(field, ...)" in the labels is load-bearing: this cycles the
+        // creature field's screen order, which visits different creatures
+        // than the native verb's room order. Corpses are always skipped —
+        // the game cannot target dead creatures, so a cycle that included
+        // them would only emit commands the server rejects.
+        ActionDef {
+            name: "target_next",
+            action: KeyAction::TargetNext,
+            label: "Target Next (field, right)",
+            category: "Targeting",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "target_previous",
+            action: KeyAction::TargetPrevious,
+            label: "Target Previous (field, left)",
+            category: "Targeting",
+            scope: ActionScope::Controller,
+        },
         // ---- Interact / menu navigation (controller-friendly) ----
-        ActionDef { name: "interact_mode", action: KeyAction::InteractMode, label: "Toggle Interact Mode", category: "Interact", scope: ActionScope::Controller },
-        ActionDef { name: "interact_select", action: KeyAction::InteractSelect, label: "Interact Select", category: "Interact", scope: ActionScope::Controller },
-        ActionDef { name: "menu_up", action: KeyAction::MenuUp, label: "Menu Up", category: "Menu", scope: ActionScope::Controller },
-        ActionDef { name: "menu_down", action: KeyAction::MenuDown, label: "Menu Down", category: "Menu", scope: ActionScope::Controller },
-        ActionDef { name: "menu_left", action: KeyAction::MenuLeft, label: "Menu Left", category: "Menu", scope: ActionScope::Controller },
-        ActionDef { name: "menu_right", action: KeyAction::MenuRight, label: "Menu Right", category: "Menu", scope: ActionScope::Controller },
-        ActionDef { name: "menu_cancel", action: KeyAction::MenuCancel, label: "Menu Cancel", category: "Menu", scope: ActionScope::Controller },
+        ActionDef {
+            name: "interact_mode",
+            action: KeyAction::InteractMode,
+            label: "Toggle Interact Mode",
+            category: "Interact",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "interact_select",
+            action: KeyAction::InteractSelect,
+            label: "Interact Select",
+            category: "Interact",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "menu_up",
+            action: KeyAction::MenuUp,
+            label: "Menu Up",
+            category: "Menu",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "menu_down",
+            action: KeyAction::MenuDown,
+            label: "Menu Down",
+            category: "Menu",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "menu_left",
+            action: KeyAction::MenuLeft,
+            label: "Menu Left",
+            category: "Menu",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "menu_right",
+            action: KeyAction::MenuRight,
+            label: "Menu Right",
+            category: "Menu",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "menu_cancel",
+            action: KeyAction::MenuCancel,
+            label: "Menu Cancel",
+            category: "Menu",
+            scope: ActionScope::Controller,
+        },
         // ---- Controller layers ----
         // controller_wheel is configured per-wheel in the Wheels tab, so it is
         // intentionally NOT offered in the generic action dropdown (see
         // controller_action_names); it still parses via from_str's prefix arm.
-        ActionDef { name: "controller_shift", action: KeyAction::ControllerShift, label: "Controller Shift Layer", category: "Controller", scope: ActionScope::Controller },
-        ActionDef { name: "controller_overlay", action: KeyAction::ControllerOverlay, label: "Toggle Binding Overlay", category: "Controller", scope: ActionScope::Controller },
+        ActionDef {
+            name: "controller_shift",
+            action: KeyAction::ControllerShift,
+            label: "Controller Shift Layer",
+            category: "Controller",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "controller_modifier",
+            action: KeyAction::ControllerModifier,
+            label: "Controller Modifier",
+            category: "Controller",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "controller_overlay",
+            action: KeyAction::ControllerOverlay,
+            label: "Toggle Binding Overlay",
+            category: "Controller",
+            scope: ActionScope::Controller,
+        },
         // ---- TTS / accessibility ----
-        ActionDef { name: "tts_next", action: KeyAction::TtsNext, label: "TTS: Next Message", category: "Speech", scope: ActionScope::Controller },
-        ActionDef { name: "tts_previous", action: KeyAction::TtsPrevious, label: "TTS: Previous Message", category: "Speech", scope: ActionScope::Controller },
-        ActionDef { name: "tts_next_unread", action: KeyAction::TtsNextUnread, label: "TTS: Next Unread", category: "Speech", scope: ActionScope::Controller },
-        ActionDef { name: "tts_stop", action: KeyAction::TtsStop, label: "TTS: Stop", category: "Speech", scope: ActionScope::Controller },
-        ActionDef { name: "tts_mute_toggle", action: KeyAction::TtsMuteToggle, label: "TTS: Mute Toggle", category: "Speech", scope: ActionScope::Controller },
-        ActionDef { name: "tts_increase_rate", action: KeyAction::TtsIncreaseRate, label: "TTS: Increase Rate", category: "Speech", scope: ActionScope::Controller },
-        ActionDef { name: "tts_decrease_rate", action: KeyAction::TtsDecreaseRate, label: "TTS: Decrease Rate", category: "Speech", scope: ActionScope::Controller },
-        ActionDef { name: "tts_increase_volume", action: KeyAction::TtsIncreaseVolume, label: "TTS: Increase Volume", category: "Speech", scope: ActionScope::Controller },
-        ActionDef { name: "tts_decrease_volume", action: KeyAction::TtsDecreaseVolume, label: "TTS: Decrease Volume", category: "Speech", scope: ActionScope::Controller },
+        ActionDef {
+            name: "tts_next",
+            action: KeyAction::TtsNext,
+            label: "TTS: Next Message",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "tts_previous",
+            action: KeyAction::TtsPrevious,
+            label: "TTS: Previous Message",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "tts_next_unread",
+            action: KeyAction::TtsNextUnread,
+            label: "TTS: Next Unread",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "tts_stop",
+            action: KeyAction::TtsStop,
+            label: "TTS: Stop",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "tts_mute_toggle",
+            action: KeyAction::TtsMuteToggle,
+            label: "TTS: Mute Toggle",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "tts_increase_rate",
+            action: KeyAction::TtsIncreaseRate,
+            label: "TTS: Increase Rate",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "tts_decrease_rate",
+            action: KeyAction::TtsDecreaseRate,
+            label: "TTS: Decrease Rate",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "tts_increase_volume",
+            action: KeyAction::TtsIncreaseVolume,
+            label: "TTS: Increase Volume",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
+        ActionDef {
+            name: "tts_decrease_volume",
+            action: KeyAction::TtsDecreaseVolume,
+            label: "TTS: Decrease Volume",
+            category: "Speech",
+            scope: ActionScope::Controller,
+        },
     ];
 
     /// Names offered by the TUI keybind form's action dropdown — every
@@ -386,6 +917,12 @@ pub struct WheelSlice {
     /// rotation entirely — the user owns the geometry.
     #[serde(default, skip_serializing_if = "wheel_flag_is_false")]
     pub back: bool,
+    /// Per-slice fire type (wheel v2): `none` (dead-zone slice — holds its
+    /// seat but can't be aimed or fired), `release`, `edge`, or `retract`.
+    /// Absent = inherit the global `[controller_tuning] fire_mode`, so
+    /// configs from before this key behave exactly as they did (F3a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire_type: Option<String>,
     /// Designer-session lock: while set, whole-ring operations (even out)
     /// leave this slice's width alone. Never persisted — locks are an
     /// editing aid, not wheel config — but kept on the slice so structural
@@ -426,6 +963,12 @@ impl WheelSlice {
     pub fn is_folder(&self) -> bool {
         !self.slices.is_empty()
     }
+
+    /// A dead-zone slice (`fire_type = "none"`): holds its seat on the
+    /// ring but can never be aimed or fired, on any frontend.
+    pub fn is_none_type(&self) -> bool {
+        self.fire_type.as_deref() == Some("none")
+    }
 }
 
 fn wheel_flag_is_false(v: &bool) -> bool {
@@ -447,7 +990,11 @@ pub enum WheelSpanIssue {
     /// Explicit spans (each floored at the minimum) sum past 360°.
     SumOver { wheel: String, sum_deg: f32 },
     /// A slice's span resolves below the minimum and will be hard to hit.
-    TooNarrow { wheel: String, label: String, span_deg: f32 },
+    TooNarrow {
+        wheel: String,
+        label: String,
+        span_deg: f32,
+    },
     /// No span-less slice to absorb the remainder, and the explicit spans
     /// don't already fill 360° — the ring gets scaled to close.
     DoesNotClose { wheel: String, sum_deg: f32 },
@@ -503,7 +1050,10 @@ fn validate_ring(
         let free_count = explicit.iter().filter(|s| s.is_none()).count();
 
         if explicit_sum > 360.0 + 1e-3 {
-            issues.push(WheelSpanIssue::SumOver { wheel: wheel.to_string(), sum_deg: explicit_sum });
+            issues.push(WheelSpanIssue::SumOver {
+                wheel: wheel.to_string(),
+                sum_deg: explicit_sum,
+            });
         } else if free_count == 0 && (explicit_sum - 360.0).abs() > 0.5 {
             issues.push(WheelSpanIssue::DoesNotClose {
                 wheel: wheel.to_string(),
@@ -599,8 +1149,10 @@ impl RumbleConfig {
     /// rows). Single source shared by the TUI and GUI highlight forms so the
     /// two can't offer different sets.
     pub fn pattern_names(&self) -> Vec<String> {
-        let mut names: Vec<String> =
-            Self::BUILTIN_PATTERNS.iter().map(|s| s.to_string()).collect();
+        let mut names: Vec<String> = Self::BUILTIN_PATTERNS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         names.extend(self.patterns.iter().map(|p| p.name.clone()));
         names
     }
@@ -753,6 +1305,28 @@ pub struct TuningConfig {
     /// must fall below its tracked peak to fire the committed leaf.
     #[serde(default = "default_retract_delta")]
     pub retract_delta: u8,
+    /// Analog trigger travel (percent of full pull) at which an l2/r2
+    /// wheel bind counts as pressed. Hysteresis pair with
+    /// `trigger_close_pct`; worn or third-party pads that never report
+    /// full travel can lower this instead of rebuilding.
+    #[serde(default = "default_trigger_open_pct")]
+    pub trigger_open_pct: u8,
+    /// Analog trigger travel (percent) below which a held l2/r2 wheel
+    /// bind counts as released. Must sit below `trigger_open_pct` (the
+    /// gap is the hysteresis that stops a resting trigger strobing).
+    #[serde(default = "default_trigger_close_pct")]
+    pub trigger_close_pct: u8,
+    /// Minimum time (ms) a wheel stays open after the button comes up.
+    /// Absorbs trigger bounce: a release inside this window is treated as
+    /// part of the same hold instead of an open/close strobe.
+    #[serde(default = "default_wheel_min_open_ms")]
+    pub wheel_min_open_ms: u32,
+    /// What the non-movement ("opposing") stick does when it is NOT aiming
+    /// an open wheel: `"scroll"` (default) scrolls the story window and
+    /// cycles interact-mode focus; `"none"` disables both idle actions so a
+    /// stray nudge does nothing. Wheel aiming is unaffected either way.
+    #[serde(default = "default_opposing_stick")]
+    pub opposing_stick: String,
 }
 
 fn default_movement_stick() -> String {
@@ -785,6 +1359,18 @@ fn default_edge_threshold() -> u8 {
 fn default_retract_delta() -> u8 {
     10
 }
+fn default_trigger_open_pct() -> u8 {
+    60
+}
+fn default_trigger_close_pct() -> u8 {
+    40
+}
+fn default_wheel_min_open_ms() -> u32 {
+    150
+}
+fn default_opposing_stick() -> String {
+    "scroll".to_string()
+}
 
 impl Default for TuningConfig {
     fn default() -> Self {
@@ -799,6 +1385,10 @@ impl Default for TuningConfig {
             fire_mode: default_fire_mode(),
             edge_threshold: default_edge_threshold(),
             retract_delta: default_retract_delta(),
+            trigger_open_pct: default_trigger_open_pct(),
+            trigger_close_pct: default_trigger_close_pct(),
+            wheel_min_open_ms: default_wheel_min_open_ms(),
+            opposing_stick: default_opposing_stick(),
         }
     }
 }
@@ -915,42 +1505,187 @@ pub struct MenuKeybindField {
 }
 
 impl MenuKeybinds {
+    /// Rewrites every bind to its canonical spelling ("num_+" → "num_plus").
+    /// `resolve_action` compares stored binds against `key_event_to_string` output
+    /// by raw string equality, and the renderer only ever emits canonical names —
+    /// so legacy spellings must be normalized at load or those binds silently stop
+    /// firing. Saves then write the canonical form, migrating the file in place.
+    pub fn normalized(mut self) -> Self {
+        for field in Self::FIELDS {
+            let canonical = canonicalize_keypad_bind((field.get)(&self));
+            if canonical != (field.get)(&self) {
+                (field.set)(&mut self, canonical);
+            }
+        }
+        self
+    }
+
     /// The 26 editable fields, in editor order (grouped as the struct is).
     /// Both editors iterate this so neither hardcodes a parallel field list.
     pub const FIELDS: &'static [MenuKeybindField] = &[
         // Navigation
-        MenuKeybindField { label: "Navigate Up", group: "Navigation", get: |m| &m.navigate_up, set: |m, v| m.navigate_up = v },
-        MenuKeybindField { label: "Navigate Down", group: "Navigation", get: |m| &m.navigate_down, set: |m, v| m.navigate_down = v },
-        MenuKeybindField { label: "Navigate Left", group: "Navigation", get: |m| &m.navigate_left, set: |m, v| m.navigate_left = v },
-        MenuKeybindField { label: "Navigate Right", group: "Navigation", get: |m| &m.navigate_right, set: |m, v| m.navigate_right = v },
-        MenuKeybindField { label: "Page Up", group: "Navigation", get: |m| &m.page_up, set: |m, v| m.page_up = v },
-        MenuKeybindField { label: "Page Down", group: "Navigation", get: |m| &m.page_down, set: |m, v| m.page_down = v },
-        MenuKeybindField { label: "Home", group: "Navigation", get: |m| &m.home, set: |m, v| m.home = v },
-        MenuKeybindField { label: "End", group: "Navigation", get: |m| &m.end, set: |m, v| m.end = v },
+        MenuKeybindField {
+            label: "Navigate Up",
+            group: "Navigation",
+            get: |m| &m.navigate_up,
+            set: |m, v| m.navigate_up = v,
+        },
+        MenuKeybindField {
+            label: "Navigate Down",
+            group: "Navigation",
+            get: |m| &m.navigate_down,
+            set: |m, v| m.navigate_down = v,
+        },
+        MenuKeybindField {
+            label: "Navigate Left",
+            group: "Navigation",
+            get: |m| &m.navigate_left,
+            set: |m, v| m.navigate_left = v,
+        },
+        MenuKeybindField {
+            label: "Navigate Right",
+            group: "Navigation",
+            get: |m| &m.navigate_right,
+            set: |m, v| m.navigate_right = v,
+        },
+        MenuKeybindField {
+            label: "Page Up",
+            group: "Navigation",
+            get: |m| &m.page_up,
+            set: |m, v| m.page_up = v,
+        },
+        MenuKeybindField {
+            label: "Page Down",
+            group: "Navigation",
+            get: |m| &m.page_down,
+            set: |m, v| m.page_down = v,
+        },
+        MenuKeybindField {
+            label: "Home",
+            group: "Navigation",
+            get: |m| &m.home,
+            set: |m, v| m.home = v,
+        },
+        MenuKeybindField {
+            label: "End",
+            group: "Navigation",
+            get: |m| &m.end,
+            set: |m, v| m.end = v,
+        },
         // Field navigation
-        MenuKeybindField { label: "Next Field", group: "Field Navigation", get: |m| &m.next_field, set: |m, v| m.next_field = v },
-        MenuKeybindField { label: "Previous Field", group: "Field Navigation", get: |m| &m.previous_field, set: |m, v| m.previous_field = v },
+        MenuKeybindField {
+            label: "Next Field",
+            group: "Field Navigation",
+            get: |m| &m.next_field,
+            set: |m, v| m.next_field = v,
+        },
+        MenuKeybindField {
+            label: "Previous Field",
+            group: "Field Navigation",
+            get: |m| &m.previous_field,
+            set: |m, v| m.previous_field = v,
+        },
         // Actions
-        MenuKeybindField { label: "Select", group: "Actions", get: |m| &m.select, set: |m, v| m.select = v },
-        MenuKeybindField { label: "Cancel", group: "Actions", get: |m| &m.cancel, set: |m, v| m.cancel = v },
-        MenuKeybindField { label: "Save", group: "Actions", get: |m| &m.save, set: |m, v| m.save = v },
-        MenuKeybindField { label: "Delete", group: "Actions", get: |m| &m.delete, set: |m, v| m.delete = v },
+        MenuKeybindField {
+            label: "Select",
+            group: "Actions",
+            get: |m| &m.select,
+            set: |m, v| m.select = v,
+        },
+        MenuKeybindField {
+            label: "Cancel",
+            group: "Actions",
+            get: |m| &m.cancel,
+            set: |m, v| m.cancel = v,
+        },
+        MenuKeybindField {
+            label: "Save",
+            group: "Actions",
+            get: |m| &m.save,
+            set: |m, v| m.save = v,
+        },
+        MenuKeybindField {
+            label: "Delete",
+            group: "Actions",
+            get: |m| &m.delete,
+            set: |m, v| m.delete = v,
+        },
         // Clipboard
-        MenuKeybindField { label: "Select All", group: "Clipboard", get: |m| &m.select_all, set: |m, v| m.select_all = v },
-        MenuKeybindField { label: "Copy", group: "Clipboard", get: |m| &m.copy, set: |m, v| m.copy = v },
-        MenuKeybindField { label: "Cut", group: "Clipboard", get: |m| &m.cut, set: |m, v| m.cut = v },
-        MenuKeybindField { label: "Paste", group: "Clipboard", get: |m| &m.paste, set: |m, v| m.paste = v },
+        MenuKeybindField {
+            label: "Select All",
+            group: "Clipboard",
+            get: |m| &m.select_all,
+            set: |m, v| m.select_all = v,
+        },
+        MenuKeybindField {
+            label: "Copy",
+            group: "Clipboard",
+            get: |m| &m.copy,
+            set: |m, v| m.copy = v,
+        },
+        MenuKeybindField {
+            label: "Cut",
+            group: "Clipboard",
+            get: |m| &m.cut,
+            set: |m, v| m.cut = v,
+        },
+        MenuKeybindField {
+            label: "Paste",
+            group: "Clipboard",
+            get: |m| &m.paste,
+            set: |m, v| m.paste = v,
+        },
         // Toggles / cycling
-        MenuKeybindField { label: "Toggle", group: "Toggles", get: |m| &m.toggle, set: |m, v| m.toggle = v },
-        MenuKeybindField { label: "Toggle Filter", group: "Toggles", get: |m| &m.toggle_filter, set: |m, v| m.toggle_filter = v },
-        MenuKeybindField { label: "Cycle Forward", group: "Toggles", get: |m| &m.cycle_forward, set: |m, v| m.cycle_forward = v },
-        MenuKeybindField { label: "Cycle Backward", group: "Toggles", get: |m| &m.cycle_backward, set: |m, v| m.cycle_backward = v },
+        MenuKeybindField {
+            label: "Toggle",
+            group: "Toggles",
+            get: |m| &m.toggle,
+            set: |m, v| m.toggle = v,
+        },
+        MenuKeybindField {
+            label: "Toggle Filter",
+            group: "Toggles",
+            get: |m| &m.toggle_filter,
+            set: |m, v| m.toggle_filter = v,
+        },
+        MenuKeybindField {
+            label: "Cycle Forward",
+            group: "Toggles",
+            get: |m| &m.cycle_forward,
+            set: |m, v| m.cycle_forward = v,
+        },
+        MenuKeybindField {
+            label: "Cycle Backward",
+            group: "Toggles",
+            get: |m| &m.cycle_backward,
+            set: |m, v| m.cycle_backward = v,
+        },
         // Reordering
-        MenuKeybindField { label: "Move Up", group: "Reordering", get: |m| &m.move_up, set: |m, v| m.move_up = v },
-        MenuKeybindField { label: "Move Down", group: "Reordering", get: |m| &m.move_down, set: |m, v| m.move_down = v },
+        MenuKeybindField {
+            label: "Move Up",
+            group: "Reordering",
+            get: |m| &m.move_up,
+            set: |m, v| m.move_up = v,
+        },
+        MenuKeybindField {
+            label: "Move Down",
+            group: "Reordering",
+            get: |m| &m.move_down,
+            set: |m, v| m.move_down = v,
+        },
         // List management
-        MenuKeybindField { label: "Add", group: "List Management", get: |m| &m.add, set: |m, v| m.add = v },
-        MenuKeybindField { label: "Edit", group: "List Management", get: |m| &m.edit, set: |m, v| m.edit = v },
+        MenuKeybindField {
+            label: "Add",
+            group: "List Management",
+            get: |m| &m.add,
+            set: |m, v| m.add = v,
+        },
+        MenuKeybindField {
+            label: "Edit",
+            group: "List Management",
+            get: |m| &m.edit,
+            set: |m, v| m.edit = v,
+        },
     ];
 }
 
@@ -1240,58 +1975,67 @@ impl KeyAction {
     }
 }
 
+/// Consumes leading modifier tokens ("ctrl+", "control+", "alt+", "shift+") from an
+/// already-lowercased bind string and returns the modifiers plus the untouched key
+/// part. The key part is never split, so keypad spellings containing '+' survive.
+fn strip_modifier_prefix(mut key_part: &str) -> (KeyModifiers, &str) {
+    let mut modifiers = KeyModifiers::NONE;
+    loop {
+        if let Some(rest) = key_part
+            .strip_prefix("ctrl+")
+            .or_else(|| key_part.strip_prefix("control+"))
+        {
+            modifiers.ctrl = true;
+            key_part = rest;
+        } else if let Some(rest) = key_part.strip_prefix("alt+") {
+            modifiers.alt = true;
+            key_part = rest;
+        } else if let Some(rest) = key_part.strip_prefix("shift+") {
+            modifiers.shift = true;
+            key_part = rest;
+        } else {
+            return (modifiers, key_part);
+        }
+    }
+}
+
+/// Rewrites legacy keypad spellings in a bind string to canonical word form —
+/// "num_+" → "num_plus", "ctrl+num_." → "ctrl+num_decimal" — with modifiers
+/// re-rendered in the same ctrl/shift/alt order `key_event_to_string` emits, so
+/// normalized binds compare equal to rendered key events. Non-keypad binds are
+/// returned unchanged apart from lowercasing.
+pub fn canonicalize_keypad_bind(bind: &str) -> String {
+    let lower = bind.to_lowercase();
+    let (modifiers, key_part) = strip_modifier_prefix(&lower);
+    if let Some(canonical) = KeyCode::from_keypad_name(key_part).and_then(KeyCode::keypad_name) {
+        let mut out = String::new();
+        if modifiers.ctrl {
+            out.push_str("ctrl+");
+        }
+        if modifiers.shift {
+            out.push_str("shift+");
+        }
+        if modifiers.alt {
+            out.push_str("alt+");
+        }
+        out.push_str(canonical);
+        return out;
+    }
+    lower
+}
+
 /// Parse a key string like "ctrl+f" or "num_1" into KeyCode and KeyModifiers
 pub fn parse_key_string(key_str: &str) -> Option<(KeyCode, KeyModifiers)> {
     // Normalize to lowercase for consistent comparisons
     let key_str_lower = key_str.to_lowercase();
     let key_str = key_str_lower.as_str();
 
-    // Special case: "num_+" contains a '+' but it's not a modifier separator
-    // If the string is exactly a numpad key (no modifiers), handle it first
-    if key_str.starts_with("num_")
-        && !key_str.contains("shift+")
-        && !key_str.contains("ctrl+")
-        && !key_str.contains("alt+")
-    {
-        let key_code = match key_str {
-            "num_0" => KeyCode::Keypad0,
-            "num_1" => KeyCode::Keypad1,
-            "num_2" => KeyCode::Keypad2,
-            "num_3" => KeyCode::Keypad3,
-            "num_4" => KeyCode::Keypad4,
-            "num_5" => KeyCode::Keypad5,
-            "num_6" => KeyCode::Keypad6,
-            "num_7" => KeyCode::Keypad7,
-            "num_8" => KeyCode::Keypad8,
-            "num_9" => KeyCode::Keypad9,
-            "num_." => KeyCode::KeypadPeriod,
-            "num_+" => KeyCode::KeypadPlus,
-            "num_-" => KeyCode::KeypadMinus,
-            "num_*" => KeyCode::KeypadMultiply,
-            "num_/" => KeyCode::KeypadDivide,
-            _ => return None,
-        };
-        return Some((key_code, KeyModifiers::NONE));
-    }
-
-    // For keys with modifiers, we need to carefully parse
-    // Split by + but be aware that num_+ contains a literal +
-    let parts: Vec<&str> = key_str.split('+').collect();
-    let mut modifiers = KeyModifiers::NONE;
-    let mut key_part = key_str;
-
-    // Parse modifiers
-    if parts.len() > 1 {
-        for part in &parts[..parts.len() - 1] {
-            match part.to_lowercase().as_str() {
-                "ctrl" | "control" => modifiers.ctrl = true,
-                "alt" => modifiers.alt = true,
-                "shift" => modifiers.shift = true,
-                _ => return None,
-            }
-        }
-        key_part = parts[parts.len() - 1];
-    }
+    // Strip modifier tokens from the front, then resolve whatever remains as one
+    // piece. This is deliberately NOT a split('+'): legacy keypad spellings like
+    // "num_+" contain a literal '+', and splitting made "ctrl+num_+" unparseable
+    // (["ctrl", "num_", ""]). Prefix-stripping keeps the key part intact, so both
+    // canonical "ctrl+num_plus" and legacy "ctrl+num_+" resolve.
+    let (modifiers, key_part) = strip_modifier_prefix(key_str);
 
     // Parse the actual key
     let key_code = match key_part {
@@ -1312,22 +2056,13 @@ pub fn parse_key_string(key_str: &str) -> Option<(KeyCode, KeyModifiers)> {
         "page_up" | "pageup" => KeyCode::PageUp,
         "page_down" | "pagedown" => KeyCode::PageDown,
 
-        // Numpad keys (when used with modifiers like shift+num_1)
-        "num_0" => KeyCode::Keypad0,
-        "num_1" => KeyCode::Keypad1,
-        "num_2" => KeyCode::Keypad2,
-        "num_3" => KeyCode::Keypad3,
-        "num_4" => KeyCode::Keypad4,
-        "num_5" => KeyCode::Keypad5,
-        "num_6" => KeyCode::Keypad6,
-        "num_7" => KeyCode::Keypad7,
-        "num_8" => KeyCode::Keypad8,
-        "num_9" => KeyCode::Keypad9,
-        "num_." => KeyCode::KeypadPeriod,
-        "num_+" => KeyCode::KeypadPlus,
-        "num_-" => KeyCode::KeypadMinus,
-        "num_*" => KeyCode::KeypadMultiply,
-        "num_/" => KeyCode::KeypadDivide,
+        // Numpad keys, bare or modified: canonical word form ("num_plus",
+        // "ctrl+num_plus") and legacy symbol aliases ("num_+", "ctrl+num_+") all
+        // arrive here intact because modifiers were prefix-stripped, not split.
+        s if KeyCode::from_keypad_name(s).is_some() => {
+            // Safe: the guard just proved this resolves.
+            KeyCode::from_keypad_name(s)?
+        }
 
         // Function keys
         "f1" => KeyCode::F(1),
@@ -1451,7 +2186,10 @@ impl Config {
     /// Resolve which controller.toml a save targets: the global file, or a
     /// character's override file. The single scope→path decision shared by
     /// every controller saver.
-    fn controller_save_path(is_global: bool, character: Option<&str>) -> Result<std::path::PathBuf> {
+    fn controller_save_path(
+        is_global: bool,
+        character: Option<&str>,
+    ) -> Result<std::path::PathBuf> {
         if is_global {
             Self::common_controller_path()
         } else {
@@ -1524,6 +2262,51 @@ impl Config {
         layers
     }
 
+    /// Migrate one controller.toml file from the legacy `[controller_shift]`
+    /// bank to composite modifier keys, in place. A no-op when the file is
+    /// absent, unreadable, has no shift table, or is already migrated (the
+    /// marker guards re-runs). Failures are logged and swallowed — a bad
+    /// migration must never wedge startup, and the merge/resolve paths still
+    /// read whatever is on disk.
+    fn migrate_controller_file(path: &std::path::Path) {
+        if !path.exists() {
+            return;
+        }
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(err) => {
+                tracing::warn!("Controller migration: failed to read {:?}: {}", path, err);
+                return;
+            }
+        };
+        if let Some(migrated) = migrate_controller_shift_text(&text) {
+            match write_atomic(path, migrated) {
+                Ok(()) => tracing::info!(
+                    "Migrated legacy [controller_shift] to modifier keys in {:?}",
+                    path
+                ),
+                Err(err) => {
+                    tracing::warn!("Controller migration: failed to write {:?}: {}", path, err)
+                }
+            }
+        }
+    }
+
+    /// One-time migration entry point: fold the legacy `[controller_shift]`
+    /// bank into composite modifier keys for the global controller.toml and
+    /// the given character's override file. Idempotent (marker-guarded), so
+    /// it is safe to call on every load; runs before the binds are read.
+    pub fn migrate_controller_shift_layers(character: Option<&str>) {
+        if let Ok(path) = Self::common_controller_path() {
+            Self::migrate_controller_file(&path);
+        }
+        if character.is_some() {
+            if let Ok(path) = Self::controller_path(character) {
+                Self::migrate_controller_file(&path);
+            }
+        }
+    }
+
     /// Load the radial default-wheel slices from `[[controller_wheel]]`,
     /// global base with the character's override winning wholesale (the ring
     /// is one array, so a character that defines it replaces it entirely).
@@ -1533,7 +2316,10 @@ impl Config {
             toml_value.get("controller_wheel")?.clone().try_into().ok()
         };
         // Last layer that defines the ring wins (character over global).
-        Ok(last_controller_value(&Self::controller_layers(character), slices_from).unwrap_or_default())
+        Ok(
+            last_controller_value(&Self::controller_layers(character), slices_from)
+                .unwrap_or_default(),
+        )
     }
 
     /// Load the phone's touch wheel from `[touch_wheel]` (character over
@@ -1542,9 +2328,17 @@ impl Config {
     pub fn load_touch_wheel(character: Option<&str>) -> Result<Vec<WheelSlice>> {
         let slices_from = |contents: &str| -> Option<Vec<WheelSlice>> {
             let toml_value: toml::Value = toml::from_str(contents).ok()?;
-            toml_value.get("touch_wheel")?.get("slices")?.clone().try_into().ok()
+            toml_value
+                .get("touch_wheel")?
+                .get("slices")?
+                .clone()
+                .try_into()
+                .ok()
         };
-        Ok(last_controller_value(&Self::controller_layers(character), slices_from).unwrap_or_default())
+        Ok(
+            last_controller_value(&Self::controller_layers(character), slices_from)
+                .unwrap_or_default(),
+        )
     }
 
     /// Replace the touch wheel's slice list in the controller config
@@ -1582,7 +2376,10 @@ impl Config {
                 .try_into()
                 .ok()
         };
-        Ok(last_controller_value(&Self::controller_layers(character), list_from).unwrap_or_default())
+        Ok(
+            last_controller_value(&Self::controller_layers(character), list_from)
+                .unwrap_or_default(),
+        )
     }
 
     /// Replace the overlay legend's curated entry list.
@@ -1611,7 +2408,10 @@ impl Config {
             let toml_value: toml::Value = toml::from_str(contents).ok()?;
             toml_value.get("controller_rumble")?.clone().try_into().ok()
         };
-        Ok(last_controller_value(&Self::controller_layers(character), section_from).unwrap_or_default())
+        Ok(
+            last_controller_value(&Self::controller_layers(character), section_from)
+                .unwrap_or_default(),
+        )
     }
 
     /// Replace the `[controller_rumble]` section.
@@ -1635,7 +2435,10 @@ impl Config {
             let toml_value: toml::Value = toml::from_str(contents).ok()?;
             toml_value.get("controller_tuning")?.clone().try_into().ok()
         };
-        Ok(last_controller_value(&Self::controller_layers(character), section_from).unwrap_or_default())
+        Ok(
+            last_controller_value(&Self::controller_layers(character), section_from)
+                .unwrap_or_default(),
+        )
     }
 
     /// Replace the `[controller_tuning]` section.
@@ -1721,18 +2524,22 @@ impl Config {
     }
 
     /// Resolve a wheel pick from a remote client: `path` indexes down to
-    /// a leaf slice, whose non-empty command is returned. Folder slices
-    /// and empty commands resolve to None (nothing to fire).
+    /// a leaf slice, whose non-empty command is returned. Folder slices,
+    /// None-type dead zones, and empty commands resolve to None (nothing
+    /// to fire) — a dead zone is inert everywhere a wheel renders.
     pub fn wheel_pick_command(&self, key: &str, path: &[usize]) -> Option<String> {
         let (&leaf, folders) = path.split_last()?;
         let slice = self.wheel_level_slices(key, folders)?.get(leaf)?;
-        (!slice.is_folder() && !slice.command.is_empty()).then(|| slice.command.clone())
+        (!slice.is_folder() && !slice.is_none_type() && !slice.command.is_empty())
+            .then(|| slice.command.clone())
     }
 
     /// Replace one wheel's slice list in the global keybinds.toml:
     /// None = the default wheel ([[controller_wheel]]), Some(name) =
-    /// [controller_wheels.<name>]. An empty slice list deletes a named
-    /// wheel outright.
+    /// [controller_wheels.<name>]. An empty slice list keeps the wheel
+    /// (as an empty array) — wheel lifetime is decoupled from its
+    /// contents; deleting a wheel is an explicit act
+    /// (`delete_controller_wheel_named`).
     /// Serialize a wheel slice array to a TOML fragment under the given
     /// top-level key, with nested folder `slices` emitted as inline arrays
     /// of inline tables. `toml::to_string_pretty` writes a folder's nested
@@ -1761,6 +2568,9 @@ impl Config {
             }
             if slice.back {
                 t.insert("back", Value::from(true));
+            }
+            if let Some(fire_type) = &slice.fire_type {
+                t.insert("fire_type", Value::from(fire_type.clone()));
             }
             if !slice.slices.is_empty() {
                 t.insert("slices", Self::wheel_slices_to_inline(&slice.slices));
@@ -1848,27 +2658,45 @@ impl Config {
                 );
             }
             Some(wheel) => {
-                if slices.is_empty() {
-                    if let Some(t) = doc
-                        .get_mut("controller_wheels")
-                        .and_then(|i| i.as_table_mut())
-                    {
-                        t.remove(wheel);
-                    }
-                } else {
-                    // Ensure the parent table exists, then set the named
-                    // wheel's slice array (inline tables so nested folders
-                    // stay bound to their parent).
-                    if doc.get("controller_wheels").is_none() {
-                        doc["controller_wheels"] = toml_edit::table();
-                    }
-                    doc["controller_wheels"][wheel] =
-                        toml_edit::Item::Value(Self::wheel_slices_to_inline(slices));
+                // Ensure the parent table exists, then set the named
+                // wheel's slice array (inline tables so nested folders
+                // stay bound to their parent). An empty list writes an
+                // empty array — never a delete: a wheel the user emptied
+                // mid-edit (or that only meta references) must survive.
+                if doc.get("controller_wheels").is_none() {
+                    doc["controller_wheels"] = toml_edit::table();
                 }
+                doc["controller_wheels"][wheel] =
+                    toml_edit::Item::Value(Self::wheel_slices_to_inline(slices));
             }
         }
         write_atomic(&path, doc.to_string())
             .with_context(|| format!("Failed to write controller file: {:?}", path))?;
+        Ok(())
+    }
+
+    /// Delete a named wheel outright: its `[controller_wheels.<name>]`
+    /// slice array AND its `[controller_wheels_meta.<name>]` entry, from
+    /// the chosen scope's controller file. The caller owns the guardrails
+    /// (clearing any `controller_wheel:<name>` opener binds so no dangling
+    /// reference survives).
+    pub fn delete_controller_wheel_named(
+        name: &str,
+        is_global: bool,
+        character: Option<&str>,
+    ) -> Result<()> {
+        let (path, mut doc) = Self::load_controller_document(is_global, character)?;
+        let mut changed = false;
+        for section in ["controller_wheels", "controller_wheels_meta"] {
+            if let Some(t) = doc.get_mut(section).and_then(|i| i.as_table_mut()) {
+                changed |= t.remove(name).is_some();
+            }
+        }
+        if changed {
+            write_atomic(&path, doc.to_string())
+                .with_context(|| format!("Failed to write controller file: {:?}", path))?;
+            tracing::info!("Deleted controller wheel '{}' from {:?}", name, path);
+        }
         Ok(())
     }
 
@@ -1892,41 +2720,27 @@ impl Config {
         Ok(())
     }
 
-    fn controller_section_name(shift: bool) -> &'static str {
-        if shift {
-            "controller_shift"
-        } else {
-            "controller"
-        }
-    }
-
-    /// Load controller (gamepad) bindings from a `[controller]`-family
-    /// section, merged by button: the global layer is the base and a
-    /// character's controller.toml overrides individual buttons, with unset
-    /// buttons falling through to global. Falls back to the shipped defaults
-    /// when neither layer has the section (pre-refresh installs).
-    pub fn load_controller_binds_layer(
-        shift: bool,
+    /// Load controller (gamepad) bindings from the `[controller]` section,
+    /// merged by key: the global layer is the base and a character's
+    /// controller.toml overrides individual keys, with unset keys falling
+    /// through to global. Keys are canonical bind keys — a bare button
+    /// (`south`) or a composite modifier combo (`l2+dpad_down`). Falls back
+    /// to the shipped defaults when neither layer has the section.
+    pub fn load_controller_binds(
         character: Option<&str>,
     ) -> Result<HashMap<String, KeyBindAction>> {
-        let section = Self::controller_section_name(shift);
         Ok(merge_controller_bind_layers(
-            section,
+            "controller",
             &Self::controller_layers(character),
         ))
     }
 
-    /// Base-layer controller bindings (`[controller]`).
-    pub fn load_controller_binds(character: Option<&str>) -> Result<HashMap<String, KeyBindAction>> {
-        Self::load_controller_binds_layer(false, character)
-    }
-
-    /// A character's own controller binds for one layer, NOT merged with
-    /// global — the editor uses this to tell whether a given button is a
-    /// character override (so it can tag the row and route the edit to the
-    /// right file). Empty when the character has no controller.toml.
+    /// A character's own controller binds, NOT merged with global — the
+    /// editor uses this to tell whether a given key is a character override
+    /// (so it can tag the row and route the edit to the right file). Empty
+    /// when the character has no controller.toml. The migration marker is
+    /// filtered out so it never reads as a phantom binding.
     pub fn load_character_controller_binds_only(
-        shift: bool,
         character: Option<&str>,
     ) -> Result<HashMap<String, KeyBindAction>> {
         let path = Self::controller_path(character)?;
@@ -1935,26 +2749,28 @@ impl Config {
         }
         let contents = fs::read_to_string(&path)
             .with_context(|| format!("Failed to read character controller: {:?}", path))?;
-        let binds = toml::from_str::<toml::Value>(&contents)
+        let binds: HashMap<String, KeyBindAction> = toml::from_str::<toml::Value>(&contents)
             .ok()
-            .and_then(|v| v.get(Self::controller_section_name(shift)).cloned())
+            .and_then(|v| v.get("controller").cloned())
+            .map(strip_migration_marker)
             .and_then(|t| t.try_into().ok())
             .unwrap_or_default();
         Ok(binds)
     }
 
-    /// Save one controller binding into a `[controller]`-family section of
-    /// the global controller.toml (created if missing).
+    /// Save one controller binding into the `[controller]` section of the
+    /// global or a character's controller.toml (created if missing). `key`
+    /// is the canonical bind key — a bare button or a composite modifier
+    /// combo (`l2+dpad_down`); such keys are quoted automatically on write.
     pub fn save_single_controller_bind(
-        button: &str,
+        key: &str,
         action: &KeyBindAction,
-        shift: bool,
         is_global: bool,
         character: Option<&str>,
     ) -> Result<()> {
         let (path, mut toml_table) = Self::load_controller_table(is_global, character)?;
         let section = toml_table
-            .entry(Self::controller_section_name(shift).to_string())
+            .entry("controller".to_string())
             .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
         if let toml::Value::Table(table) = section {
             let action_value = match action {
@@ -1968,18 +2784,18 @@ impl Config {
                     toml::Value::Table(macro_table)
                 }
             };
-            table.insert(button.to_string(), action_value);
+            table.insert(key.to_string(), action_value);
         }
         Self::write_controller_table(&path, &toml_table)?;
-        tracing::info!("Saved controller bind '{}' to {:?}", button, path);
+        tracing::info!("Saved controller bind '{}' to {:?}", key, path);
         Ok(())
     }
 
-    /// Delete one controller binding from a `[controller]`-family section
-    /// of the global or a character's controller.toml.
+    /// Delete one controller binding from the `[controller]` section of the
+    /// global or a character's controller.toml. `key` is the canonical bind
+    /// key (bare or composite).
     pub fn delete_single_controller_bind(
-        button: &str,
-        shift: bool,
+        key: &str,
         is_global: bool,
         character: Option<&str>,
     ) -> Result<()> {
@@ -1991,12 +2807,10 @@ impl Config {
             .with_context(|| format!("Failed to read controller file: {:?}", path))?;
         let mut toml_table: toml::value::Table = toml::from_str(&contents)
             .with_context(|| format!("Failed to parse controller file: {:?}", path))?;
-        if let Some(toml::Value::Table(table)) =
-            toml_table.get_mut(Self::controller_section_name(shift))
-        {
-            if table.remove(button).is_some() {
+        if let Some(toml::Value::Table(table)) = toml_table.get_mut("controller") {
+            if table.remove(key).is_some() {
                 Self::write_controller_table(&path, &toml_table)?;
-                tracing::info!("Deleted controller bind '{}' from {:?}", button, path);
+                tracing::info!("Deleted controller bind '{}' from {:?}", key, path);
             }
         }
         Ok(())
@@ -2340,7 +3154,7 @@ impl Config {
                 .clone()
                 .try_into()
                 .context("Failed to parse [menu] section from common keybinds")?;
-            Ok(menu_keybinds)
+            Ok(menu_keybinds.normalized())
         } else {
             Ok(MenuKeybinds::default())
         }
@@ -2367,7 +3181,7 @@ impl Config {
                     .clone()
                     .try_into()
                     .context("Failed to parse [menu] section")?;
-                return Ok(menu_keybinds);
+                return Ok(menu_keybinds.normalized());
             }
             // Character file exists but has no [menu] section - fall through to global
         }
@@ -2533,40 +3347,152 @@ pub fn default_keybinds() -> HashMap<String, KeyBindAction> {
         }),
     );
     map.insert(
-        "num_.".to_string(),
+        "num_decimal".to_string(),
         KeyBindAction::Macro(MacroAction {
             macro_text: "up\r".to_string(),
         }),
     );
     map.insert(
-        "num_+".to_string(),
+        "num_plus".to_string(),
         KeyBindAction::Macro(MacroAction {
             macro_text: "look\r".to_string(),
         }),
     );
     map.insert(
-        "num_-".to_string(),
+        "num_minus".to_string(),
         KeyBindAction::Macro(MacroAction {
             macro_text: "info\r".to_string(),
         }),
     );
     map.insert(
-        "num_*".to_string(),
+        "num_multiply".to_string(),
         KeyBindAction::Macro(MacroAction {
             macro_text: "exp\r".to_string(),
         }),
     );
     map.insert(
-        "num_/".to_string(),
+        "num_divide".to_string(),
         KeyBindAction::Macro(MacroAction {
             macro_text: "health\r".to_string(),
         }),
     );
 
-    // Note: Shift+numpad doesn't work on Windows - the OS doesn't report SHIFT modifier for numpad numeric keys
-    // If you want peer keybinds, use alt+numpad or ctrl+numpad instead (those modifiers work with numpad)
+    // Numpad keys accept any modifier combination: "ctrl+num_8", "alt+num_divide",
+    // "ctrl+alt+num_plus". This relies on the canonical word-form names above - a
+    // literal '+' in a key name would collide with the modifier separator.
+    //
+    // Shift+numpad works too, with one caveat: Windows temporarily overrides NumLock
+    // while Shift is held, so the numpad reports its navigation twin (Shift+num_8
+    // arrives as Up). We recover the numpad identity from the console's ENHANCED_KEY
+    // flag, but the recovered key is indistinguishable from the same physical key
+    // pressed with NumLock off.
 
     map
+}
+
+// ── Legacy shift-layer migration ────────────────────────────────────────
+
+/// Marker key stamped into `[controller]` once the legacy `[controller_shift]`
+/// bank has been folded into composite modifier keys. Its presence makes
+/// migration idempotent: a re-run is a no-op, so we never double-prefix a
+/// bind or re-stack after the user has since edited things. It is filtered
+/// out on load so it never appears as a phantom button binding.
+pub(crate) const CONTROLLER_MIGRATED_MARKER: &str = "_shift_migrated";
+
+/// Fold a legacy `[controller_shift]` layer into composite modifier keys.
+///
+/// Pure text→text so it is filesystem-free and unit-testable; the file
+/// driver (`migrate_controller_file`) just supplies/writes the string.
+/// Returns `Some(new_text)` when a migration was performed, `None` when
+/// there was nothing to do (no shift table, or already migrated) so the
+/// caller can skip the write.
+///
+/// Transform, given the button(s) declared `controller_shift` in
+/// `[controller]` (the implicit modifier — normally just `l2`):
+///  * each `[controller_shift]` entry `btn = val` becomes
+///    `"<modifier>+btn" = val` in `[controller]` (canonical key order);
+///  * each shift-declaring button flips from `controller_shift` to
+///    `controller_modifier`;
+///  * `[controller_shift]` is removed and the marker is stamped.
+///
+/// If `[controller_shift]` exists but no button declares `controller_shift`
+/// (an orphaned bank), we fall back to `l2` as the modifier and also declare
+/// it — otherwise those binds would become unreachable. Comments and the
+/// `[[controller_wheel]]` arrays are preserved (toml_edit round-trip).
+pub(crate) fn migrate_controller_shift_text(text: &str) -> Option<String> {
+    use toml_edit::{DocumentMut, Item, Table, Value};
+
+    let mut doc = text.parse::<DocumentMut>().ok()?;
+
+    // Nothing to migrate without a shift table.
+    if doc.get("controller_shift").is_none() {
+        return None;
+    }
+    // Idempotent: already migrated (marker present in [controller]).
+    if doc
+        .get("controller")
+        .and_then(Item::as_table)
+        .map(|t| t.contains_key(CONTROLLER_MIGRATED_MARKER))
+        .unwrap_or(false)
+    {
+        return None;
+    }
+
+    // Which buttons act as the shift modifier in [controller]?
+    let mut modifier_buttons: Vec<String> = Vec::new();
+    if let Some(base) = doc.get("controller").and_then(Item::as_table) {
+        for (btn, item) in base.iter() {
+            if item.as_str() == Some("controller_shift") {
+                modifier_buttons.push(btn.to_string());
+            }
+        }
+    }
+    // Orphaned shift bank (no declaring button): fall back to the historical
+    // default so the binds survive, and declare l2 as the modifier below.
+    let orphaned = modifier_buttons.is_empty();
+    if orphaned {
+        modifier_buttons.push("l2".to_string());
+    }
+
+    // Snapshot the shift entries before mutating the document.
+    let shift_entries: Vec<(String, Value)> = doc
+        .get("controller_shift")
+        .and_then(Item::as_table)
+        .map(|t| {
+            t.iter()
+                .filter_map(|(k, v)| v.as_value().map(|v| (k.to_string(), v.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Ensure a [controller] table exists to write into.
+    if doc.get("controller").is_none() {
+        doc["controller"] = Item::Table(Table::new());
+    }
+    let base = doc["controller"].as_table_mut()?;
+
+    // Flip each declaring button to controller_modifier (and declare the
+    // fallback l2 if the bank was orphaned).
+    for btn in &modifier_buttons {
+        base.insert(btn, toml_edit::value("controller_modifier"));
+    }
+
+    // Fold shift entries into composite keys. A single modifier is the common
+    // case; if several buttons were all `controller_shift`, each gets its own
+    // composite (any of them chords the same way, matching old behavior where
+    // holding any shift button flipped the bank).
+    for (btn, val) in &shift_entries {
+        for modifier in &modifier_buttons {
+            let key = ControllerBindKey::new(btn.clone(), [modifier.clone()]).canonical();
+            base.insert(&key, Item::Value(val.clone()));
+        }
+    }
+
+    // Stamp the marker and drop the legacy table.
+    base.insert(CONTROLLER_MIGRATED_MARKER, toml_edit::value(true));
+    doc.remove("controller_shift");
+
+    Some(doc.to_string())
 }
 
 // ── Pure controller-layer merge helpers ────────────────────────────────
@@ -2579,17 +3505,33 @@ pub fn default_keybinds() -> HashMap<String, KeyBindAction> {
 /// layers (the character override) win per key, unset keys fall through to
 /// the base. A layer that doesn't parse or lacks the table contributes
 /// nothing. Used for `[controller]` / `[controller_shift]` binds.
-fn merge_controller_bind_layers(section: &str, layers: &[String]) -> HashMap<String, KeyBindAction> {
+fn merge_controller_bind_layers(
+    section: &str,
+    layers: &[String],
+) -> HashMap<String, KeyBindAction> {
     let mut merged: HashMap<String, KeyBindAction> = HashMap::new();
     for text in layers {
         let binds: HashMap<String, KeyBindAction> = toml::from_str::<toml::Value>(text)
             .ok()
             .and_then(|v| v.get(section).cloned())
+            // Strip the migration marker at the Value level BEFORE converting:
+            // it is a bool, so leaving it in fails the whole-table try_into and
+            // silently drops every binding.
+            .map(strip_migration_marker)
             .and_then(|t| t.try_into().ok())
             .unwrap_or_default();
         merged.extend(binds);
     }
     merged
+}
+
+/// Remove the migration marker key from a `[controller]` table Value so it
+/// never reaches `KeyBindAction` deserialization (it is a bool, not a bind).
+fn strip_migration_marker(mut section: toml::Value) -> toml::Value {
+    if let Some(table) = section.as_table_mut() {
+        table.remove(CONTROLLER_MIGRATED_MARKER);
+    }
+    section
 }
 
 /// Map-merge a named `[table.<name>]` collection across layers, where each
@@ -2615,16 +3557,44 @@ where
 /// section replaces the global one wholesale (the value is one indivisible
 /// unit — a ring array, an overlay list, a tuning/rumble struct). Returns
 /// None only when no layer defines it (loaders then use the type default).
-fn last_controller_value<T>(
-    layers: &[String],
-    extract: impl Fn(&str) -> Option<T>,
-) -> Option<T> {
+fn last_controller_value<T>(layers: &[String], extract: impl Fn(&str) -> Option<T>) -> Option<T> {
     layers.iter().rev().find_map(|text| extract(text))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reserved GUI combos: Ctrl+C/X/V carry OS-synthesized clipboard events
+    /// beneath the key layer, so binding a DIFFERENT action there is refused
+    /// with a reason; binding the matching clipboard action (or any other
+    /// combo) is allowed.
+    #[test]
+    fn reserved_combos_refuse_conflicting_actions() {
+        let other = KeyBindAction::Action("clear_search".to_string());
+        let makro = KeyBindAction::Macro(MacroAction {
+            macro_text: "hide\r".to_string(),
+        });
+
+        assert!(reserved_combo_conflict("ctrl+c", &other).is_some());
+        assert!(reserved_combo_conflict("Ctrl+V", &makro).is_some());
+        // ctrl+x has no matching action in the vocabulary — always refused.
+        assert!(
+            reserved_combo_conflict("ctrl+x", &KeyBindAction::Action("copy".to_string())).is_some()
+        );
+
+        // The natural clipboard action on its own combo is fine.
+        assert!(
+            reserved_combo_conflict("ctrl+c", &KeyBindAction::Action("copy".to_string())).is_none()
+        );
+        assert!(
+            reserved_combo_conflict("ctrl+v", &KeyBindAction::Action("paste".to_string()))
+                .is_none()
+        );
+        // Everything else is untouched.
+        assert!(reserved_combo_conflict("ctrl+q", &other).is_none());
+        assert!(reserved_combo_conflict("f5", &makro).is_none());
+    }
 
     /// The [menu] section that save_menu_keybinds writes must survive a
     /// serialize → deserialize round trip with every field intact (the save
@@ -2657,7 +3627,11 @@ mod tests {
     /// a FIELDS entry means the editors can't reach it — this catches that.
     #[test]
     fn menu_keybind_fields_cover_all_26_and_round_trip() {
-        assert_eq!(MenuKeybinds::FIELDS.len(), 26, "expected 26 menu keybind fields");
+        assert_eq!(
+            MenuKeybinds::FIELDS.len(),
+            26,
+            "expected 26 menu keybind fields"
+        );
 
         // Every field's setter writes what its getter reads back.
         let mut menu = MenuKeybinds::default();
@@ -2677,8 +3651,10 @@ mod tests {
         for (i, field) in MenuKeybinds::FIELDS.iter().enumerate() {
             (field.set)(&mut fresh, format!("K{i}"));
         }
-        let values: std::collections::HashSet<&str> =
-            MenuKeybinds::FIELDS.iter().map(|f| (f.get)(&fresh)).collect();
+        let values: std::collections::HashSet<&str> = MenuKeybinds::FIELDS
+            .iter()
+            .map(|f| (f.get)(&fresh))
+            .collect();
         assert_eq!(values.len(), 26, "some FIELDS entries alias the same field");
     }
 
@@ -2732,7 +3708,10 @@ mod tests {
         let merged = merge_controller_bind_layers("controller", &[global, character]);
 
         assert_eq!(merged.get("south").unwrap().display_value(), "search"); // overridden
-        assert_eq!(merged.get("start").unwrap().display_value(), "interact_mode"); // inherited
+        assert_eq!(
+            merged.get("start").unwrap().display_value(),
+            "interact_mode"
+        ); // inherited
         assert_eq!(merged.get("north").unwrap().display_value(), "n\r"); // added
         assert_eq!(merged.len(), 3);
     }
@@ -2923,15 +3902,31 @@ command = \"fire\"
     fn interact_and_menu_nav_actions_map_correctly() {
         // Configurable interact/menu nav actions must map to their exact
         // variants (a from_str typo would silently break menu control).
-        assert_eq!(KeyAction::from_str("interact_select"), Some(KeyAction::InteractSelect));
+        assert_eq!(
+            KeyAction::from_str("interact_select"),
+            Some(KeyAction::InteractSelect)
+        );
         assert_eq!(KeyAction::from_str("menu_up"), Some(KeyAction::MenuUp));
         assert_eq!(KeyAction::from_str("menu_down"), Some(KeyAction::MenuDown));
         assert_eq!(KeyAction::from_str("menu_left"), Some(KeyAction::MenuLeft));
-        assert_eq!(KeyAction::from_str("menu_right"), Some(KeyAction::MenuRight));
-        assert_eq!(KeyAction::from_str("menu_cancel"), Some(KeyAction::MenuCancel));
+        assert_eq!(
+            KeyAction::from_str("menu_right"),
+            Some(KeyAction::MenuRight)
+        );
+        assert_eq!(
+            KeyAction::from_str("menu_cancel"),
+            Some(KeyAction::MenuCancel)
+        );
         // And they're all offered in the controller editor dropdown.
         let controller: Vec<&str> = KeyAction::controller_action_names().collect();
-        for n in ["interact_select","menu_up","menu_down","menu_left","menu_right","menu_cancel"] {
+        for n in [
+            "interact_select",
+            "menu_up",
+            "menu_down",
+            "menu_left",
+            "menu_right",
+            "menu_cancel",
+        ] {
             assert!(controller.contains(&n), "{n} missing from dropdown list");
         }
     }
@@ -2957,7 +3952,11 @@ command = \"fire\"
         // action silently shadow another in every dropdown).
         let mut seen = std::collections::HashSet::new();
         for def in KeyAction::ACTIONS {
-            assert!(seen.insert(def.name), "duplicate action name '{}'", def.name);
+            assert!(
+                seen.insert(def.name),
+                "duplicate action name '{}'",
+                def.name
+            );
         }
 
         // (c) Every exempt name still parses (the non-table escape hatches must
@@ -2973,7 +3972,10 @@ command = \"fire\"
             );
         }
         // The wheel prefix form resolves via the exempt path, not a table row.
-        assert_eq!(KeyAction::from_str("controller_wheel:portals"), Some(KeyAction::ControllerWheel));
+        assert_eq!(
+            KeyAction::from_str("controller_wheel:portals"),
+            Some(KeyAction::ControllerWheel)
+        );
 
         // (d) The two generated dropdown sets are exactly the table's slices,
         // in table order — the TUI form and controller editor cannot offer a
@@ -3004,12 +4006,24 @@ command = \"fire\"
             label: "stance".into(),
             command: String::new(),
             slices: vec![
-                WheelSlice { label: "offensive".into(), command: "stance offensive".into(), ..Default::default() },
-                WheelSlice { label: "defensive".into(), command: "stance defensive".into(), ..Default::default() },
+                WheelSlice {
+                    label: "offensive".into(),
+                    command: "stance offensive".into(),
+                    ..Default::default()
+                },
+                WheelSlice {
+                    label: "defensive".into(),
+                    command: "stance defensive".into(),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
-        let leaf = |l: &str| WheelSlice { label: l.into(), command: l.into(), ..Default::default() };
+        let leaf = |l: &str| WheelSlice {
+            label: l.into(),
+            command: l.into(),
+            ..Default::default()
+        };
         let wheel = vec![leaf("look"), stance, leaf("exp"), leaf("health")];
 
         // Serialize the way the writer does, re-parse, and confirm the
@@ -3022,7 +4036,11 @@ command = \"fire\"
         let serialized = doc.to_string();
         let reparsed: Vec<WheelSlice> = {
             let doc: toml::Value = toml::from_str(&serialized).expect("valid TOML");
-            doc.get("controller_wheel").expect("wheel array").clone().try_into().expect("parse slices")
+            doc.get("controller_wheel")
+                .expect("wheel array")
+                .clone()
+                .try_into()
+                .expect("parse slices")
         };
         assert_eq!(reparsed.len(), 4, "top-level slice count preserved");
         assert_eq!(reparsed[0].label, "look");
@@ -3049,7 +4067,12 @@ command = \"fire\"
         assert!(validate_wheel_spans("w", &[sp("a", None), sp("b", None)]).is_empty());
 
         // One 120 + three free @ 80 each: fine.
-        let ok = vec![sp("a", Some(120.0)), sp("b", None), sp("c", None), sp("d", None)];
+        let ok = vec![
+            sp("a", Some(120.0)),
+            sp("b", None),
+            sp("c", None),
+            sp("d", None),
+        ];
         assert!(validate_wheel_spans("w", &ok).is_empty());
 
         // Explicit spans sum over 360 (200 + 200): SumOver.
@@ -3108,10 +4131,10 @@ command = \"fire\"
             ..Default::default()
         };
         let nested = validate_wheel_spans("w", &[folder]);
-        assert!(!nested
-            .iter()
-            .any(|i| matches!(i, WheelSpanIssue::BackAtTopLevel { .. }
-                | WheelSpanIssue::MultipleBack { .. })));
+        assert!(!nested.iter().any(|i| matches!(
+            i,
+            WheelSpanIssue::BackAtTopLevel { .. } | WheelSpanIssue::MultipleBack { .. }
+        )));
 
         // Two Backs in one ring: MultipleBack.
         let folder2 = WheelSlice {
@@ -3131,8 +4154,18 @@ command = \"fire\"
             label: "stance".into(),
             command: String::new(),
             slices: vec![
-                WheelSlice { label: "def".into(), command: "d".into(), span: Some(200.0), ..Default::default() },
-                WheelSlice { label: "off".into(), command: "o".into(), span: Some(200.0), ..Default::default() },
+                WheelSlice {
+                    label: "def".into(),
+                    command: "d".into(),
+                    span: Some(200.0),
+                    ..Default::default()
+                },
+                WheelSlice {
+                    label: "off".into(),
+                    command: "o".into(),
+                    span: Some(200.0),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
@@ -3164,7 +4197,11 @@ command = \"fire\"
                 span: Some(60.0),
                 ..Default::default()
             },
-            WheelSlice { label: "hide".into(), command: "hide".into(), ..Default::default() },
+            WheelSlice {
+                label: "hide".into(),
+                command: "hide".into(),
+                ..Default::default()
+            },
         ];
         let mut doc = toml_edit::DocumentMut::new();
         doc.insert(
@@ -3172,22 +4209,44 @@ command = \"fire\"
             toml_edit::Item::Value(Config::wheel_slices_to_inline(&wheel)),
         );
         let serialized = doc.to_string();
-        assert!(serialized.contains("span = 120.0"), "explicit span written: {serialized}");
-        assert!(serialized.contains("inner = 20"), "explicit inner written: {serialized}");
-        assert!(serialized.contains("back = true"), "back flag written: {serialized}");
+        assert!(
+            serialized.contains("span = 120.0"),
+            "explicit span written: {serialized}"
+        );
+        assert!(
+            serialized.contains("inner = 20"),
+            "explicit inner written: {serialized}"
+        );
+        assert!(
+            serialized.contains("back = true"),
+            "back flag written: {serialized}"
+        );
         // The span-less slice's inline table must not mention either key.
         let hide_entry = serialized
             .split("label = \"hide\"")
             .nth(1)
             .expect("hide slice present");
         let hide_entry = hide_entry.split('}').next().unwrap();
-        assert!(!hide_entry.contains("span"), "no span on unset slice: {hide_entry}");
-        assert!(!hide_entry.contains("inner"), "no inner on unset slice: {hide_entry}");
-        assert!(!hide_entry.contains("back"), "no back on a normal slice: {hide_entry}");
+        assert!(
+            !hide_entry.contains("span"),
+            "no span on unset slice: {hide_entry}"
+        );
+        assert!(
+            !hide_entry.contains("inner"),
+            "no inner on unset slice: {hide_entry}"
+        );
+        assert!(
+            !hide_entry.contains("back"),
+            "no back on a normal slice: {hide_entry}"
+        );
 
         let reparsed: Vec<WheelSlice> = {
             let doc: toml::Value = toml::from_str(&serialized).expect("valid TOML");
-            doc.get("controller_wheel").unwrap().clone().try_into().expect("parse slices")
+            doc.get("controller_wheel")
+                .unwrap()
+                .clone()
+                .try_into()
+                .expect("parse slices")
         };
         assert_eq!(reparsed, wheel, "wheel round-trips exactly");
 
@@ -3196,9 +4255,65 @@ command = \"fire\"
             let doc: toml::Value =
                 toml::from_str("controller_wheel = [{ label = \"look\", command = \"look\" }]")
                     .unwrap();
-            doc.get("controller_wheel").unwrap().clone().try_into().expect("legacy parses")
+            doc.get("controller_wheel")
+                .unwrap()
+                .clone()
+                .try_into()
+                .expect("legacy parses")
         };
         assert_eq!((legacy[0].span, legacy[0].inner), (None, None));
+    }
+
+    #[test]
+    fn wheel_fire_type_round_trips_and_legacy_loads_none() {
+        // fire_type serializes through the inline-table writer and parses
+        // back; slices without it (every pre-v2 config) load as None so
+        // they inherit the global fire_mode (F3a).
+        let wheel = vec![
+            WheelSlice {
+                label: "quick".into(),
+                command: "attack".into(),
+                fire_type: Some("edge".into()),
+                ..Default::default()
+            },
+            WheelSlice {
+                label: "".into(),
+                fire_type: Some("none".into()),
+                ..Default::default()
+            },
+            WheelSlice {
+                label: "look".into(),
+                command: "look".into(),
+                ..Default::default()
+            },
+        ];
+        let inline = Config::wheel_slices_to_inline(&wheel);
+        let toml_str = format!("controller_wheel = {inline}");
+        let doc: toml::Value = toml::from_str(&toml_str).unwrap();
+        let back: Vec<WheelSlice> = doc
+            .get("controller_wheel")
+            .unwrap()
+            .clone()
+            .try_into()
+            .unwrap();
+        assert_eq!(back[0].fire_type.as_deref(), Some("edge"));
+        assert!(back[1].is_none_type());
+        assert_eq!(back[2].fire_type, None, "untyped stays untyped");
+
+        // A none-type slice never resolves a pick command, even with a
+        // stale command left in the file.
+        let legacy: Vec<WheelSlice> = {
+            let doc: toml::Value = toml::from_str(
+                "controller_wheel = [{ label = \"x\", command = \"stab\", fire_type = \"none\" }]",
+            )
+            .unwrap();
+            doc.get("controller_wheel")
+                .unwrap()
+                .clone()
+                .try_into()
+                .unwrap()
+        };
+        assert!(legacy[0].is_none_type());
     }
 
     #[test]
@@ -3206,7 +4321,11 @@ command = \"fire\"
         // start serializes when set, is absent when unset, and — the prune
         // trap — a meta with ONLY start must survive save (the predicate
         // that drops empty metas must count it).
-        let meta = WheelMeta { button: None, stick: None, start: Some(-30.0) };
+        let meta = WheelMeta {
+            button: None,
+            stick: None,
+            start: Some(-30.0),
+        };
         let serialized = toml::to_string(&meta).unwrap();
         assert!(serialized.contains("start = -30.0"), "{serialized}");
         assert!(!serialized.contains("button"), "{serialized}");
@@ -3214,7 +4333,11 @@ command = \"fire\"
         assert_eq!(back.start, Some(-30.0));
 
         // Unset start emits nothing (old files stay byte-identical).
-        let plain = WheelMeta { button: Some("l3".into()), stick: None, start: None };
+        let plain = WheelMeta {
+            button: Some("l3".into()),
+            stick: None,
+            start: None,
+        };
         assert!(!toml::to_string(&plain).unwrap().contains("start"));
 
         // Legacy metas (no start key) load with None.
@@ -3239,20 +4362,39 @@ command = \"fire\"
         let existing = "[controller_shift]\ndpad_up = \"x\"\n\n[controller_shift.south]\nmacro_text = \"stand\\r\"\n";
         let mut doc: toml_edit::DocumentMut = existing.parse().unwrap();
         let stance = WheelSlice {
-            label: "stance".into(), command: String::new(),
+            label: "stance".into(),
+            command: String::new(),
             slices: vec![
-                WheelSlice { label: "offensive".into(), command: "stance offensive".into(), ..Default::default() },
-                WheelSlice { label: "defensive".into(), command: "stance defensive".into(), ..Default::default() },
+                WheelSlice {
+                    label: "offensive".into(),
+                    command: "stance offensive".into(),
+                    ..Default::default()
+                },
+                WheelSlice {
+                    label: "defensive".into(),
+                    command: "stance defensive".into(),
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         };
         let wheel = vec![
-            WheelSlice { label: "look".into(), command: "look".into(), ..Default::default() },
+            WheelSlice {
+                label: "look".into(),
+                command: "look".into(),
+                ..Default::default()
+            },
             stance,
-            WheelSlice { label: "exp".into(), command: "exp".into(), ..Default::default() },
+            WheelSlice {
+                label: "exp".into(),
+                command: "exp".into(),
+                ..Default::default()
+            },
         ];
         Config::set_root_value_before_tables(
-            &mut doc, "controller_wheel", Config::wheel_slices_to_inline(&wheel),
+            &mut doc,
+            "controller_wheel",
+            Config::wheel_slices_to_inline(&wheel),
         );
         let out = doc.to_string();
 
@@ -3275,7 +4417,10 @@ command = \"fire\"
         assert_eq!(slices[2].slices.len(), 0, "exp stays a leaf");
         // The trailing section survived intact.
         assert_eq!(
-            v.get("controller_shift").and_then(|s| s.get("south")).and_then(|s| s.get("macro_text")).and_then(|m| m.as_str()),
+            v.get("controller_shift")
+                .and_then(|s| s.get("south"))
+                .and_then(|s| s.get("macro_text"))
+                .and_then(|m| m.as_str()),
             Some("stand\r")
         );
     }
@@ -3285,17 +4430,30 @@ command = \"fire\"
         // A client-action slice keeps its `client` field through TOML; a
         // plain command slice emits no `client` key (skip_serializing_if).
         let slices = vec![
-            WheelSlice { label: "Room".into(), client: Some("open:room".into()), ..Default::default() },
-            WheelSlice { label: "Look".into(), command: "look".into(), ..Default::default() },
+            WheelSlice {
+                label: "Room".into(),
+                client: Some("open:room".into()),
+                ..Default::default()
+            },
+            WheelSlice {
+                label: "Look".into(),
+                command: "look".into(),
+                ..Default::default()
+            },
         ];
         // Serialize the way save_touch_wheel does — a Value array under a key
         // (a bare top-level array of tables isn't valid TOML).
         let value = toml::Value::try_from(&slices).unwrap();
         let toml_str = toml::to_string(&toml::toml! { slices = (value) }).unwrap();
-        assert!(toml_str.contains("client = \"open:room\""), "client action must serialize: {toml_str}");
+        assert!(
+            toml_str.contains("client = \"open:room\""),
+            "client action must serialize: {toml_str}"
+        );
         // Round-trip back and confirm the command slice carries no client key.
         #[derive(serde::Deserialize)]
-        struct Wrap { slices: Vec<WheelSlice> }
+        struct Wrap {
+            slices: Vec<WheelSlice>,
+        }
         let back: Wrap = toml::from_str(&toml_str).unwrap();
         assert_eq!(back.slices[0].client.as_deref(), Some("open:room"));
         assert_eq!(back.slices[1].client, None);
@@ -3312,7 +4470,9 @@ command = \"fire\"
         assert_eq!(actions.len(), TOUCH_WHEEL_CLIENT_ACTIONS.len());
         for (action, label) in TOUCH_WHEEL_CLIENT_ACTIONS {
             assert!(
-                actions.iter().any(|a| a["action"] == *action && a["label"] == *label),
+                actions
+                    .iter()
+                    .any(|a| a["action"] == *action && a["label"] == *label),
                 "catalog missing {action}"
             );
         }
@@ -3353,6 +4513,231 @@ stick = "right"
         let bare = WheelMeta::default();
         let serialized = toml::Value::try_from(&bare).unwrap();
         assert_eq!(serialized.as_table().map(|t| t.len()), Some(0));
+    }
+
+    // ===========================================
+    // ControllerBindKey - canonical modifier keys
+    // ===========================================
+
+    #[test]
+    fn controller_bind_key_collapses_modifier_order() {
+        // l2+r1 and r1+l2 must produce ONE canonical key so the two orders
+        // are the same binding — the whole point of storing them canonically.
+        let a = ControllerBindKey::new("dpad_down", ["l2".into(), "r1".into()]);
+        let b = ControllerBindKey::new("dpad_down", ["r1".into(), "l2".into()]);
+        assert_eq!(a.canonical(), b.canonical());
+        // Canonical order follows CONTROLLER_BUTTON_ORDER (r1 before l2).
+        assert_eq!(a.canonical(), "r1+l2+dpad_down");
+    }
+
+    #[test]
+    fn controller_bind_key_bare_and_dedup_and_self_drop() {
+        // A bare binding is just the button name (pre-modifier configs parse
+        // unchanged).
+        let bare = ControllerBindKey::new("south", std::iter::empty::<String>());
+        assert!(bare.is_bare());
+        assert_eq!(bare.canonical(), "south");
+        // Duplicate modifiers collapse; a modifier equal to the button drops.
+        let k = ControllerBindKey::new("l2", ["l2".into(), "r1".into(), "r1".into()]);
+        assert_eq!(k.canonical(), "r1+l2");
+    }
+
+    #[test]
+    fn controller_bind_key_parse_round_trips() {
+        for key in ["south", "l2+south", "r1+l2+dpad_down"] {
+            let parsed = ControllerBindKey::parse(key).expect("parse");
+            assert_eq!(parsed.canonical(), key, "round-trip for {key}");
+        }
+        // Out-of-order input re-canonicalizes on parse.
+        assert_eq!(
+            ControllerBindKey::parse("l2+r1+dpad_down")
+                .unwrap()
+                .canonical(),
+            "r1+l2+dpad_down"
+        );
+        assert!(ControllerBindKey::parse("").is_none());
+    }
+
+    // ===========================================
+    // Legacy [controller_shift] migration
+    // ===========================================
+
+    #[test]
+    fn migrate_folds_shift_layer_into_composite_keys() {
+        let legacy = "\
+[controller]
+l2 = \"controller_shift\"
+south = { macro_text = \"look\\r\" }
+
+[controller_shift]
+south = { macro_text = \"stand\\r\" }
+dpad_up = \"scroll_current_window_up_page\"
+";
+        let migrated = migrate_controller_shift_text(legacy).expect("migration runs");
+        let v: toml::Value = toml::from_str(&migrated).expect("valid TOML");
+        let controller = v.get("controller").unwrap();
+
+        // The declaring button flips to controller_modifier.
+        assert_eq!(
+            controller.get("l2").and_then(|x| x.as_str()),
+            Some("controller_modifier")
+        );
+        // Shift entries become composite keys under [controller].
+        assert_eq!(
+            controller
+                .get("l2+south")
+                .and_then(|x| x.get("macro_text"))
+                .and_then(|m| m.as_str()),
+            Some("stand\r")
+        );
+        assert_eq!(
+            controller.get("l2+dpad_up").and_then(|x| x.as_str()),
+            Some("scroll_current_window_up_page")
+        );
+        // The bare binding is untouched, the legacy table is gone, marker set.
+        assert!(controller.get("south").is_some());
+        assert!(v.get("controller_shift").is_none());
+        assert_eq!(
+            controller
+                .get(CONTROLLER_MIGRATED_MARKER)
+                .and_then(|x| x.as_bool()),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn migrate_is_idempotent() {
+        let legacy = "\
+[controller]
+l2 = \"controller_shift\"
+
+[controller_shift]
+south = { macro_text = \"stand\\r\" }
+";
+        let once = migrate_controller_shift_text(legacy).expect("first run migrates");
+        // A second run is a no-op (marker guards it) — no double-prefixing.
+        assert!(
+            migrate_controller_shift_text(&once).is_none(),
+            "re-migration must be a no-op"
+        );
+    }
+
+    #[test]
+    fn migrate_orphaned_shift_bank_falls_back_to_l2() {
+        // A [controller_shift] table with no declaring button still migrates,
+        // declaring l2 as the modifier so the binds aren't lost.
+        let legacy = "[controller_shift]\nsouth = { macro_text = \"stand\\r\" }\n";
+        let migrated = migrate_controller_shift_text(legacy).expect("migration runs");
+        let v: toml::Value = toml::from_str(&migrated).unwrap();
+        let controller = v.get("controller").unwrap();
+        assert_eq!(
+            controller.get("l2").and_then(|x| x.as_str()),
+            Some("controller_modifier")
+        );
+        assert!(controller.get("l2+south").is_some());
+    }
+
+    #[test]
+    fn migrate_marker_filtered_from_loaded_binds() {
+        // The marker must never surface as a phantom binding.
+        let migrated = migrate_controller_shift_text(
+            "[controller]\nl2 = \"controller_shift\"\n\n[controller_shift]\nsouth = \"x\"\n",
+        )
+        .unwrap();
+        let binds = merge_controller_bind_layers("controller", &[migrated]);
+        assert!(!binds.contains_key(CONTROLLER_MIGRATED_MARKER));
+        assert!(binds.contains_key("l2+south"));
+        assert_eq!(
+            binds.get("l2").map(|a| a.display_value()),
+            Some("controller_modifier".to_string())
+        );
+    }
+
+    #[test]
+    fn migrate_noop_without_shift_table() {
+        // A modern config (no [controller_shift]) is left alone.
+        assert!(migrate_controller_shift_text("[controller]\nsouth = \"x\"\n").is_none());
+    }
+
+    #[test]
+    fn shipped_default_controller_parses_with_composite_keys() {
+        // The embedded default must load cleanly and carry the modifier
+        // declaration + composite keys (no legacy shift table).
+        let binds = merge_controller_bind_layers("controller", &[DEFAULT_CONTROLLER.to_string()]);
+        assert_eq!(
+            binds.get("l2").map(|a| a.display_value()),
+            Some("controller_modifier".to_string())
+        );
+        assert!(
+            binds.contains_key("l2+south"),
+            "default has an l2+south chord"
+        );
+        assert!(binds.contains_key("l2+dpad_up"));
+        let v: toml::Value = toml::from_str(DEFAULT_CONTROLLER).unwrap();
+        assert!(
+            v.get("controller_shift").is_none(),
+            "default has no legacy shift table"
+        );
+    }
+
+    #[test]
+    fn resolution_precedence_most_modifiers_wins() {
+        // The resolver builds a key from the FULL held-modifier set and does
+        // one exact lookup, so longer combos are naturally reachable and win
+        // over shorter ones. Model that here: both l1+x and l1+r1+x are bound;
+        // the held set determines which exact key is hit.
+        let mut binds: HashMap<String, KeyBindAction> = HashMap::new();
+        binds.insert(
+            ControllerBindKey::new("south", ["l1".into()]).canonical(),
+            KeyBindAction::Action("short".into()),
+        );
+        binds.insert(
+            ControllerBindKey::new("south", ["l1".into(), "r1".into()]).canonical(),
+            KeyBindAction::Action("long".into()),
+        );
+
+        // Holding l1+r1 hits the 2-mod key; holding only l1 hits the 1-mod key.
+        let held_both = ControllerBindKey::new("south", ["r1".into(), "l1".into()]).canonical();
+        let held_one = ControllerBindKey::new("south", ["l1".into()]).canonical();
+        assert_eq!(
+            binds.get(&held_both).map(|a| a.display_value()),
+            Some("long".into())
+        );
+        assert_eq!(
+            binds.get(&held_one).map(|a| a.display_value()),
+            Some("short".into())
+        );
+
+        // Exact-match only: holding a modifier with no matching binding does
+        // NOT fall back to the bare button.
+        binds.insert("south".into(), KeyBindAction::Action("bare".into()));
+        let held_r1_only = ControllerBindKey::new("south", ["r1".into()]).canonical();
+        assert!(
+            binds.get(&held_r1_only).is_none(),
+            "no fall-through to bare"
+        );
+    }
+
+    #[test]
+    fn composite_keys_survive_per_character_merge() {
+        // Character layer overrides a composite key per-key; unset composites
+        // fall through to global (same rule as bare buttons).
+        let global = "[controller]\nl2 = \"controller_modifier\"\n\"l2+south\" = { macro_text = \"stand\\r\" }\n";
+        let character = "[controller]\n\"l2+south\" = { macro_text = \"kneel\\r\" }\n";
+        let merged = merge_controller_bind_layers(
+            "controller",
+            &[global.to_string(), character.to_string()],
+        );
+        // Character wins for the overridden composite.
+        assert_eq!(
+            merged.get("l2+south").map(|a| a.display_value()),
+            Some("kneel\r".to_string())
+        );
+        // The modifier declaration falls through from global.
+        assert_eq!(
+            merged.get("l2").map(|a| a.display_value()),
+            Some("controller_modifier".to_string())
+        );
     }
 
     // ===========================================
@@ -3481,6 +4866,92 @@ stick = "right"
 
     #[test]
     fn test_parse_key_string_numpad_operators() {
+        assert_eq!(parse_key_string("num_plus").unwrap().0, KeyCode::KeypadPlus);
+        assert_eq!(
+            parse_key_string("num_minus").unwrap().0,
+            KeyCode::KeypadMinus
+        );
+        assert_eq!(
+            parse_key_string("num_multiply").unwrap().0,
+            KeyCode::KeypadMultiply
+        );
+        assert_eq!(
+            parse_key_string("num_divide").unwrap().0,
+            KeyCode::KeypadDivide
+        );
+        assert_eq!(
+            parse_key_string("num_decimal").unwrap().0,
+            KeyCode::KeypadPeriod
+        );
+        assert_eq!(
+            parse_key_string("num_enter").unwrap().0,
+            KeyCode::KeypadEnter
+        );
+    }
+
+    /// Modified legacy spellings must parse too: the modifier prefix is stripped
+    /// from the front, so the literal '+' in the key part survives. The old
+    /// split('+') turned "ctrl+num_+" into ["ctrl", "num_", ""] and failed.
+    #[test]
+    fn test_parse_key_string_modified_legacy_numpad_aliases() {
+        let (code, mods) = parse_key_string("ctrl+num_+").expect("ctrl+num_+ must parse");
+        assert_eq!(code, KeyCode::KeypadPlus);
+        assert!(mods.ctrl && !mods.alt && !mods.shift);
+
+        let (code, mods) = parse_key_string("alt+shift+num_.").expect("alt+shift+num_. must parse");
+        assert_eq!(code, KeyCode::KeypadPeriod);
+        assert!(mods.alt && mods.shift && !mods.ctrl);
+
+        let (code, mods) = parse_key_string("control+num_*").expect("control+num_* must parse");
+        assert_eq!(code, KeyCode::KeypadMultiply);
+        assert!(mods.ctrl);
+    }
+
+    /// canonicalize_keypad_bind rewrites keypad spellings to what
+    /// key_event_to_string emits, and leaves everything else alone — the contract
+    /// that keeps MenuKeybinds raw-equality comparisons working for legacy files.
+    #[test]
+    fn test_canonicalize_keypad_bind() {
+        assert_eq!(canonicalize_keypad_bind("num_+"), "num_plus");
+        assert_eq!(canonicalize_keypad_bind("num_."), "num_decimal");
+        assert_eq!(canonicalize_keypad_bind("ctrl+num_+"), "ctrl+num_plus");
+        // Modifier order is re-rendered canonically (ctrl, shift, alt).
+        assert_eq!(
+            canonicalize_keypad_bind("alt+shift+num_/"),
+            "shift+alt+num_divide"
+        );
+        // Already-canonical and non-keypad binds pass through (lowercased).
+        assert_eq!(canonicalize_keypad_bind("num_plus"), "num_plus");
+        assert_eq!(canonicalize_keypad_bind("ctrl+F"), "ctrl+f");
+        assert_eq!(canonicalize_keypad_bind("enter"), "enter");
+    }
+
+    /// A legacy menu-keybind file must keep firing after the renderer moved to
+    /// canonical names: normalized() rewrites the stored spellings so the raw
+    /// string comparisons in resolve_action match key_event_to_string output.
+    #[test]
+    fn test_menu_keybinds_normalized_migrates_legacy_spellings() {
+        let mut menu = MenuKeybinds::default();
+        menu.select = "num_+".to_string();
+        menu.navigate_up = "ctrl+num_8".to_string();
+        menu.cancel = "esc".to_string();
+
+        let menu = menu.normalized();
+        assert_eq!(menu.select, "num_plus");
+        assert_eq!(menu.navigate_up, "ctrl+num_8");
+        assert_eq!(menu.cancel, "esc");
+
+        // The point of the exercise: the normalized bind now matches a real
+        // KeypadPlus press rendered by key_event_to_string.
+        let pressed = crate::core::menu_actions::key_event_to_string(
+            crate::data::input::KeyEvent::new(KeyCode::KeypadPlus, KeyModifiers::NONE),
+        );
+        assert_eq!(menu.select, pressed);
+    }
+
+    /// Configs written before the word-form migration must keep working.
+    #[test]
+    fn test_parse_key_string_numpad_legacy_symbol_aliases() {
         assert_eq!(parse_key_string("num_+").unwrap().0, KeyCode::KeypadPlus);
         assert_eq!(parse_key_string("num_-").unwrap().0, KeyCode::KeypadMinus);
         assert_eq!(
@@ -3489,6 +4960,45 @@ stick = "right"
         );
         assert_eq!(parse_key_string("num_/").unwrap().0, KeyCode::KeypadDivide);
         assert_eq!(parse_key_string("num_.").unwrap().0, KeyCode::KeypadPeriod);
+    }
+
+    /// The whole point of word form: every numpad key must accept every modifier
+    /// combination. Symbol names could not do this - "ctrl+num_+" split into
+    /// ["ctrl", "num_", ""] and failed to parse.
+    #[test]
+    fn test_parse_key_string_numpad_accepts_all_modifier_combinations() {
+        let keys = [
+            ("num_0", KeyCode::Keypad0),
+            ("num_5", KeyCode::Keypad5),
+            ("num_9", KeyCode::Keypad9),
+            ("num_plus", KeyCode::KeypadPlus),
+            ("num_minus", KeyCode::KeypadMinus),
+            ("num_multiply", KeyCode::KeypadMultiply),
+            ("num_divide", KeyCode::KeypadDivide),
+            ("num_decimal", KeyCode::KeypadPeriod),
+            ("num_enter", KeyCode::KeypadEnter),
+        ];
+
+        for (name, expected_code) in keys {
+            for (prefix, ctrl, alt, shift) in [
+                ("", false, false, false),
+                ("ctrl+", true, false, false),
+                ("alt+", false, true, false),
+                ("shift+", false, false, true),
+                ("ctrl+alt+", true, true, false),
+                ("ctrl+shift+", true, false, true),
+                ("alt+shift+", false, true, true),
+                ("ctrl+alt+shift+", true, true, true),
+            ] {
+                let key_str = format!("{prefix}{name}");
+                let (code, mods) =
+                    parse_key_string(&key_str).unwrap_or_else(|| panic!("{key_str} should parse"));
+                assert_eq!(code, expected_code, "{key_str} resolved the wrong key");
+                assert_eq!(mods.ctrl, ctrl, "{key_str} ctrl");
+                assert_eq!(mods.alt, alt, "{key_str} alt");
+                assert_eq!(mods.shift, shift, "{key_str} shift");
+            }
+        }
     }
 
     // ===========================================
@@ -3919,11 +5429,27 @@ stick = "right"
             let key = format!("num_{}", i);
             assert!(keybinds.contains_key(&key), "Missing numpad key: {}", key);
         }
-        assert!(keybinds.contains_key("num_+"));
-        assert!(keybinds.contains_key("num_-"));
-        assert!(keybinds.contains_key("num_*"));
-        assert!(keybinds.contains_key("num_/"));
-        assert!(keybinds.contains_key("num_."));
+        assert!(keybinds.contains_key("num_plus"));
+        assert!(keybinds.contains_key("num_minus"));
+        assert!(keybinds.contains_key("num_multiply"));
+        assert!(keybinds.contains_key("num_divide"));
+        assert!(keybinds.contains_key("num_decimal"));
+    }
+
+    /// Defaults must ship canonical names only; a symbol name would be unbindable
+    /// with modifiers and would round-trip into a different string on save.
+    #[test]
+    fn test_default_keybinds_use_canonical_numpad_names() {
+        for key in default_keybinds().keys() {
+            assert!(
+                !key.contains("num_+")
+                    && !key.contains("num_-")
+                    && !key.contains("num_*")
+                    && !key.contains("num_/")
+                    && !key.contains("num_."),
+                "default keybind {key} uses a legacy symbol numpad name"
+            );
+        }
     }
 
     #[test]
@@ -4010,5 +5536,3 @@ stick = "right"
         assert_eq!(action, cloned);
     }
 }
-
-

@@ -15,13 +15,16 @@ use super::colors::parse_color_to_ratatui;
 use super::crossterm_bridge;
 
 /// Injury doll widget showing body part injuries/scars
+///
+/// Three parts have no place on the figure, so they ride as two-letter
+/// labels down the right side: neck, back, then nervous system.
 /// Layout:
 ///  👁   👁
-///     0    ns
+///     0    nk
 ///    /|\
-///   o | o  nk
+///   o | o  bk
 ///    / \
-///   o   o  bk
+///   o   o  ns
 pub struct InjuryDoll {
     label: String,
     // Map body part name to injury level (0=none, 1-3=injury, 4-6=scar)
@@ -49,15 +52,12 @@ impl InjuryDoll {
             border_color: None,
             title_color: None,
             border_sides: crate::config::BorderSides::default(),
-            colors: vec![
-                "#333333".to_string(), // 0: none
-                "#aa5500".to_string(), // 1: injury 1 (brown)
-                "#ff8800".to_string(), // 2: injury 2 (orange)
-                "#ff0000".to_string(), // 3: injury 3 (bright red)
-                "#999999".to_string(), // 4: scar 1 (light gray)
-                "#777777".to_string(), // 5: scar 2 (medium gray)
-                "#555555".to_string(), // 6: scar 3 (darker gray)
-            ],
+            // Shared default palette (single source of truth); overridden per
+            // widget via set_colors from the resolved config.
+            colors: crate::config::DEFAULT_INJURY_PALETTE
+                .iter()
+                .map(|c| c.to_string())
+                .collect(),
             background_color: None,
             content_align: None,
             transparent_background: false, // Default to transparent

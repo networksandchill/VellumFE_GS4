@@ -176,6 +176,8 @@ impl ListWidget {
             mono: false,
             span_type: crate::data::SpanType::Normal,
             link_data: link,
+            custom_emoji: None,
+            inline_image: None,
         };
 
         // Apply highlights
@@ -233,6 +235,8 @@ impl ListWidget {
             mono: false,
             span_type,
             link_data,
+            custom_emoji: None,
+            inline_image: None,
         });
     }
 
@@ -348,6 +352,11 @@ impl ListWidget {
     /// Set word wrap mode (for inventory-style widgets)
     pub fn set_word_wrap(&mut self, enabled: bool) {
         self.word_wrap = enabled;
+    }
+
+    /// Current word wrap mode.
+    pub fn word_wrap(&self) -> bool {
+        self.word_wrap
     }
 
     /// Update inner dimensions based on window size
@@ -531,6 +540,8 @@ impl ListWidget {
             mono: false,
             span_type: template.span_type,
             link_data: template.link_data.clone(),
+            custom_emoji: None,
+            inline_image: None,
         });
     }
 

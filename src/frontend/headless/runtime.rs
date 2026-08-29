@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::core::remote::{RemoteSessionInfo, SessionState};
+use crate::core::AppCore;
 use crate::network::{
     AuthFailed, DirectConnectConfig, DirectConnection, LichConnection, RawLogger, ServerMessage,
 };
-use crate::core::AppCore;
 
 /// Windows are layout containers for stream routing; with no terminal we
 /// still initialize them at a nominal size so highlight/stream processing
@@ -64,12 +64,20 @@ enum SessionRequest {
         profile_name: Option<String>,
         lich_host: Option<String>,
         lich_port: Option<u16>,
+        custom_launch: Option<String>,
     },
     Disconnect,
     /// The user sent `quit` to the game: the server will close the
     /// connection shortly — treat that close as an intentional logout
     /// (no reconnect, back to the login screen), not a network drop.
     UserQuit,
+    /// The user ran `.reconnect`: re-establish the session using the stored
+    /// credentials, clearing any intentional-disconnect / backoff state.
+    Reconnect,
+    /// The user ran `.launch <character>`: run the SSH-launcher flow to
+    /// cold-start a headless Lich on the home PC, then attach to the resulting
+    /// detachable-client target.
+    Launch(String),
 }
 
 /// A web-requested Lich attach target (detachable-client mode).
@@ -112,7 +120,14 @@ impl Supervisor {
     fn can_reconnect(&self) -> bool {
         // Direct mode re-authenticates for a fresh ticket; detachable Lich
         // (no key) re-attaches. A Lich --key is single-use.
-        !self.user_disconnected && (self.direct.is_some() || self.login_key.is_none())
+        !self.user_disconnected && self.can_reconnect_after_clear()
+    }
+
+    /// Whether the session is re-establishable ignoring the
+    /// intentional-disconnect flag — used by an explicit `.reconnect`, which
+    /// clears that flag on purpose. A single-use Lich `--key` still can't.
+    fn can_reconnect_after_clear(&self) -> bool {
+        self.direct.is_some() || self.login_key.is_none()
     }
 
     fn spawn(&mut self, app_core: &AppCore, server_tx: mpsc::Sender<ServerMessage>) {
@@ -168,6 +183,15 @@ impl Supervisor {
     }
 }
 
+/// Load the global launcher SSH settings (user, port, remote OS) used by the
+/// mobile per-profile launch flow. Falls back to defaults if the launcher
+/// config is absent — the flow then surfaces a clear "no SSH key/user" error.
+fn launcher_ssh_settings() -> crate::launcher::config::SshConfig {
+    crate::launcher::config::LauncherConfig::load()
+        .map(|c| c.ssh)
+        .unwrap_or_default()
+}
+
 /// What a web `connect` request resolved to.
 enum ResolvedConnect {
     Direct(DirectConnectConfig),
@@ -175,6 +199,10 @@ enum ResolvedConnect {
         target: LichTarget,
         /// Display label only — Lich owns the actual login.
         character: Option<String>,
+        /// Present when this Lich target has a launch command: if the port is
+        /// down, SSH-launch it before attaching (mobile cold-start). None for
+        /// a plain attach-only target.
+        custom_launch: Option<String>,
     },
 }
 
@@ -192,6 +220,7 @@ fn resolve_connect(req: &SessionRequest) -> Result<ResolvedConnect, String> {
         profile_name,
         lich_host,
         lich_port,
+        custom_launch,
     } = req
     else {
         return Err("not a connect request".to_string());
@@ -210,10 +239,11 @@ fn resolve_connect(req: &SessionRequest) -> Result<ResolvedConnect, String> {
         if saved.mode == crate::config::profiles::LaunchMode::Lich {
             return Ok(ResolvedConnect::Lich {
                 target: LichTarget {
-                    host: saved.host.clone(),
+                    host: crate::network::normalize_lich_host(&saved.host)?,
                     port: saved.port,
                 },
                 character: Some(saved.character.clone()).filter(|c| !c.is_empty()),
+                custom_launch: saved.custom_launch.clone(),
             });
         }
         let password = password
@@ -233,9 +263,15 @@ fn resolve_connect(req: &SessionRequest) -> Result<ResolvedConnect, String> {
 
     // Inline Lich target path: host+port, no credentials involved.
     if let (Some(host), Some(port)) = (lich_host.clone(), *lich_port) {
+        let host = crate::network::normalize_lich_host(&host)?;
+        // An empty custom-launch string means "no launch" (the web form sends
+        // "" when the box is blank); normalize to None.
+        let launch = custom_launch
+            .clone()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         if profile_name.is_some() {
-            let mut store =
-                crate::config::profiles::LauncherStore::load().unwrap_or_default();
+            let mut store = crate::config::profiles::LauncherStore::load().unwrap_or_default();
             let mut saved = crate::config::profiles::LauncherProfile::new_direct();
             saved.mode = crate::config::profiles::LaunchMode::Lich;
             saved.name = profile_name
@@ -244,6 +280,7 @@ fn resolve_connect(req: &SessionRequest) -> Result<ResolvedConnect, String> {
             saved.character = character.clone().unwrap_or_default();
             saved.host = host.clone();
             saved.port = port;
+            saved.custom_launch = launch.clone();
             store.upsert(saved, None);
             if let Err(e) = store.save() {
                 tracing::warn!("failed to save launcher.toml: {e:#}");
@@ -252,6 +289,7 @@ fn resolve_connect(req: &SessionRequest) -> Result<ResolvedConnect, String> {
         return Ok(ResolvedConnect::Lich {
             target: LichTarget { host, port },
             character: character.clone(),
+            custom_launch: launch,
         });
     }
 
@@ -305,6 +343,12 @@ pub async fn async_run(
     config.web.enabled = true;
 
     let mut app_core = AppCore::new(config)?;
+    // This runtime drains disconnect_requested (below) into
+    // SessionRequest::Disconnect, so keep-open `.quit` detaches to the login
+    // screen instead of tearing the whole engine down. Before this, a phone
+    // `.quit` set running=false and killed the embedded web server out from
+    // under the UI — a dead "Reconnecting…" screen nothing could revive.
+    app_core.detach_quit_supported = true;
 
     let session_label = character
         .clone()
@@ -366,6 +410,9 @@ pub async fn async_run(
     // eAccess connection bypasses Lich). Advertise it to phone clients so
     // they show the WebUI affordance only when it will work.
     app_core.set_webui_available(!is_direct);
+    // Connection mode for anything that sends `;` commands (travel's ;go2
+    // fallback). Separate from WebUI: `.webui off` must not disable `;go2`.
+    app_core.set_lich_connected(!is_direct);
 
     // Auto-connect only when the CLI asked for a session (--direct / --key);
     // otherwise idle on the login screen.
@@ -391,7 +438,9 @@ pub async fn async_run(
         {
             if let Some(conn) = supervisor.connection.as_ref() {
                 app_core.message_processor.skip_next_spells_clear();
-                let _ = conn.command_tx.send("_spell _spell_update_links\n".to_string());
+                let _ = conn
+                    .command_tx
+                    .send("_spell _spell_update_links\n".to_string());
             }
         }
     }
@@ -494,6 +543,10 @@ pub async fn async_run(
                             true
                         } else {
                             tracing::warn!("Connection error: {e:#}");
+                            // Surface the real failure in the game window: a
+                            // phone user has no log access, and "refused" vs
+                            // "reset mid-stream" points at opposite culprits.
+                            app_core.add_system_message(&format!("Connection error: {e:#}"));
                             error_text = Some(format!("{e:#}"));
                             !supervisor.can_reconnect()
                         }
@@ -691,6 +744,28 @@ pub async fn async_run(
             app_core.start_webui(&tokio::runtime::Handle::current(), &handshake);
         }
 
+        // Keep-open `.quit`: core asked to drop the connection without
+        // exiting — on this runtime that is exactly SessionRequest::Disconnect
+        // (abort the session task, suppress auto-reconnect, land the web
+        // client on the login screen).
+        if app_core.take_disconnect_request() {
+            session_requests.push(SessionRequest::Disconnect);
+        }
+
+        // Mobile embedded engine: there is NO process to exit. `.exit` (or a
+        // `.quit` while already disconnected) must mean "leave the session,
+        // show the login screen" — never "kill the web server serving this
+        // UI", which leaves the app a dead Reconnecting… screen until it's
+        // force-closed. Desktop headless keeps real exit semantics.
+        #[cfg(not(feature = "desktop"))]
+        if !app_core.running {
+            app_core.running = true;
+            app_core.add_system_message(
+                "This client has no exit — returning to the login screen instead.",
+            );
+            session_requests.push(SessionRequest::Disconnect);
+        }
+
         // Apply session-control requests from web clients.
         for request in session_requests {
             match request {
@@ -716,6 +791,31 @@ pub async fn async_run(
                     supervisor.reconnect_at = None;
                     quit_deadline = Some(Instant::now() + Duration::from_secs(8));
                 }
+                SessionRequest::Reconnect => {
+                    // `.reconnect` from a phone/web client. If a session is
+                    // live there is nothing to do. Otherwise clear the
+                    // intentional-disconnect / backoff state and re-establish
+                    // using the stored credentials (direct re-auths for a
+                    // fresh ticket; detachable Lich re-attaches).
+                    if supervisor.connection.is_some() {
+                        app_core.add_system_message("Already connected.");
+                    } else if !supervisor.can_reconnect_after_clear() {
+                        app_core
+                            .add_system_message("Nothing to reconnect to — log in from the app.");
+                        app_core.set_remote_session_state(supervisor.status(SessionState::Idle));
+                    } else {
+                        supervisor.user_disconnected = false;
+                        supervisor.reconnect_attempt = 0;
+                        supervisor.reconnect_at = None;
+                        let state = if supervisor.direct.is_some() {
+                            SessionState::Authenticating
+                        } else {
+                            SessionState::Connecting
+                        };
+                        supervisor.spawn(&app_core, server_tx.clone());
+                        app_core.set_remote_session_state(supervisor.status(state));
+                    }
+                }
                 connect @ SessionRequest::Connect { .. } => {
                     if supervisor.connection.is_some() {
                         app_core.add_system_message(
@@ -733,12 +833,60 @@ pub async fn async_run(
                                     supervisor.lich_target = None;
                                     SessionState::Authenticating
                                 }
-                                ResolvedConnect::Lich { target, character } => {
-                                    supervisor.character = character;
-                                    supervisor.game = None;
-                                    supervisor.direct = None;
-                                    supervisor.lich_target = Some(target);
-                                    SessionState::Connecting
+                                ResolvedConnect::Lich {
+                                    target,
+                                    character,
+                                    custom_launch,
+                                } => {
+                                    // A launch-capable Lich profile runs the
+                                    // cold-start flow: probe the port, and if
+                                    // it's down, SSH-launch then poll every 5s
+                                    // until it's up. If already up (or no
+                                    // launch command), attach directly.
+                                    if let Some(command) = custom_launch {
+                                        let ssh = launcher_ssh_settings();
+                                        let spec = crate::launcher::flow::LaunchSpec::from_command(
+                                            &command,
+                                            &target.host,
+                                            target.port,
+                                            character.as_deref().unwrap_or(""),
+                                            &ssh,
+                                        );
+                                        app_core.set_remote_session_state(
+                                            supervisor.status(SessionState::Connecting),
+                                        );
+                                        let trust =
+                                            crate::launcher::flow::HostKeyTrust::AutoPinFirstUse;
+                                        let outcome =
+                                            crate::launcher::flow::launch_spec(&spec, trust, |p| {
+                                                tracing::debug!("launch progress: {p:?}")
+                                            })
+                                            .await;
+                                        match outcome {
+                                            Ok(_) => {
+                                                supervisor.character = character;
+                                                supervisor.game = None;
+                                                supervisor.direct = None;
+                                                supervisor.lich_target = Some(target);
+                                                SessionState::Connecting
+                                            }
+                                            Err(err) => {
+                                                let message = format!("Launch failed: {err:#}");
+                                                app_core.add_system_message(&message);
+                                                let mut info =
+                                                    supervisor.status(SessionState::Idle);
+                                                info.error = Some(message);
+                                                app_core.set_remote_session_state(info);
+                                                continue;
+                                            }
+                                        }
+                                    } else {
+                                        supervisor.character = character;
+                                        supervisor.game = None;
+                                        supervisor.direct = None;
+                                        supervisor.lich_target = Some(target);
+                                        SessionState::Connecting
+                                    }
                                 }
                             };
                             supervisor.login_key = None;
@@ -750,6 +898,75 @@ pub async fn async_run(
                         }
                         Err(message) => {
                             app_core.add_system_message(&format!("Connect failed: {message}"));
+                            let mut info = supervisor.status(SessionState::Idle);
+                            info.error = Some(message);
+                            app_core.set_remote_session_state(info);
+                        }
+                    }
+                }
+                SessionRequest::Launch(character) => {
+                    // `.launch <character>` from a phone/web client: SSH into the
+                    // home PC, cold-start its headless Lich, then attach to the
+                    // resulting detachable-client target exactly like a Lich
+                    // connect. The flow runs inline here (we're already async);
+                    // progress is surfaced as system messages.
+                    if supervisor.connection.is_some() {
+                        app_core.add_system_message(
+                            "Already connected - disconnect before launching a session.",
+                        );
+                        continue;
+                    }
+                    let config = match crate::launcher::config::LauncherConfig::load() {
+                        Ok(cfg) => cfg,
+                        Err(err) => {
+                            app_core.add_system_message(&format!("Launcher config error: {err:#}"));
+                            continue;
+                        }
+                    };
+                    app_core.set_remote_session_state(supervisor.status(SessionState::Connecting));
+                    // Auto-pin the host key on first use: over an already-private
+                    // tunnel there is no interactive prompt on this path, and a
+                    // changed key is still hard-rejected inside the flow.
+                    let trust = crate::launcher::flow::HostKeyTrust::AutoPinFirstUse;
+                    let launch_result = {
+                        // Collect progress into messages after the flow (the
+                        // callback can't borrow app_core while it's borrowed by
+                        // the surrounding loop).
+                        let mut messages = Vec::new();
+                        let res = crate::launcher::flow::launch(&config, &character, trust, |p| {
+                            messages.push(format!("{p:?}"))
+                        })
+                        .await;
+                        for m in messages {
+                            tracing::debug!("launch progress: {m}");
+                        }
+                        res
+                    };
+                    match launch_result {
+                        Ok(target) => {
+                            supervisor.character = Some(target.character.clone());
+                            supervisor.game = None;
+                            supervisor.direct = None;
+                            supervisor.lich_target = Some(LichTarget {
+                                host: target.host.clone(),
+                                port: target.port,
+                            });
+                            supervisor.login_key = None;
+                            supervisor.user_disconnected = false;
+                            supervisor.reconnect_attempt = 0;
+                            supervisor.reconnect_at = None;
+                            app_core.add_system_message(&format!(
+                                "Launched {} — attaching to {}:{}.",
+                                target.character, target.host, target.port
+                            ));
+                            supervisor.spawn(&app_core, server_tx.clone());
+                            app_core.set_remote_session_state(
+                                supervisor.status(SessionState::Connecting),
+                            );
+                        }
+                        Err(err) => {
+                            let message = format!("Launch failed: {err:#}");
+                            app_core.add_system_message(&message);
                             let mut info = supervisor.status(SessionState::Idle);
                             info.error = Some(message);
                             app_core.set_remote_session_state(info);
@@ -776,46 +993,46 @@ pub async fn async_run(
 
 /// Command dispatch without a local frontend: same core path as typed input
 /// (echo, dot-commands, quit interception), modeled on the GUI's
+/// What a dispatched command asks the supervisor to do next.
+#[derive(Clone, PartialEq, Eq)]
+enum DispatchResult {
+    /// Nothing special; keep the current session.
+    None,
+    /// The outbound command was `quit`: the server will close shortly and the
+    /// supervisor treats that as an intentional logout, not a drop.
+    Quit,
+    /// The user asked to reconnect (`.reconnect`): re-establish the session
+    /// using the stored credentials.
+    Reconnect,
+    /// The user ran `.launch <character>`: run the SSH-launcher flow to
+    /// cold-start a headless Lich on the home PC, then attach to it.
+    Launch(String),
+}
+
 /// `dispatch_command`. `action:`/`menu:` outputs need a local UI and get a
-/// notice instead. Returns true when the outbound command was `quit`, so
-/// the supervisor treats the server's coming close as an intentional
-/// logout instead of a drop to reconnect from.
+/// notice instead. Returns what the supervisor should do next (see
+/// [`DispatchResult`]).
+///
+/// The `UiAction` match is EXHAUSTIVE on purpose (like the TUI and GUI
+/// handlers): adding a variant forces a decision for the phone/web client too,
+/// rather than silently degrading to "needs the desktop client".
 fn dispatch_command(
     app_core: &mut AppCore,
     connection: Option<&Connection>,
     command: String,
-) -> bool {
+) -> DispatchResult {
+    use crate::data::{CommandOutcome, UiAction};
     let command = command.trim_end().to_string();
     if command.is_empty() {
-        return false;
+        return DispatchResult::None;
     }
     match app_core.send_command(command) {
-        Ok(crate::data::CommandOutcome::Handled) => false,
+        Ok(CommandOutcome::Handled) => DispatchResult::None,
         // UI packs are core-side work; everything else needs a local UI.
-        Ok(crate::data::CommandOutcome::Ui(crate::data::UiAction::UiExport(args))) => {
-            app_core.uiexport_with(&args, Vec::new());
-            false
-        }
-        Ok(crate::data::CommandOutcome::Ui(crate::data::UiAction::UiImport(args))) => {
-            if app_core.uiimport(&args).is_some() {
-                app_core.add_system_message(
-                    "This pack also carries a GUI layout — run the import in the GUI to install it.",
-                );
-            }
-            false
-        }
-        Ok(crate::data::CommandOutcome::Ui(crate::data::UiAction::PerformanceDump)) => {
-            app_core.write_perf_dump(crate::performance::PerfFrontend::Headless, None);
-            false
-        }
-        Ok(crate::data::CommandOutcome::Ui(_)) => {
-            app_core.add_system_message("That action needs the desktop client.");
-            false
-        }
-        Ok(crate::data::CommandOutcome::Game(outbound)) => {
-            if outbound.is_empty() || outbound.starts_with("__") || outbound.starts_with("menu:")
-            {
-                return false;
+        Ok(CommandOutcome::Ui(action)) => dispatch_ui_action(app_core, action),
+        Ok(CommandOutcome::Game(outbound)) => {
+            if !should_send_to_network(&outbound) {
+                return DispatchResult::None;
             }
             let is_quit = outbound.trim().eq_ignore_ascii_case("quit");
             match connection {
@@ -824,18 +1041,173 @@ fn dispatch_command(
                         .perf_stats
                         .record_bytes_sent((outbound.len() + 1) as u64);
                     let _ = conn.command_tx.send(outbound);
-                    is_quit
+                    if is_quit {
+                        DispatchResult::Quit
+                    } else {
+                        DispatchResult::None
+                    }
                 }
                 None => {
                     app_core.add_system_message("Not connected - command not sent.");
-                    false
+                    DispatchResult::None
                 }
             }
         }
         Err(err) => {
             app_core.add_system_message(&format!("Command error: {}", err));
-            false
+            DispatchResult::None
         }
+    }
+}
+
+/// Translate a [`DispatchResult`] into the matching session request (if any).
+fn push_dispatch_request(result: DispatchResult, session_requests: &mut Vec<SessionRequest>) {
+    match result {
+        DispatchResult::None => {}
+        DispatchResult::Quit => session_requests.push(SessionRequest::UserQuit),
+        DispatchResult::Reconnect => session_requests.push(SessionRequest::Reconnect),
+        DispatchResult::Launch(character) => {
+            session_requests.push(SessionRequest::Launch(character))
+        }
+    }
+}
+
+/// Should this outbound string actually go to the game socket? Filters the UI
+/// sentinels that never belong on the wire. Mirrors the GUI's
+/// `should_send_to_network` (previously the headless copy forgot `action:`).
+fn should_send_to_network(command: &str) -> bool {
+    !(command.is_empty()
+        || command.starts_with("__")
+        || command.starts_with("action:")
+        || command.starts_with("menu:"))
+}
+
+/// Decide how the phone/web client answers each `UiAction`.
+///
+/// EXHAUSTIVE by design — a new `UiAction` variant must be answered here, the
+/// same rule the TUI (`tui/menu_actions.rs`) and GUI (`gui/app.rs`) handlers
+/// enforce. Actions that open a desktop editor panel get a notice pointing the
+/// phone user at the client's own on-device surface; actions the headless
+/// runtime genuinely supports (reconnect, UI pack import/export, perf dump) do
+/// the real work.
+fn dispatch_ui_action(app_core: &mut AppCore, action: crate::data::UiAction) -> DispatchResult {
+    use crate::data::UiAction as A;
+
+    // Notice shown for actions whose editing UI lives on the desktop clients.
+    // Phrased for the phone: many of these have an equivalent on-device sheet
+    // reached from the app's own menus, not from a typed dot-command.
+    let desktop_only = |app_core: &mut AppCore| {
+        app_core.add_system_message(
+            "That editor opens on the desktop client; on the phone, use the app's own menus.",
+        );
+        DispatchResult::None
+    };
+
+    match action {
+        // --- Genuinely supported on the headless/web path ---
+        A::Reconnect => {
+            app_core.add_system_message("Reconnecting...");
+            DispatchResult::Reconnect
+        }
+        A::Launch(character) => {
+            let character = character.trim().to_string();
+            if character.is_empty() {
+                app_core.add_system_message(
+                    "Usage: .launch <character>. Configure targets in ssh-launcher.toml.",
+                );
+                DispatchResult::None
+            } else {
+                app_core.add_system_message(&format!("Launching {character}…"));
+                DispatchResult::Launch(character)
+            }
+        }
+        A::UiExport(args) => {
+            app_core.uiexport_with(&args, Vec::new());
+            DispatchResult::None
+        }
+        A::UiImport(args) => {
+            if app_core.uiimport(&args).is_some() {
+                app_core.add_system_message(
+                    "This pack also carries a GUI layout — run the import in the GUI to install it.",
+                );
+            }
+            DispatchResult::None
+        }
+        A::PerformanceDump => {
+            app_core.write_perf_dump(crate::performance::PerfFrontend::Headless, None);
+            DispatchResult::None
+        }
+        // The phone HAS a touch-wheel editor (app.js openTouchWheelEditor); the
+        // old wildcard wrongly told users it needed the desktop.
+        A::TouchWheelEditor => {
+            app_core.add_system_message(
+                "Open the touch-wheel editor from the phone's radial-wheel menu.",
+            );
+            DispatchResult::None
+        }
+
+        // --- Editors / panels that live on the desktop clients ---
+        A::Settings
+        | A::Highlights
+        | A::AddHighlight
+        | A::EditHighlight(_)
+        | A::Keybinds
+        | A::AddKeybind
+        | A::MenuKeybinds
+        | A::EditStatusAbbrev
+        | A::Controller
+        | A::Hotbars
+        | A::JinxPanel
+        | A::Streams
+        | A::Colors
+        | A::AddColor
+        | A::UiColors
+        | A::SpellColors
+        | A::AddSpellColor
+        | A::Themes
+        | A::SetTheme(_)
+        | A::EditTheme
+        | A::RoomImagesEdit
+        | A::AlertPacks
+        | A::SorterEdit
+        | A::Skins
+        | A::SetSkin(_)
+        | A::MakeSkin(_)
+        | A::HarmonySkin(_)
+        | A::ReloadSkin
+        | A::SetPalette
+        | A::ResetPalette
+        | A::NextTab
+        | A::PrevTab
+        | A::NextUnread
+        | A::AddWindowPicker
+        | A::EditWindow(_)
+        | A::HideWindow(_)
+        | A::ShowWindow(_)
+        | A::CreateWindow(_)
+        | A::WindowList
+        | A::CustomWindows
+        | A::KnownWindows
+        | A::EditIndicators
+        | A::StreamActions(_)
+        | A::StreamPickWindow(_)
+        | A::StreamRoute { .. }
+        | A::StreamSubscribe { .. }
+        | A::StreamNewWindow(_)
+        | A::LoadLayoutToml(_)
+        | A::SaveLayout(_)
+        | A::LoadLayout { .. }
+        | A::ListLayouts
+        | A::ResizeLayout(_)
+        | A::AnchorInfer
+        | A::SaveSkin(_)
+        | A::PackEditor
+        | A::Zone { .. }
+        | A::WebUiPicker
+        | A::WebUiOff
+        | A::WebUiOpen(_)
+        | A::LauncherEditor
+        | A::SnapDebug => desktop_only(app_core),
     }
 }
 
@@ -852,9 +1224,10 @@ fn handle_remote_event(
     match event {
         RemoteEvent::Command(text) => {
             tracing::debug!("remote command: '{}'", text);
-            if dispatch_command(app_core, connection, text) {
-                session_requests.push(SessionRequest::UserQuit);
-            }
+            push_dispatch_request(
+                dispatch_command(app_core, connection, text),
+                session_requests,
+            );
             true
         }
         RemoteEvent::LinkTap {
@@ -879,7 +1252,9 @@ fn handle_remote_event(
                 },
             ) {
                 if let Some(conn) = connection {
-                    app_core.perf_stats.record_bytes_sent((cmd.len() + 1) as u64);
+                    app_core
+                        .perf_stats
+                        .record_bytes_sent((cmd.len() + 1) as u64);
                     let _ = conn.command_tx.send(cmd);
                 }
             }
@@ -919,9 +1294,10 @@ fn handle_remote_event(
             match app_core.config.macros.resolve(&id).map(String::from) {
                 Some(command) => {
                     tracing::debug!("remote macro '{}': '{}'", id, command);
-                    if dispatch_command(app_core, connection, command) {
-                        session_requests.push(SessionRequest::UserQuit);
-                    }
+                    push_dispatch_request(
+                        dispatch_command(app_core, connection, command),
+                        session_requests,
+                    );
                 }
                 None => {
                     tracing::warn!("remote macro id '{}' did not resolve (stale client?)", id)
@@ -933,9 +1309,10 @@ fn handle_remote_event(
             match app_core.wheel_pick_command(&key, &path) {
                 Some(command) => {
                     tracing::debug!("remote wheel pick '{}' {:?}: '{}'", key, path, command);
-                    if dispatch_command(app_core, connection, command) {
-                        session_requests.push(SessionRequest::UserQuit);
-                    }
+                    push_dispatch_request(
+                        dispatch_command(app_core, connection, command),
+                        session_requests,
+                    );
                 }
                 None => tracing::warn!(
                     "remote wheel pick '{}' {:?} did not resolve (stale client?)",
@@ -955,6 +1332,7 @@ fn handle_remote_event(
             profile_name,
             lich_host,
             lich_port,
+            custom_launch,
         } => {
             session_requests.push(SessionRequest::Connect {
                 profile,
@@ -966,11 +1344,39 @@ fn handle_remote_event(
                 profile_name,
                 lich_host,
                 lich_port,
+                custom_launch,
             });
             true
         }
         RemoteEvent::SessionDisconnect => {
             session_requests.push(SessionRequest::Disconnect);
+            true
+        }
+        RemoteEvent::LauncherSshGet {
+            client_id,
+            request_id,
+        } => {
+            app_core.handle_remote_launcher_ssh_get(client_id, request_id);
+            true
+        }
+        RemoteEvent::LauncherSshPut {
+            client_id,
+            request_id,
+            user,
+            host,
+            port,
+            remote_os,
+            generate_key,
+        } => {
+            app_core.handle_remote_launcher_ssh_put(
+                client_id,
+                request_id,
+                user,
+                host,
+                port,
+                remote_os,
+                generate_key,
+            );
             true
         }
         RemoteEvent::ConfigGet {
@@ -1165,5 +1571,75 @@ fn handle_server_message(app_core: &mut AppCore, msg: ServerMessage) -> bool {
             app_core.game_state.connected = false;
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::data::UiAction;
+
+    fn app() -> AppCore {
+        AppCore::new(Config::default()).expect("AppCore")
+    }
+
+    /// `.reconnect` from the phone must ask the supervisor to reconnect — the
+    /// old `Ui(_)` wildcard wrongly answered "needs the desktop client" from
+    /// the very file that owns the reconnect supervisor.
+    #[test]
+    fn reconnect_action_requests_reconnect() {
+        let mut core = app();
+        assert!(matches!(
+            dispatch_ui_action(&mut core, UiAction::Reconnect),
+            DispatchResult::Reconnect
+        ));
+    }
+
+    /// `push_dispatch_request` maps Reconnect onto a Reconnect session request.
+    #[test]
+    fn reconnect_result_becomes_session_request() {
+        let mut reqs = Vec::new();
+        push_dispatch_request(DispatchResult::Reconnect, &mut reqs);
+        assert_eq!(reqs.len(), 1);
+        assert!(matches!(reqs[0], SessionRequest::Reconnect));
+    }
+
+    /// The touch-wheel editor exists on the phone, so `.touchwheel` must not be
+    /// a reconnect/quit — it's a benign local notice (DispatchResult::None).
+    #[test]
+    fn touch_wheel_editor_is_a_local_notice_not_reconnect_or_quit() {
+        let mut core = app();
+        assert!(matches!(
+            dispatch_ui_action(&mut core, UiAction::TouchWheelEditor),
+            DispatchResult::None
+        ));
+    }
+
+    /// UI-pack export/import and perf dump are handled locally (None), not
+    /// bounced to the desktop.
+    #[test]
+    fn supported_actions_are_handled_locally() {
+        let mut core = app();
+        assert!(matches!(
+            dispatch_ui_action(&mut core, UiAction::PerformanceDump),
+            DispatchResult::None
+        ));
+        assert!(matches!(
+            dispatch_ui_action(&mut core, UiAction::UiExport(vec![])),
+            DispatchResult::None
+        ));
+    }
+
+    /// The outbound sentinel filter now blocks `action:` (the drift the audit
+    /// found — the GUI filtered it, the headless copy did not).
+    #[test]
+    fn should_send_to_network_blocks_ui_sentinels_including_action() {
+        assert!(!should_send_to_network(""));
+        assert!(!should_send_to_network("__internal"));
+        assert!(!should_send_to_network("menu:foo"));
+        assert!(!should_send_to_network("action:bar"));
+        assert!(should_send_to_network("say hello"));
+        assert!(should_send_to_network("north"));
     }
 }

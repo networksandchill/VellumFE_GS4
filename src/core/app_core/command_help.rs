@@ -46,10 +46,30 @@ pub(crate) const COMMAND_HELP: &[CommandHelpSection] = &[
     CommandHelpSection {
         title: "APPLICATION",
         entries: &[
-            entry!(&["quit", "q"], "", "Exit VellumFE"),
+            entry!(
+                &["quit", "q"],
+                "",
+                "Disconnect but keep the window open; repeat to exit",
+                &["Set ui.keep_open_on_quit off in Settings to make .quit close immediately."]
+            ),
+            entry!(&["exit"], "", "Exit VellumFE"),
             entry!(&["help", "h", "?"], "", "Show this help"),
             entry!(&["version", "ver"], "", "Show version info"),
-            entry!(&["connect"], "", "Re-dial the game connection after a disconnect"),
+            entry!(
+                &["reconnect", "connect"],
+                "",
+                "Reconnect to the game after a dropped connection"
+            ),
+            entry!(
+                &["launch"],
+                "[character]",
+                "SSH to the home PC, cold-start its headless Lich, and attach (bare = open editor)"
+            ),
+            entry!(
+                &["launcher"],
+                "",
+                "Open the SSH launcher editor (host, launch command, per-character ports, key)"
+            ),
             entry!(&["menu"], "", "Open main menu"),
             entry!(&["settings"], "", "Open settings editor"),
             entry!(
@@ -66,6 +86,11 @@ pub(crate) const COMMAND_HELP: &[CommandHelpSection] = &[
                 &["mapdb"],
                 "[download|remove|repo <r>]",
                 "Manage downloaded map data (status by default)"
+            ),
+            entry!(
+                &["mappromote"],
+                "[<map-key>|all]",
+                "Promote personal map edits to the shipped-curation staging file (current map by default)"
             ),
             entry!(
                 &["data"],
@@ -93,7 +118,8 @@ pub(crate) const COMMAND_HELP: &[CommandHelpSection] = &[
                 "Travel there (room id, uid, tag, saved name, or text search)",
                 &[
                     ".go2 stop|status cancels / shows the active trip",
-                    ".go2 save <name> [id] saves a target (.go2 targets lists, .go2 back returns)",
+                    ".go2 save <name> [id] saves a target (.go2 saved lists, .go2 back returns)",
+                    ".go2 targets lists reachable tagged destinations, nearest first",
                 ]
             ),
             entry!(
@@ -127,7 +153,16 @@ pub(crate) const COMMAND_HELP: &[CommandHelpSection] = &[
                 "Load a saved layout (--keep-skin keeps your skin/theme)"
             ),
             entry!(&["layouts"], "", "List available layouts"),
-            entry!(&["resize"], "", "Refit windows to the current window/terminal size"),
+            entry!(
+                &["resize"],
+                "[name]",
+                "Refit windows to the current size; with a layout name, adopt just its geometry (GUI)"
+            ),
+            entry!(
+                &["anchorinfer"],
+                "",
+                "Anchor windows whose edges already sit flush against a pane edge or neighbor (GUI)"
+            ),
         ],
     },
     CommandHelpSection {
@@ -135,12 +170,71 @@ pub(crate) const COMMAND_HELP: &[CommandHelpSection] = &[
         entries: &[
             entry!(&["windows"], "", "List all windows"),
             entry!(
+                &["spellwatch"],
+                "[add|rem <n>|[n,n]|all]",
+                "Watch spells for the Missing Spells window; bare lists the watch list",
+                &["The window shows watched spells that are NOT active in ActiveSpells/Buffs.",
+                  ".spellwatch add all snapshots everything currently active."]
+            ),
+            entry!(
+                &["emptyhands", "eh"],
+                "",
+                "Stow both hands (Lich empty_hands cascade), remembered for .fillhands",
+                &["Worn gear wears, tattoos/bandoliers rub, weapons follow ready/stow rules",
+                  "then weaponsack/lootsack/any container. Each stow confirmed by hand state."]
+            ),
+            entry!(
+                &["fillhands", "fh"],
+                "",
+                "Retrieve exactly what .emptyhands stowed, in reverse order"
+            ),
+            entry!(
+                &["viewitem", "inspect"],
+                "<exist-id>",
+                "Item detail over the extended feed (look/inspect/analyze/read)",
+                &["Shows on the Containers window's Item tab and routes to the 'inspect'",
+                  "stream (subscribe a text window to log it). Needs the extended feed."]
+            ),
+            entry!(
+                &["find"],
+                "<name fragment>",
+                "Find items in the .invsync snapshot and show where they live",
+                &["Searches names and long descriptions; each match prints its container",
+                  "path with closed containers flagged. Run .invsync first."]
+            ),
+            entry!(
+                &["drag"],
+                "<exist> left|right|drop|wear|feet | in|on|behind|underneath <dest>",
+                "Verified item move (extended feed _drag verb)",
+                &["Each move is confirmed against hand updates within 8s, never by prose.",
+                  "Needs the extended feed: the WRAYTH banner, sent in direct mode or by Lich."]
+            ),
+            entry!(
+                &["invsync"],
+                "",
+                "Refresh the structured inventory snapshot (extended feed)",
+                &["Sends _inventory manager and follows continuation cursors until the",
+                  "snapshot is complete. Needs the extended feed: the WRAYTH banner, sent in direct mode or by Lich."]
+            ),
+            entry!(
+                &["bestiary"],
+                "[<name> | here | level <n|a-b> | area <x> | family <x> | undead | search <q>]",
+                "Creature codex: stats, spawns, treasure from the bundled bestiary",
+                &["Output goes to the 'bestiary' stream (subscribe a text window to keep it",
+                  "out of main). Everything in the tables and entries is clickable."]
+            ),
+            entry!(
                 &["addwindow"],
                 "",
                 "Open widget type picker",
                 &[".addwindow <name> <type> <x> <y> <w> [h] adds a window manually"]
             ),
-            entry!(&["deletewindow", "delwindow"], "<name>", "Delete a window"),
+            entry!(
+                &["deletewindow", "delwindow"],
+                "<name>",
+                "Remove a window from the layout (restorable)",
+                &[".hidewindow keeps it in the layout; delete stashes it for restore"]
+            ),
             entry!(
                 &["hidewindow", "hidewin"],
                 "[name]",
@@ -188,6 +282,11 @@ pub(crate) const COMMAND_HELP: &[CommandHelpSection] = &[
         entries: &[
             entry!(&["highlights", "hl"], "", "Open highlights browser"),
             entry!(&["addhighlight", "addhl"], "", "Create new highlight"),
+            entry!(
+                &["alertpacks"],
+                "[list|on|off|show|approve|revoke] [name]",
+                "Browse shared alert packs and review their replace/redirect rules"
+            ),
             entry!(
                 &["edithighlight", "edithl"],
                 "[name]",
@@ -310,11 +409,26 @@ pub(crate) const COMMAND_HELP: &[CommandHelpSection] = &[
             ),
             entry!(&["makeskin"], "<name>", "Create a starter skin to edit"),
             entry!(
+                &["roomimages", "roomimg"],
+                "[on|off|set <image>|clear|list|edit]",
+                "Room art by room id (set/clear act on the room you are in)"
+            ),
+            entry!(
                 &["saveskin"],
                 "<name>",
                 "Bake the current GUI appearance into a skin (GUI)"
             ),
             entry!(&["reloadskin"], "", "Reload the active skin's images"),
+            entry!(
+                &["exportskin"],
+                "<name>",
+                "Zip the current appearance + its art into a shareable skin pack"
+            ),
+            entry!(
+                &["importskin"],
+                "<file>",
+                "Install a skin pack zip (art to the pool, look applied)"
+            ),
         ],
     },
     CommandHelpSection {
@@ -462,10 +576,7 @@ mod tests {
             let pattern = rest.split("=>").next().unwrap_or(rest);
             for piece in format!("\"{pattern}").split('|') {
                 let piece = piece.trim();
-                if let Some(name) = piece
-                    .strip_prefix('"')
-                    .and_then(|p| p.strip_suffix('"'))
-                {
+                if let Some(name) = piece.strip_prefix('"').and_then(|p| p.strip_suffix('"')) {
                     names.insert(name.to_string());
                 }
             }

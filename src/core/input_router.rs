@@ -7,8 +7,8 @@
 
 use crate::config::Config;
 use crate::core::menu_actions::{ActionContext, MenuAction};
-use crate::data::ui_state::InputMode;
 use crate::data::input::KeyEvent;
+use crate::data::ui_state::InputMode;
 
 /// Route a key event to a MenuAction based on current context
 pub fn route_input(key: &KeyEvent, mode: &InputMode, config: &Config) -> MenuAction {
@@ -33,7 +33,10 @@ fn get_action_context(mode: &InputMode) -> ActionContext {
         | InputMode::UIColorsBrowser
         | InputMode::ThemeBrowser
         | InputMode::MenuKeybindEditor
-        | InputMode::IndicatorTemplateEditor => ActionContext::Browser,
+        | InputMode::IndicatorTemplateEditor
+        // StatusAbbrevEditor handles raw keys itself; grouped here only so the
+        // context mapping stays total.
+        | InputMode::StatusAbbrevEditor => ActionContext::Browser,
 
         // Form widgets
         // (PackEditor handles raw keys itself; grouped here so the

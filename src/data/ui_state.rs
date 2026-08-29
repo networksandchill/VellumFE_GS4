@@ -110,6 +110,25 @@ pub struct UiState {
     /// deltas happened to arrive after the user opted in.
     pub dialog_store: HashMap<String, DialogState>,
 
+    /// Latest placement/persistence attributes a window-declaring tag
+    /// carried, per game id, raw (location/resident/save/width/height…) —
+    /// the parser's WindowHints. Ingested always, like the dialog store,
+    /// so placement can honor hints whenever the window materializes
+    /// (redesign Phase 3e).
+    pub window_hints: HashMap<String, Vec<(String, String)>>,
+
+    /// Expose verbs awaiting the layout-capable tick (redesign Phase 4d):
+    /// (kind, id) from `<exposeDialog>`/`<exposeStream>` — the game
+    /// saying "show this window NOW".
+    pub pending_exposes: Vec<(String, String)>,
+    /// `<closeDialog>` ids awaiting dismissal of EXPOSE-shown windows
+    /// (popup closes are handled inline; this only carries layout-window
+    /// dismissals).
+    pub pending_expose_closes: Vec<String>,
+    /// Windows shown by an expose this session — the exact set a
+    /// `<closeDialog>` may dismiss again.
+    pub expose_shown_ids: std::collections::HashSet<String>,
+
     /// Active injuries popup (viewing another player's injuries)
     pub injuries_popup: Option<InjuriesPopupState>,
 
@@ -256,6 +275,9 @@ pub enum InputMode {
     PackEditor,
     /// Indicator template editor is open
     IndicatorTemplateEditor,
+    /// Status abbreviation editor is open (edit the target_list.status_abbrev
+    /// map: full status name -> short tag, shown in targets & players)
+    StatusAbbrevEditor,
     /// Interact mode: arrow-key/controller focus cycling over room entities
     Interact,
 }
@@ -319,8 +341,16 @@ pub struct DialogState {
     pub links: Vec<DialogLink>,
     /// Icon buttons (`<image>`), e.g. combat's weapon-ready row.
     pub images: Vec<DialogImage>,
+    /// Backdrop art (`<skin>`), e.g. UberBar's injury paperdoll + bar skins.
+    pub skins: Vec<DialogSkin>,
     /// Integer spinners (`<upDownEditBox>`), e.g. quickstrike offset.
     pub spinboxes: Vec<DialogSpinBox>,
+    /// Content size the game DECLARED (`openDialog width/height`, px;
+    /// 0 = unset), captured from WindowHints. The anchor grid's vertical
+    /// compass (`align` e/w/c center-referenced, s bottom-referenced)
+    /// resolves against the declared height; without it those aligns
+    /// fall back to top-referenced (the pre-fix behavior).
+    pub declared_size: Option<(f32, f32)>,
     /// Manual position override (None = auto-center)
     pub position: Option<(u16, u16)>,
     /// Manual size override (None = auto-size based on content)
@@ -346,7 +376,9 @@ impl DialogState {
             dropdowns: Vec::new(),
             links: Vec::new(),
             images: Vec::new(),
+            skins: Vec::new(),
             spinboxes: Vec::new(),
+            declared_size: None,
             position: None,
             size: None,
             save_position: false,
@@ -500,6 +532,22 @@ pub struct DialogImage {
     pub layout: Option<DialogControlLayout>,
 }
 
+/// A `<skin>` inside dialogData: a named art asset drawn as a backdrop —
+/// UberBar's `InjuriesPanel` paperdoll and its `healthBar`/`manaBar` bar
+/// skins. `name` keys into the icon store (case-insensitive); `controls`
+/// lists the ids this skin visually backs (informational for now). When the
+/// asset isn't in the pool the renderer simply draws nothing (the numeric
+/// progressBar / text still shows through).
+#[derive(Clone, Debug)]
+pub struct DialogSkin {
+    pub id: String,
+    /// Skin asset name (e.g. "InjuriesPanel", "healthBar").
+    pub name: String,
+    /// Comma-separated control ids this skin backs (may be empty).
+    pub controls: Vec<String>,
+    pub layout: Option<DialogControlLayout>,
+}
+
 /// An `<upDownEditBox>` inside dialogData: a bounded integer spinner
 /// (combat's quickstrike offset). Its value feeds `%id%` substitution.
 #[derive(Clone, Debug)]
@@ -533,15 +581,131 @@ pub struct DialogDropDown {
 pub struct DialogField {
     pub id: String,
     pub value: String,
+    /// Caret position as a CHARACTER index into `value` (not a byte offset).
+    /// `value` is UTF-8, so every edit converts to a byte offset before
+    /// touching the String; indexing it by `cursor` directly would panic on
+    /// any multibyte character.
     pub cursor: usize,
     pub enter_button: Option<String>,
     pub focused: bool,
+}
+
+impl DialogField {
+    /// Number of characters in the value (the upper bound for `cursor`).
+    fn char_count(&self) -> usize {
+        self.value.chars().count()
+    }
+
+    /// Byte offset of character index `cursor` (or the end of the string).
+    fn cursor_byte(&self) -> usize {
+        self.value
+            .char_indices()
+            .nth(self.cursor)
+            .map(|(idx, _)| idx)
+            .unwrap_or(self.value.len())
+    }
+
+    /// Clamp the caret into `0..=char_count`. Called when (re)focusing a field
+    /// whose value may have been set programmatically.
+    pub fn clamp_cursor(&mut self) {
+        let max = self.char_count();
+        if self.cursor > max {
+            self.cursor = max;
+        }
+    }
+
+    /// Insert a character at the caret and advance it.
+    pub fn insert_char(&mut self, ch: char) {
+        let at = self.cursor_byte();
+        self.value.insert(at, ch);
+        self.cursor += 1;
+    }
+
+    /// Delete the character before the caret (Backspace). No-op at the start.
+    pub fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        self.cursor -= 1;
+        let at = self.cursor_byte();
+        self.value.remove(at);
+    }
+
+    /// Delete the character at the caret (Delete). No-op at the end.
+    pub fn delete_forward(&mut self) {
+        if self.cursor >= self.char_count() {
+            return;
+        }
+        let at = self.cursor_byte();
+        self.value.remove(at);
+    }
+
+    /// Move the caret one character left. Returns whether it moved.
+    pub fn move_left(&mut self) -> bool {
+        if self.cursor > 0 {
+            self.cursor -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Move the caret one character right. Returns whether it moved.
+    pub fn move_right(&mut self) -> bool {
+        if self.cursor < self.char_count() {
+            self.cursor += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Move the caret to the start.
+    pub fn move_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// Move the caret to the end.
+    pub fn move_end(&mut self) {
+        self.cursor = self.char_count();
+    }
+}
+
+/// Horizontal text alignment decoded from Wrayth's `justify` attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelAlign {
+    Left,
+    Center,
+    Right,
 }
 
 #[derive(Clone, Debug)]
 pub struct DialogLabel {
     pub id: String,
     pub value: String,
+    /// Anchor-grid layout hints (None when the tag carried none). Resident
+    /// dynamic dialogs like UberBar position their label rows this way.
+    pub layout: Option<DialogControlLayout>,
+    /// Wrayth `justify`, a bitfield: the low two bits are the alignment
+    /// (0 = left, 1 = center, 2 = right) and bit 4 is a flag Wrayth sets on
+    /// some labels (so 4/5/6 are flagged left/center/right). Corpus census
+    /// (11.4 GB of logs, 2026-08): 2 is by far the most common value —
+    /// effect-duration columns in Buffs/Debuffs/Cooldowns/Active Spells —
+    /// then 0 and 4; UberBar sends 4/6. Decode via [`DialogLabel::align`].
+    pub justify: Option<u8>,
+}
+
+impl DialogLabel {
+    /// Decode `justify` to a text alignment: low two bits carry it, the
+    /// bit-4 flag is ignored. None (attribute absent) = left.
+    pub fn align(&self) -> LabelAlign {
+        match self.justify.map(|j| j & 3) {
+            Some(1) => LabelAlign::Center,
+            Some(2) => LabelAlign::Right,
+            // 0 = explicit left; 3 is not a valid alignment (treat as left).
+            _ => LabelAlign::Left,
+        }
+    }
 }
 
 /// Progress bar displayed in a dialog
@@ -550,6 +714,9 @@ pub struct DialogProgressBar {
     pub id: String,
     pub value: u32,   // Percentage 0-100
     pub text: String, // Display text (e.g., "defensive (100%)")
+    /// Anchor-grid layout hints (None when the tag carried none). Resident
+    /// dynamic dialogs position their bars via anchor_top/anchor_left chains.
+    pub layout: Option<DialogControlLayout>,
 }
 
 /// Which dialog control a resolved rect belongs to (index into the
@@ -559,6 +726,20 @@ pub enum PositionedControlKind {
     Button(usize),
     DropDown(usize),
     ProgressBar(usize),
+    /// Index into `display_labels` — a positioned text row (UberBar's grid).
+    Label(usize),
+    /// Index into `skins` — a positioned backdrop art asset.
+    Skin(usize),
+    /// Index into `images` — an ANCHOR-ONLY point (never drawn as a control;
+    /// e.g. UberBar's invisible `ubbars` background that vitals anchor to).
+    Image(usize),
+    /// Index into `links` — ONLY links that carry layout data enter the
+    /// grid (bank's Deposit All / Check Notes at explicit positions);
+    /// layout-less links keep the renderers' footer row.
+    Link(usize),
+    /// Index into `spinboxes` — likewise layout-carrying only (bank's
+    /// deposit/withdraw amounts).
+    SpinBox(usize),
 }
 
 /// A dialog control resolved to a pixel-space rect by the anchor grid.
@@ -593,6 +774,16 @@ impl DialogState {
         }
 
         let mut entries: Vec<Entry> = Vec::new();
+        // Skins first so the render loop paints these backdrops BEHIND the
+        // controls that anchor to them (UberBar's InjuriesPanel + bar skins).
+        for (i, skin) in self.skins.iter().enumerate() {
+            entries.push(Entry {
+                id: skin.id.clone(),
+                layout: skin.layout.clone(),
+                kind: PositionedControlKind::Skin(i),
+                rect: (0.0, 0.0, 100.0, 100.0),
+            });
+        }
         for (i, button) in self.buttons.iter().enumerate() {
             entries.push(Entry {
                 id: button.id.clone(),
@@ -609,15 +800,60 @@ impl DialogState {
                 rect: (0.0, 0.0, 80.0, 20.0),
             });
         }
-        for (i, _bar) in self.progress_bars.iter().enumerate() {
-            // Progress bars don't carry layout on DialogProgressBar yet;
-            // give them stacked rows at the top so combat's stance bar
-            // lands in roughly the right zone.
+        for (i, bar) in self.progress_bars.iter().enumerate() {
+            // Positioned resident dialogs (UberBar) carry anchor geometry;
+            // bars without it fall back to stacked rows at the top so combat's
+            // stance bar still lands in roughly the right zone.
             entries.push(Entry {
-                id: self.progress_bars[i].id.clone(),
-                layout: None,
+                id: bar.id.clone(),
+                layout: bar.layout.clone(),
                 kind: PositionedControlKind::ProgressBar(i),
                 rect: (0.0, i as f32 * 20.0, 130.0, 16.0),
+            });
+        }
+        for (i, label) in self.display_labels.iter().enumerate() {
+            entries.push(Entry {
+                id: label.id.clone(),
+                layout: label.layout.clone(),
+                kind: PositionedControlKind::Label(i),
+                rect: (0.0, 0.0, 60.0, 15.0),
+            });
+        }
+        for (i, link) in self.links.iter().enumerate() {
+            // Layout-less links stay out: the renderers' footer row owns
+            // them (combat's configure/skin/search line), and a default
+            // rect here would pile them at the origin.
+            if link.layout.is_some() {
+                entries.push(Entry {
+                    id: link.id.clone(),
+                    layout: link.layout.clone(),
+                    kind: PositionedControlKind::Link(i),
+                    rect: (0.0, 0.0, 90.0, 20.0),
+                });
+            }
+        }
+        for (i, spinbox) in self.spinboxes.iter().enumerate() {
+            if spinbox.layout.is_some() {
+                entries.push(Entry {
+                    id: spinbox.id.clone(),
+                    layout: spinbox.layout.clone(),
+                    kind: PositionedControlKind::SpinBox(i),
+                    rect: (0.0, 0.0, 100.0, 25.0),
+                });
+            }
+        }
+        // Images participate as ANCHOR POINTS only (never drawn as controls):
+        // UberBar's `ubbars`/PanelBackground is an invisible <image> that the
+        // vitals bars hang from via anchor_top='ubbars'. Without it in the grid
+        // those bars lose their vertical anchor and collapse to the top. Wound
+        // images (width=0/height=0) resolve to zero-size points and affect
+        // nothing.
+        for (i, image) in self.images.iter().enumerate() {
+            entries.push(Entry {
+                id: image.id.clone(),
+                layout: image.layout.clone(),
+                kind: PositionedControlKind::Image(i),
+                rect: (0.0, 0.0, 0.0, 0.0),
             });
         }
 
@@ -651,12 +887,59 @@ impl DialogState {
                 "ne" | "e" | "se" => canvas - w - left,
                 _ => left, // nw/w/sw and anything unknown: from the left
             };
-            entry.rect = (x, top, w, h);
+            // Vertical compass (bank fixture, wire-verified): e/w/c rows
+            // reference the DECLARED height's vertical center (bank's
+            // deposit row is align='e' top='-25' = 25px above center),
+            // s/se/sw the bottom edge (closeButton align='s' top='0' sits
+            // ON the bottom). n/nw/ne and dialogs with no declared height
+            // stay top-referenced — combat and UberBar are unchanged.
+            let canvas_h = self
+                .declared_size
+                .and_then(|(_, dh)| (dh > 1.0).then_some(dh));
+            let y = match (align, canvas_h) {
+                ("e" | "w" | "c", Some(dh)) => dh / 2.0 - h / 2.0 + top,
+                ("s" | "se" | "sw", Some(dh)) => dh - h + top,
+                _ => top,
+            };
+            entry.rect = (x, y, w, h);
         }
+
+        // Which entries participate in implicit vertical flow: Wrayth stacks
+        // siblings that share an `anchor_left` target down a column even when
+        // a later one omits `anchor_top` (UberBar's `ubbars` vitals block
+        // anchors_left to the doll with no anchor_top, yet sits BELOW the label
+        // column that also anchors_left to the doll). An entry qualifies when
+        // it has `anchor_left` but no explicit `anchor_top`; it then flows
+        // below the lowest OTHER sibling sharing that anchor_left that does NOT
+        // itself flow (so the anchoring label column, resolved by its own
+        // anchor_top chain, is the floor — not a circular dependency). We skip
+        // the column's own head (the topmost, which keeps its absolute top).
+        // The set of ids that are some other entry's explicit anchor_top
+        // target — these are column HEADS and must keep their absolute top
+        // (they can't flow, or they'd chase the very siblings anchored to them
+        // in a circular push-down).
+        let anchor_top_targets: std::collections::HashSet<String> = entries
+            .iter()
+            .filter_map(|e| e.layout.as_ref().and_then(|l| l.anchor_top.clone()))
+            .collect();
+        let flows: Vec<Option<String>> = entries
+            .iter()
+            .map(|e| {
+                let l = e.layout.as_ref()?;
+                if l.anchor_top.is_some() {
+                    return None;
+                }
+                // A column head (target of someone's anchor_top) stays put.
+                if !e.id.is_empty() && anchor_top_targets.contains(&e.id) {
+                    return None;
+                }
+                l.anchor_left.clone()
+            })
+            .collect();
 
         // Pass 2 (iterated): anchors against resolved siblings. A few
         // rounds lets chains (a anchored to b anchored to c) settle.
-        for _ in 0..3 {
+        for _ in 0..4 {
             for index in 0..entries.len() {
                 let Some(layout) = entries[index].layout.clone() else {
                     continue;
@@ -670,6 +953,26 @@ impl DialogState {
                 let mut rect = entries[index].rect;
                 if let Some(target) = layout.anchor_top.as_deref().and_then(find) {
                     rect.1 = target.1 + target.3 + layout.top.unwrap_or(2) as f32;
+                } else if let Some(al) = flows[index].as_deref() {
+                    // Implicit flow: stack below the lowest NON-flowing sibling
+                    // that also anchors_left to `al` (the resolved label column
+                    // is the floor; other flowing siblings don't count, so a
+                    // block of flowing elements all land just below the column
+                    // rather than cascading off each other).
+                    let floor = entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, e)| {
+                            *j != index
+                                && flows[*j].is_none()
+                                && e.layout.as_ref().and_then(|l| l.anchor_left.as_deref())
+                                    == Some(al)
+                        })
+                        .map(|(_, e)| e.rect.1 + e.rect.3)
+                        .fold(f32::MIN, f32::max);
+                    if floor > f32::MIN {
+                        rect.1 = floor + layout.top.unwrap_or(2) as f32;
+                    }
                 }
                 match (
                     layout.anchor_left.as_deref().and_then(find),
@@ -797,6 +1100,10 @@ impl UiState {
             active_quickbar_id: None,
             active_dialog: None,
             dialog_store: HashMap::new(),
+            window_hints: HashMap::new(),
+            pending_exposes: Vec::new(),
+            pending_expose_closes: Vec::new(),
+            expose_shown_ids: std::collections::HashSet::new(),
             injuries_popup: None,
             dialog_drag: None,
             pending_window_additions: Vec::new(),
@@ -1067,6 +1374,154 @@ impl PopupMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ==================== DialogLabel justify decode Tests ====================
+
+    fn label_with_justify(justify: Option<u8>) -> DialogLabel {
+        DialogLabel {
+            id: "l".to_string(),
+            value: "x".to_string(),
+            layout: None,
+            justify,
+        }
+    }
+
+    #[test]
+    fn justify_decodes_as_bitfield_low_two_bits() {
+        // Real wire values (11.4 GB corpus census 2026-08): 2 is the most
+        // common (×10.5M — effect-duration labels in Buffs/Debuffs/
+        // Cooldowns/Active Spells), then 0 (mapMaster) and 4 (expr's
+        // PTPs/MTPs columns); 5 is rare; UberBar sends 4/6. Bit 4 is a
+        // flag: 4/5/6 are flagged left/center/right.
+        assert_eq!(label_with_justify(Some(0)).align(), LabelAlign::Left);
+        assert_eq!(label_with_justify(Some(1)).align(), LabelAlign::Center);
+        assert_eq!(label_with_justify(Some(2)).align(), LabelAlign::Right);
+        assert_eq!(label_with_justify(Some(4)).align(), LabelAlign::Left);
+        assert_eq!(label_with_justify(Some(5)).align(), LabelAlign::Center);
+        assert_eq!(label_with_justify(Some(6)).align(), LabelAlign::Right);
+    }
+
+    #[test]
+    fn justify_absent_or_invalid_defaults_left() {
+        assert_eq!(label_with_justify(None).align(), LabelAlign::Left);
+        // 3 is not a valid alignment in the low bits; don't guess.
+        assert_eq!(label_with_justify(Some(3)).align(), LabelAlign::Left);
+        assert_eq!(label_with_justify(Some(7)).align(), LabelAlign::Left);
+    }
+
+    // ==================== DialogField edit (UTF-8 safety) Tests ====================
+
+    fn field(value: &str, cursor: usize) -> DialogField {
+        DialogField {
+            id: "f".to_string(),
+            value: value.to_string(),
+            cursor,
+            enter_button: None,
+            focused: false,
+        }
+    }
+
+    #[test]
+    fn dialog_field_insert_ascii() {
+        let mut f = field("ab", 1);
+        f.insert_char('X');
+        assert_eq!(f.value, "aXb");
+        assert_eq!(f.cursor, 2);
+    }
+
+    #[test]
+    fn dialog_field_insert_after_multibyte_does_not_panic() {
+        // Regression: 'é' is 2 bytes; a char-stepped cursor used as a byte
+        // index would land mid-codepoint and panic on the next insert.
+        let mut f = field("é", 1);
+        f.insert_char('z');
+        assert_eq!(f.value, "éz");
+        assert_eq!(f.cursor, 2);
+    }
+
+    #[test]
+    fn dialog_field_insert_multibyte_between_multibyte() {
+        let mut f = field("áé", 1);
+        f.insert_char('ñ');
+        assert_eq!(f.value, "áñé");
+        assert_eq!(f.cursor, 2);
+    }
+
+    #[test]
+    fn dialog_field_backspace_on_prefilled_multibyte() {
+        // A game-prefilled field ending in a multibyte char, cursor at end.
+        let mut f = field("café", 4);
+        f.backspace();
+        assert_eq!(f.value, "caf");
+        assert_eq!(f.cursor, 3);
+    }
+
+    #[test]
+    fn dialog_field_backspace_at_start_is_noop() {
+        let mut f = field("é", 0);
+        f.backspace();
+        assert_eq!(f.value, "é");
+        assert_eq!(f.cursor, 0);
+    }
+
+    #[test]
+    fn dialog_field_delete_forward_multibyte() {
+        let mut f = field("aéb", 1);
+        f.delete_forward();
+        assert_eq!(f.value, "ab");
+        assert_eq!(f.cursor, 1);
+    }
+
+    #[test]
+    fn dialog_field_delete_forward_at_end_is_noop() {
+        let mut f = field("é", 1);
+        f.delete_forward();
+        assert_eq!(f.value, "é");
+        assert_eq!(f.cursor, 1);
+    }
+
+    #[test]
+    fn dialog_field_move_bounds_are_char_counts() {
+        let mut f = field("é€", 0);
+        assert!(f.move_right());
+        assert!(f.move_right());
+        assert!(
+            !f.move_right(),
+            "cursor must stop at char count, not byte len"
+        );
+        assert_eq!(f.cursor, 2);
+        f.move_end();
+        assert_eq!(f.cursor, 2);
+        f.move_home();
+        assert_eq!(f.cursor, 0);
+        assert!(!f.move_left());
+    }
+
+    #[test]
+    fn dialog_field_clamp_cursor_uses_char_count() {
+        // cursor set past the char count (e.g. stale from a longer value)
+        // must clamp to the char count, never leave a byte-sized overshoot.
+        let mut f = field("é", 5);
+        f.clamp_cursor();
+        assert_eq!(f.cursor, 1);
+    }
+
+    #[test]
+    fn dialog_field_full_edit_sequence_multibyte() {
+        // Type "naïve", then backspace twice, then insert — exercises the
+        // whole path the panic used to blow up.
+        let mut f = field("", 0);
+        for ch in "naïve".chars() {
+            f.insert_char(ch);
+        }
+        assert_eq!(f.value, "naïve");
+        assert_eq!(f.cursor, 5);
+        f.backspace();
+        f.backspace();
+        assert_eq!(f.value, "naï");
+        f.insert_char('l');
+        assert_eq!(f.value, "naïl");
+    }
 
     // ==================== UiState Tests ====================
 
@@ -1691,6 +2146,178 @@ mod tests {
     }
 
     #[test]
+    fn anchor_grid_resolves_uberbar_label_and_bar_rows() {
+        // UberBar's grid: a value label anchored to the right of its header
+        // label, and two vitals bars stacked via anchor_top (mana below
+        // health). Proves display_labels + progress_bars now flow through the
+        // same anchor resolver as combat's controls.
+        use crate::data::ui_state::PositionedControlKind;
+        let label = |id: &str, layout: DialogControlLayout| DialogLabel {
+            id: id.to_string(),
+            value: id.to_string(),
+            layout: Some(layout),
+            justify: None,
+        };
+        let bar = |id: &str, layout: DialogControlLayout| DialogProgressBar {
+            id: id.to_string(),
+            value: 50,
+            text: id.to_string(),
+            layout: Some(layout),
+        };
+
+        let header = label(
+            "ublog",
+            DialogControlLayout {
+                top: Some(5),
+                left: Some(5),
+                width: Some(50),
+                height: Some(15),
+                align: Some("nw".to_string()),
+                ..Default::default()
+            },
+        );
+        let value = label(
+            "ublogv",
+            DialogControlLayout {
+                top: Some(0),
+                left: Some(0),
+                width: Some(50),
+                height: Some(15),
+                anchor_left: Some("ublog".to_string()),
+                ..Default::default()
+            },
+        );
+        // health anchors to a bare "ubbars" reference we don't capture — that
+        // axis stays at its absolute top; mana then stacks under health.
+        let health = bar(
+            "health",
+            DialogControlLayout {
+                top: Some(3),
+                left: Some(4),
+                width: Some(100),
+                height: Some(15),
+                ..Default::default()
+            },
+        );
+        let mana = bar(
+            "mana",
+            DialogControlLayout {
+                top: Some(3),
+                left: Some(4),
+                width: Some(100),
+                height: Some(15),
+                anchor_top: Some("health".to_string()),
+                ..Default::default()
+            },
+        );
+
+        let dialog = DialogState {
+            display_labels: vec![header, value],
+            progress_bars: vec![health, mana],
+            ..DialogState::empty("UberBar".to_string(), None)
+        };
+        let (controls, _) = dialog.positioned_controls().expect("positioned");
+        let rect_of = |kind: PositionedControlKind| {
+            controls
+                .iter()
+                .find(|c| c.kind == kind)
+                .map(|c| c.rect)
+                .unwrap()
+        };
+
+        let header = rect_of(PositionedControlKind::Label(0));
+        let value = rect_of(PositionedControlKind::Label(1));
+        let health = rect_of(PositionedControlKind::ProgressBar(0));
+        let mana = rect_of(PositionedControlKind::ProgressBar(1));
+
+        // The value label sits immediately right of the header (its own
+        // left=0 is the offset added past the header's right edge).
+        assert_eq!(value.0, header.0 + header.2);
+        // Mana stacks directly beneath health (anchor_top + its own top=3).
+        assert_eq!(mana.1, health.1 + health.3 + 3.0);
+    }
+
+    #[test]
+    fn implicit_flow_stacks_vitals_below_the_label_column() {
+        // UberBar's real bug: a label column and the vitals background BOTH
+        // anchor_left to the doll, but the vitals block has NO anchor_top, so
+        // raw anchors piled it on top of the labels. Wrayth flows same-column
+        // siblings in document order — the vitals must land BELOW the labels.
+        use crate::data::ui_state::PositionedControlKind;
+        let lbl = |id: &str, anchor_top: Option<&str>| DialogLabel {
+            id: id.to_string(),
+            value: id.to_string(),
+            justify: None,
+            layout: Some(DialogControlLayout {
+                top: Some(5),
+                left: Some(5),
+                width: Some(50),
+                height: Some(15),
+                anchor_left: Some("ubinjury".to_string()),
+                anchor_top: anchor_top.map(str::to_string),
+                ..Default::default()
+            }),
+        };
+        // Doll skin (the shared anchor_left target), 150 tall.
+        let doll = DialogSkin {
+            id: "ubinjury".to_string(),
+            name: "InjuriesPanel".to_string(),
+            controls: vec![],
+            layout: Some(DialogControlLayout {
+                top: Some(5),
+                left: Some(5),
+                width: Some(100),
+                height: Some(150),
+                align: Some("nw".to_string()),
+                ..Default::default()
+            }),
+        };
+        // Two-row label column (ublog top, ubhour anchor_top=ublog), then a
+        // vitals background with anchor_left=doll but NO anchor_top.
+        let ubbars = DialogProgressBar {
+            id: "ubbars".to_string(),
+            value: 0,
+            text: String::new(),
+            layout: Some(DialogControlLayout {
+                top: Some(3),
+                left: Some(5),
+                width: Some(100),
+                height: Some(15),
+                anchor_left: Some("ubinjury".to_string()),
+                ..Default::default()
+            }),
+        };
+
+        let dialog = DialogState {
+            skins: vec![doll],
+            display_labels: vec![lbl("ublog", None), lbl("ubhour", Some("ublog"))],
+            progress_bars: vec![ubbars],
+            ..DialogState::empty("UberBar".to_string(), None)
+        };
+        let (controls, _) = dialog.positioned_controls().expect("positioned");
+        let rect_of = |k: PositionedControlKind| {
+            controls
+                .iter()
+                .find(|c| c.kind == k)
+                .map(|c| c.rect)
+                .unwrap()
+        };
+        let ublog = rect_of(PositionedControlKind::Label(0));
+        let ubhour = rect_of(PositionedControlKind::Label(1));
+        let ubbars = rect_of(PositionedControlKind::ProgressBar(0));
+
+        // ubhour stacks below ublog (explicit chain).
+        assert!(ubhour.1 > ublog.1, "ubhour below ublog");
+        // The vitals bar flows below the LAST label (ubhour), not at the top.
+        assert!(
+            ubbars.1 >= ubhour.1 + ubhour.3,
+            "vitals ({}) must sit below the label column bottom ({})",
+            ubbars.1,
+            ubhour.1 + ubhour.3
+        );
+    }
+
+    #[test]
     fn no_layout_means_flow_mode() {
         let plain = DialogButton {
             id: "ok".to_string(),
@@ -1705,5 +2332,158 @@ mod tests {
         };
         let dialog = dialog_with(vec![plain], Vec::new());
         assert!(dialog.positioned_controls().is_none());
+    }
+
+    #[test]
+    fn anchor_grid_resolves_the_bank_dialog_verbatim() {
+        // Wire-verbatim fixture (GST log 2026-02-08; live-test screenshot
+        // 2026-08-06 showed everything smashed at the top): the vertical
+        // compass semantics. openDialog declares height=130; align e/w
+        // rows reference the vertical CENTER (deposit row top=-25 sits
+        // above center, withdraw top=5 below), align s the bottom edge,
+        // align n the top. Links and spinboxes carry layout and must be
+        // IN the grid (they were footer/invisible before).
+        use crate::data::ui_state::PositionedControlKind;
+        let la = |align: &str, top: i32, left: i32, w: u16, h: u16| DialogControlLayout {
+            top: Some(top),
+            left: Some(left),
+            width: Some(w),
+            height: Some(h),
+            align: Some(align.to_string()),
+            ..Default::default()
+        };
+        let mut dialog = DialogState::empty("bank".to_string(), Some("Bank".to_string()));
+        dialog.declared_size = Some((0.0, 130.0));
+        dialog.display_labels.push(DialogLabel {
+            id: "balance".to_string(),
+            value: "Balance: 5041236".to_string(),
+            justify: None,
+            layout: Some(la("n", 0, 0, 190, 20)),
+        });
+        dialog
+            .buttons
+            .push(button("depositBtn", la("e", -25, 0, 80, 25)));
+        dialog
+            .buttons
+            .push(button("withdrawBtn", la("e", 5, 0, 80, 25)));
+        dialog
+            .buttons
+            .push(button("closeMe", la("s", 0, 0, 80, 20)));
+        dialog.spinboxes.push(DialogSpinBox {
+            id: "depositSB".to_string(),
+            value: 0,
+            min: 0,
+            max: 0,
+            layout: Some(la("w", -25, 0, 100, 25)),
+        });
+        dialog.spinboxes.push(DialogSpinBox {
+            id: "withdrawSB".to_string(),
+            value: 5000,
+            min: 0,
+            max: 5041236,
+            layout: Some(la("w", 5, 0, 100, 25)),
+        });
+        dialog.links.push(DialogLink {
+            id: "depositallLnk".to_string(),
+            label: "Deposit All".to_string(),
+            command: "deposit all".to_string(),
+            layout: Some(la("w", 30, 0, 90, 30)),
+        });
+        dialog.links.push(DialogLink {
+            id: "wealthnotesLnk".to_string(),
+            label: "Check Notes".to_string(),
+            command: "wealth notes".to_string(),
+            layout: Some(la("e", 30, 0, 90, 30)),
+        });
+
+        let (controls, (_, canvas_h)) = dialog.positioned_controls().expect("positioned");
+        let rect_of = |want: &PositionedControlKind| {
+            controls
+                .iter()
+                .find(|c| {
+                    std::mem::discriminant(&c.kind) == std::mem::discriminant(want)
+                        && match (&c.kind, want) {
+                            (
+                                PositionedControlKind::Button(a),
+                                PositionedControlKind::Button(b),
+                            )
+                            | (
+                                PositionedControlKind::Link(a),
+                                PositionedControlKind::Link(b),
+                            )
+                            | (
+                                PositionedControlKind::SpinBox(a),
+                                PositionedControlKind::SpinBox(b),
+                            )
+                            | (
+                                PositionedControlKind::Label(a),
+                                PositionedControlKind::Label(b),
+                            ) => a == b,
+                            _ => true,
+                        }
+                })
+                .map(|c| c.rect)
+                .expect("control in grid")
+        };
+
+        let balance = rect_of(&PositionedControlKind::Label(0));
+        let deposit_btn = rect_of(&PositionedControlKind::Button(0));
+        let withdraw_btn = rect_of(&PositionedControlKind::Button(1));
+        let close = rect_of(&PositionedControlKind::Button(2));
+        let deposit_sb = rect_of(&PositionedControlKind::SpinBox(0));
+        let withdraw_sb = rect_of(&PositionedControlKind::SpinBox(1));
+        let deposit_lnk = rect_of(&PositionedControlKind::Link(0));
+        let notes_lnk = rect_of(&PositionedControlKind::Link(1));
+
+        // Balance banner across the top.
+        assert_eq!((balance.0, balance.1), (0.0, 0.0));
+        // Deposit row 25px above vertical center: spinner west, button east,
+        // side by side without overlap.
+        assert_eq!(deposit_sb.1, deposit_btn.1);
+        assert_eq!(deposit_btn.1, 65.0 - 12.5 - 25.0);
+        assert_eq!(deposit_sb.0, 0.0);
+        assert_eq!(deposit_btn.0, 190.0 - 80.0);
+        assert!(
+            deposit_sb.0 + deposit_sb.2 <= deposit_btn.0,
+            "row does not overlap"
+        );
+        // Withdraw row 5px below center, BELOW the deposit row.
+        assert_eq!(withdraw_btn.1, 65.0 - 12.5 + 5.0);
+        assert!(withdraw_btn.1 > deposit_btn.1 + deposit_btn.3 - 1.0);
+        assert_eq!(withdraw_sb.1, withdraw_btn.1);
+        // Links row below both button rows.
+        assert_eq!(deposit_lnk.1, 65.0 - 15.0 + 30.0);
+        assert_eq!(notes_lnk.1, deposit_lnk.1);
+        assert!(deposit_lnk.1 >= withdraw_btn.1 + withdraw_btn.3 - 3.0);
+        assert!(
+            deposit_lnk.0 + deposit_lnk.2 <= notes_lnk.0,
+            "links side by side"
+        );
+        // Close button ON the bottom edge, centered.
+        assert_eq!(close.1, 130.0 - 20.0);
+        assert_eq!(close.0, 95.0 - 40.0);
+        // The canvas covers the declared height.
+        assert!(canvas_h >= 130.0);
+    }
+
+    #[test]
+    fn vertical_compass_without_declared_height_stays_top_referenced() {
+        // Regression guard: dialogs that never declared a height (combat,
+        // UberBar) must keep the pre-fix vertical behavior exactly.
+        let la = DialogControlLayout {
+            top: Some(5),
+            left: Some(0),
+            width: Some(80),
+            height: Some(25),
+            align: Some("e".to_string()),
+            ..Default::default()
+        };
+        let mut dialog = DialogState::empty("combat".to_string(), None);
+        dialog.buttons.push(button("x", la));
+        let (controls, _) = dialog.positioned_controls().expect("positioned");
+        assert_eq!(
+            controls[0].rect.1, 5.0,
+            "no declared height: top-referenced"
+        );
     }
 }

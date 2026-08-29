@@ -47,6 +47,15 @@ pub struct SkinManifest {
     /// applies to windows without their own entry.
     #[serde(default, rename = "window")]
     pub windows: HashMap<String, WindowSkin>,
+    /// Decorative edge overlays keyed by edge name ("top"/"right"/"bottom"/
+    /// "left"), painted along a window's edge ON TOP of the nine-slice border.
+    /// Each edge may carry a tiling strip (runs the length of the edge) and/or
+    /// a corner ornament (anchored to one end) — e.g. StormFront's flourished
+    /// right border: a `vertical` strip down the edge with a `panelFrameUnder`
+    /// flourish at the top. Applies to every window; the nine-slice border
+    /// remains the body frame.
+    #[serde(default)]
+    pub edges: HashMap<String, EdgeSpec>,
     /// Status icon sprites keyed by indicator id ("kneeling", "STUNNED",
     /// ...; case-insensitive). Replace the built-in vector pictograms in
     /// the dashboard and indicator widgets.
@@ -69,6 +78,30 @@ pub struct SkinManifest {
     /// Sprite paperdoll replacing the vector injury doll.
     #[serde(default)]
     pub injury_doll: InjuryDollSkin,
+    /// Creature cards: the shared card template for the creaturefield
+    /// widget. One template serves every creature; per-creature art comes
+    /// from the resolve cascade, per-creature state from `<crtrStatus>`.
+    #[serde(default)]
+    pub creature_card: CreatureCardSkin,
+    /// Creature field ground-plane tuning: the solver's camera. Every field
+    /// optional; unset values keep the built-in defaults, out-of-range
+    /// values clamp with a warning (a bad focal degrades, never drops the
+    /// widget). Lives in the skin so art can ship a matched camera, and so
+    /// tuning rides the skin hot-reload instead of restart-per-guess.
+    #[serde(default)]
+    pub creature_field: CreatureFieldSkin,
+    /// Editor/menu color palette. Every field is optional: unset colors are
+    /// auto-derived from the skin's art at load, and any `[ui]` entry
+    /// overrides its derived default. This is what makes config editors,
+    /// menus, and the GUI's native controls take on the skin.
+    #[serde(default)]
+    pub ui: UiPalette,
+    /// Nine-slice sprites for interactive dialog-panel controls (Wrayth
+    /// `Button`, `DropDownBox`, ...). Keyed by `"<control>"` or
+    /// `"<control>.<state>"` where state is one of normal/hover/pressed
+    /// (normal is the bare key). Missing entries fall back to the theme.
+    #[serde(default)]
+    pub controls: HashMap<String, BorderSpec>,
 }
 
 /// One hotbar icon sprite sheet: an image path (relative to the skin dir)
@@ -103,7 +136,13 @@ pub struct CompassSkin {
 /// full-canvas overlay per severity or a calibrated anchor point where the
 /// frontend draws a generated wound/scar dot. Overlay tables are keyed by
 /// body part (protocol names: head, neck, chest, ..., leftArm, nsys) with
-/// entries injury1-3 and scar1-3.
+/// entries healthy (level 0) and injury1-3 / scar1-3 (levels 1-6).
+///
+/// A part with ANY overlay art is fully hand-drawn: at a level with no
+/// art the base shows through (never a generated dot). A part with no
+/// overlay art keeps dot behavior. This supports both authoring schemes —
+/// a worst-case base with alpha holes that overlays paint back toward
+/// health, or an empty base where every state is its own overlay.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct InjuryDollSkin {
     #[serde(default)]
@@ -116,9 +155,80 @@ pub struct InjuryDollSkin {
     /// Styling for the generated dots.
     #[serde(default)]
     pub dots: DollDotSpec,
-    /// part -> { injury1 = "...", scar2 = "...", ... }
+    /// Named alternate dolls selected by game-state condition, evaluated
+    /// in declaration order, first match wins; none matching -> this
+    /// default set. A matched variant's set replaces this one wholesale
+    /// (full replace — a prone body repositions every part, so its
+    /// anchors and overlays must be authored for that layout).
+    ///
+    /// Declared as a named field (not part of the flattened part tables)
+    /// so `[[injury_doll.variants]]` never parses as a body part.
+    #[serde(default)]
+    pub variants: Vec<DollVariant>,
+    /// Named standalone doll sets (`[injury_doll.sets.<name>]`), each a
+    /// complete doll like a variant's skin but selected by NAME from a
+    /// window's `doll_set` binding instead of by condition — so two doll
+    /// windows can render different art from the same wound data. A bound
+    /// window ignores `variants` (its art is pinned); per-part
+    /// `hidden_when` inside the set still applies.
+    ///
+    /// Declared as a named field (not part of the flattened part tables)
+    /// so `[injury_doll.sets.*]` never parses as a body part.
+    #[serde(default)]
+    pub sets: HashMap<String, DollSet>,
+    /// part -> its overlay art and options.
     #[serde(flatten)]
-    pub parts: HashMap<String, HashMap<String, String>>,
+    pub parts: HashMap<String, DollPartSpec>,
+}
+
+/// One body part's manifest entry: overlay art per state, plus options.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DollPartSpec {
+    /// Skip this part entirely (no overlay, no dot, at any severity)
+    /// while the condition holds. Lets the skin encode anatomical
+    /// dependencies without the client hardcoding an anatomy tree — e.g.
+    /// hide a healthy hand while its arm is severed, so the hand doesn't
+    /// float next to the stump:
+    ///
+    /// ```toml
+    /// [injury_doll.leftHand]
+    /// hidden_when = { type = "injury", area = "leftArm", cmp = ">=", level = 3 }
+    /// healthy = "doll/leftHand_ok.png"
+    /// ```
+    #[serde(default)]
+    pub hidden_when: Option<super::conditions::Condition>,
+    /// State key (healthy / injury1-3 / scar1-3) -> image path.
+    #[serde(flatten)]
+    pub overlays: HashMap<String, String>,
+}
+
+/// One conditional doll variant: a complete replacement doll set plus the
+/// condition that activates it. Uses the shared `Condition` vocabulary
+/// (hotbar button states, hand icon states), so `indicator` (prone,
+/// kneeling, dead, ...), `injury` (area/cmp/level), and `all`/`any`
+/// nesting all work here.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DollVariant {
+    pub name: String,
+    pub when: super::conditions::Condition,
+    pub skin: DollSet,
+}
+
+/// A complete doll set as carried by a variant: same shape as the default
+/// `[injury_doll]` section minus `variants` — variants do not nest. (A
+/// `variants` key inside a variant's skin fails parse loudly rather than
+/// being silently ignored: the flatten expects part tables.)
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DollSet {
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub anchors: HashMap<String, [f32; 2]>,
+    #[serde(default)]
+    pub dots: DollDotSpec,
+    /// part -> its overlay art and options.
+    #[serde(flatten)]
+    pub parts: HashMap<String, DollPartSpec>,
 }
 
 /// Manifest styling for generated injury dots: a solid circle (wounds) or
@@ -166,6 +276,319 @@ fn default_dot_diameter() -> f32 {
     0.07
 }
 
+/// Creature card template, deliberately the injury doll's shape so the
+/// condition evaluator, variant matcher, and calibration UI are shared
+/// rather than forked. Differences from `[injury_doll]`:
+///
+/// - One template serves EVERY creature; the base image resolves per
+///   creature through `resolve` ({noun}/{family} placeholders).
+/// - Conditions here are creature-scoped: `crtr_status` leaves test the
+///   card's creature; player-scoped leaves still work and read the player.
+/// - Creatures take wounds only: injury1-3 + healthy. Scar states
+///   (scar1-3) are intentionally unused — the loader drops them — but the
+///   key space stays reserved so a future reversal is a content change.
+/// - Status overlay art is SHARED across families (scaled to the card's
+///   alpha bbox or placed by anchor fraction). Never author per-family
+///   status art; that is what keeps the asset count linear.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreatureCardSkin {
+    /// Final fallback when nothing in `resolve` exists on disk.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Base-image resolution cascade, first existing file wins. Templates:
+    /// `{noun}` (from the room-objs parse) and `{family}` (when known).
+    /// Candidates whose placeholders can't be filled are skipped. Empty =
+    /// the built-in default cascade.
+    #[serde(default)]
+    pub resolve: Vec<String>,
+    /// Card anchor points as fractions (0-1) of the base image: "head",
+    /// "mouth", "feet", and "saddle" (mount-capable families). Missing
+    /// anchors fall back to `CREATURE_ANCHOR_DEFAULTS`.
+    #[serde(default)]
+    pub anchors: HashMap<String, [f32; 2]>,
+    /// Status/effect layers, evaluated per creature in declaration order;
+    /// every matching overlay draws (unlike variants, these stack).
+    #[serde(default)]
+    pub overlays: Vec<CardOverlay>,
+    /// Named alternate cards selected by creature-scoped condition, first
+    /// match wins (posture swaps: downed, airborne). A matched variant
+    /// replaces base/anchors/parts wholesale, doll-style; its `lift`
+    /// offsets the drawn card without moving its floor footprint.
+    #[serde(default)]
+    pub variants: Vec<CardVariant>,
+    /// Per-part injury overlay art, identical shape to the doll's part
+    /// tables (scar keys dropped at load).
+    #[serde(flatten)]
+    pub parts: HashMap<String, DollPartSpec>,
+}
+
+/// `[creature_field]` — ground-plane tuning for the creaturefield solver.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreatureFieldSkin {
+    #[serde(default)]
+    pub camera: CreatureFieldCamera,
+    #[serde(default)]
+    pub solver: CreatureFieldSolver,
+}
+
+/// `[creature_field.camera]` — the six ground-plane parameters. All
+/// optional; `None` keeps the solver's built-in default. Names here are
+/// the authoring vocabulary and deliberately read plainer than the
+/// solver's short field names (`eye_height` → `cam_h`, etc.).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreatureFieldCamera {
+    /// Lens; larger = flatter, less convergence. Default 420.
+    #[serde(default)]
+    pub focal: Option<f32>,
+    /// Camera height in card-heights above the plane. Default 1.6.
+    #[serde(default)]
+    pub eye_height: Option<f32>,
+    /// Distance to the front row. Default 2.4.
+    #[serde(default)]
+    pub near_depth: Option<f32>,
+    /// Spacing between rows. Default 1.5.
+    #[serde(default)]
+    pub row_depth: Option<f32>,
+    /// Vanishing line, px from stage top. Default 96.
+    #[serde(default)]
+    pub horizon: Option<f32>,
+    /// Lateral column spacing. Default 1.15. Note this one is not purely a
+    /// camera value — it also feeds placement scoring, so changing it
+    /// affects how future arrivals fit, never where placed units stand.
+    #[serde(default)]
+    pub cell_width: Option<f32>,
+}
+
+/// `[creature_field.solver]` — placement tunables for the creature-field
+/// solver. All optional; `None` keeps the solver's built-in default. Same
+/// authoring-vocabulary discipline as the camera table: names read plainer
+/// than the solver's field names, and bad values clamp with a warning in
+/// `FieldParams::apply_solver`.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CreatureFieldSolver {
+    /// Spawn zone shape: "ellipse" (inscribed spawn ellipse, default) or
+    /// "grid" (margin columns, no ellipse).
+    #[serde(default)]
+    pub zone: Option<String>,
+    /// Ellipse shrink from the floor edge. Default 0.10.
+    #[serde(default)]
+    pub zone_inset: Option<f32>,
+    /// Radial centre pull (squared falloff). Default 0.45.
+    #[serde(default)]
+    pub centre_pull: Option<f32>,
+    /// Depth bases sampled per square. Default 9.
+    #[serde(default)]
+    pub depth_samples: Option<u32>,
+    /// Depth jitter amplitude, in row depths. Default 0.22.
+    #[serde(default)]
+    pub depth_jitter: Option<f32>,
+    /// Lateral jitter amplitude, in cell widths. Default 0.12.
+    #[serde(default)]
+    pub lateral_jitter: Option<f32>,
+    /// Repulsion from neighbours' world depth. Default 0.70.
+    #[serde(default)]
+    pub depth_spread: Option<f32>,
+    /// Repulsion from neighbours' foot screen y. Default 1.60.
+    #[serde(default)]
+    pub row_band_push: Option<f32>,
+    /// Row-band kernel width in stage pixels. Default 28.
+    #[serde(default)]
+    pub row_band_px: Option<f32>,
+    /// Max identity-region coverage a candidate may cause. Default 0.18.
+    #[serde(default)]
+    pub occlusion_cap: Option<f32>,
+    /// Soft score noise. Default 0.35.
+    #[serde(default)]
+    pub variation: Option<f32>,
+    /// First arrival into an empty field goes front and centre. Default
+    /// true.
+    #[serde(default)]
+    pub seed_front: Option<bool>,
+    /// Fall-envelope overlap cost weight. Default 0.9.
+    #[serde(default)]
+    pub fall_reserve: Option<f32>,
+    /// Whether the worst envelope overlap is a hard bound. Default true.
+    #[serde(default)]
+    pub fall_reserve_hard: Option<bool>,
+    /// Separation width basis: "contact" (default) or "card".
+    #[serde(default)]
+    pub separation_basis: Option<String>,
+    /// Constraint-loosening notches at the column cap. Default 4.
+    #[serde(default)]
+    pub relax_steps: Option<u32>,
+    /// Shuffle the candidate list so ties don't bias. Default true.
+    #[serde(default)]
+    pub shuffle_ties: Option<bool>,
+}
+
+/// One status/effect layer on the card.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CardOverlay {
+    /// Image path (skin-relative). May contain `{severity}` for ranked
+    /// message-derived effects (expanded 1-3 at render).
+    pub image: String,
+    /// Where the layer lives: warped with the card quad, or flat in screen
+    /// space (head FX, reticules — never warped into the floor plane).
+    #[serde(default)]
+    pub space: OverlaySpace,
+    /// Anchor name this layer is placed at ("head", "mouth", ...). None =
+    /// body-wrap: scaled to the card's alpha bbox.
+    #[serde(default)]
+    pub anchor: Option<String>,
+    /// Draw order within the card's layer stack (higher = nearer).
+    #[serde(default)]
+    pub layer: i32,
+    /// Authority tier: feed-derived flags never go stale; message-derived
+    /// layers must carry `timeout_s` so a missed end message can't leave
+    /// the layer stuck.
+    #[serde(default)]
+    pub source: OverlaySource,
+    /// Seconds after which a message-derived layer expires unrefreshed.
+    #[serde(default)]
+    pub timeout_s: Option<u32>,
+    /// Data-driven motion (orbit, pulse, ...), rendered from wall clock.
+    #[serde(default)]
+    pub animate: Option<AnimateSpec>,
+    /// Creature-scoped activation condition (`crtr_status` + the shared
+    /// vocabulary).
+    pub when: super::conditions::Condition,
+}
+
+/// Layer coordinate space.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlaySpace {
+    #[default]
+    Quad,
+    Screen,
+}
+
+/// Layer authority tier (which system may activate/expire it).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlaySource {
+    /// `<crtrStatus>` flags: authoritative, no expiry needed.
+    #[default]
+    Feed,
+    /// Combat-message inference: lossy, requires `timeout_s`.
+    Message,
+}
+
+/// Data-driven motion for a card overlay. All primitives take their phase
+/// from the wall clock, so an idle room renders zero frames.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AnimateSpec {
+    pub kind: AnimateKind,
+    /// Instances drawn (orbit stars, drift motes).
+    #[serde(default = "default_animate_count")]
+    pub count: u32,
+    /// Orbit x-radius as a fraction of the anchor width.
+    #[serde(default = "default_animate_rx")]
+    pub rx: f32,
+    /// Orbit y-radius as a fraction of the anchor width.
+    #[serde(default = "default_animate_ry")]
+    pub ry: f32,
+    /// One full cycle, in milliseconds.
+    #[serde(default = "default_animate_period")]
+    pub period_ms: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimateKind {
+    Orbit,
+    Pulse,
+    Drift,
+    Shake,
+    Flicker,
+    Spin,
+}
+
+fn default_animate_count() -> u32 {
+    1
+}
+fn default_animate_rx() -> f32 {
+    0.42
+}
+fn default_animate_ry() -> f32 {
+    0.14
+}
+fn default_animate_period() -> u32 {
+    2400
+}
+
+/// One conditional card variant: a replacement card set plus its
+/// creature-scoped activation condition.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CardVariant {
+    pub name: String,
+    pub when: super::conditions::Condition,
+    #[serde(default)]
+    pub skin: CardSet,
+}
+
+/// A complete card set as carried by a variant (no nesting, doll-style).
+/// `base: None` keeps the resolved ground pose — an airborne variant can be
+/// pure lift with no dedicated art.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct CardSet {
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub anchors: HashMap<String, [f32; 2]>,
+    /// Screen-space lift for airborne variants: the card rises, the
+    /// contact shadow stays at the floor footprint and softens.
+    #[serde(default)]
+    pub lift: Option<LiftSpec>,
+    /// part -> its overlay art and options.
+    #[serde(flatten)]
+    pub parts: HashMap<String, DollPartSpec>,
+}
+
+/// Airborne offset: fractions of card height / shadow multipliers, so the
+/// values survive the card-shrink that happens as the floor grows columns.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct LiftSpec {
+    /// Vertical screen offset as a fraction of card height (negative = up).
+    pub offset_y: f32,
+    #[serde(default = "default_shadow_scale")]
+    pub shadow_scale: f32,
+    #[serde(default = "default_shadow_opacity")]
+    pub shadow_opacity: f32,
+}
+
+fn default_shadow_scale() -> f32 {
+    0.55
+}
+fn default_shadow_opacity() -> f32 {
+    0.4
+}
+
+/// Built-in base-image cascade when the manifest's `resolve` is empty.
+pub const CREATURE_RESOLVE_DEFAULT: &[&str] = &[
+    "creatures/{noun}.png",
+    "creatures/{family}.png",
+    "creatures/default.png",
+];
+
+/// Default card anchors as fractions of the base image, used when the skin
+/// hasn't calibrated one. Head/feet are also derivable from the sprite's
+/// alpha bounds at render; these are the resting positions.
+pub const CREATURE_ANCHOR_DEFAULTS: &[(&str, [f32; 2])] = &[
+    ("head", [0.50, 0.06]),
+    ("mouth", [0.50, 0.16]),
+    ("feet", [0.50, 0.98]),
+    ("saddle", [0.50, 0.35]),
+];
+
+/// Built-in anchor for a creature-card anchor name (case-insensitive).
+pub fn default_creature_anchor(name: &str) -> Option<[f32; 2]> {
+    CREATURE_ANCHOR_DEFAULTS
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, anchor)| *anchor)
+}
+
 /// Canonical body parts: (protocol key, display name, default anchor as
 /// fractions of the doll image). Order is the calibrator's click-through
 /// order. Back and nervous system have no spot on a front silhouette; by
@@ -197,10 +620,11 @@ pub fn default_doll_anchor(part: &str) -> Option<[f32; 2]> {
         .map(|(_, _, anchor)| *anchor)
 }
 
-/// Severity level for an injury-doll overlay key: injury1-3 -> 1-3,
-/// scar1-3 -> 4-6.
+/// Severity level for an injury-doll overlay key: healthy -> 0,
+/// injury1-3 -> 1-3, scar1-3 -> 4-6.
 pub fn severity_level_from_key(key: &str) -> Option<u8> {
     match key {
+        "healthy" => Some(0),
         "injury1" => Some(1),
         "injury2" => Some(2),
         "injury3" => Some(3),
@@ -211,9 +635,10 @@ pub fn severity_level_from_key(key: &str) -> Option<u8> {
     }
 }
 
-/// Inverse of `severity_level_from_key`: 1-6 -> the manifest overlay key.
+/// Inverse of `severity_level_from_key`: 0-6 -> the manifest overlay key.
 pub fn severity_key_from_level(level: u8) -> Option<&'static str> {
     match level {
+        0 => Some("healthy"),
         1 => Some("injury1"),
         2 => Some("injury2"),
         3 => Some("injury3"),
@@ -232,12 +657,119 @@ pub struct SkinMeta {
     pub description: String,
 }
 
+/// Editor/menu color palette (skin.toml `[ui]`). Every field is an optional
+/// "#rrggbb" string: `None` means "auto-derive from the skin's art at load".
+/// The GUI applies it globally to its widget visuals, coloring editors, menus,
+/// dropdowns, checkboxes/radios, and every other native control at once.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UiPalette {
+    /// Editor/window body background.
+    #[serde(default)]
+    pub window_bg: Option<String>,
+    /// Inset/panel background (list rows, sunken areas).
+    #[serde(default)]
+    pub panel_bg: Option<String>,
+    /// Button / interactive-control fill.
+    #[serde(default)]
+    pub button_bg: Option<String>,
+    /// Button fill while hovered.
+    #[serde(default)]
+    pub button_hover: Option<String>,
+    /// Label color for skinned dialog/combat buttons. Defaults to `text` when
+    /// unset. Skins whose button ART is light (StormFront's silver button)
+    /// need this dark so the label reads on the button, not the palette's
+    /// light body text meant for dark surfaces.
+    #[serde(default)]
+    pub button_text: Option<String>,
+    /// Body text.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Accent — selection fill, active highlights.
+    #[serde(default)]
+    pub accent: Option<String>,
+    /// Window title-bar caption text color. Defaults to `accent` when unset;
+    /// some skins need it distinct (StormFront's silver bars want dark text,
+    /// not the steel-blue accent, so the caption stays readable).
+    #[serde(default)]
+    pub titlebar_text: Option<String>,
+    /// Window / control border stroke.
+    #[serde(default)]
+    pub border: Option<String>,
+    /// Menu / popup background.
+    #[serde(default)]
+    pub menu_bg: Option<String>,
+}
+
+impl UiPalette {
+    /// Whether the skin author set ANY `[ui]` override. Lives next to the
+    /// struct so a new field can't be forgotten (the old inline check in the
+    /// palette builder silently dropped `titlebar_text`/`button_text`-only
+    /// skins). Keep this exhaustive: destructure, don't enumerate.
+    pub fn any_set(&self) -> bool {
+        let Self {
+            window_bg,
+            panel_bg,
+            button_bg,
+            button_hover,
+            button_text,
+            text,
+            accent,
+            titlebar_text,
+            border,
+            menu_bg,
+        } = self;
+        window_bg.is_some()
+            || panel_bg.is_some()
+            || button_bg.is_some()
+            || button_hover.is_some()
+            || button_text.is_some()
+            || text.is_some()
+            || accent.is_some()
+            || titlebar_text.is_some()
+            || border.is_some()
+            || menu_bg.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WindowSkin {
     #[serde(default)]
     pub background: Option<BackgroundSpec>,
     #[serde(default)]
     pub border: Option<BorderSpec>,
+}
+
+/// A decorative overlay painted along ONE window edge, over the nine-slice
+/// border. It has two independent, optional layers:
+///   - `strip`: a sprite tiled (or stretched) along the full length of the
+///     edge — e.g. a thin vertical border texture.
+///   - `ornament`: a fixed sprite anchored to one END of the edge — e.g. a
+///     corner flourish. `anchor` picks the end ("start" = top/left,
+///     "end" = bottom/right); the ornament keeps its native size.
+/// `thickness` is how far (in source px × scale) the overlay reaches inward
+/// from the edge; `scale` maps source px to on-screen points.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct EdgeSpec {
+    /// Tiling/stretched strip run along the edge.
+    #[serde(default)]
+    pub strip: Option<String>,
+    /// `true` tiles the strip along the edge; `false` (default) stretches it.
+    #[serde(default)]
+    pub tile: bool,
+    /// Corner ornament anchored to one end of the edge.
+    #[serde(default)]
+    pub ornament: Option<String>,
+    /// Which end the ornament anchors to: "start" (top/left) or "end"
+    /// (bottom/right). Defaults to "start".
+    #[serde(default)]
+    pub anchor: Option<String>,
+    /// Inward reach of the overlay from the edge, in source px (× `scale`).
+    /// When absent the strip's own cross-axis size is used.
+    #[serde(default)]
+    pub thickness: Option<f32>,
+    /// Source-px → on-screen-point multiplier.
+    #[serde(default = "default_border_scale")]
+    pub scale: f32,
 }
 
 /// Nine-slice border image: the `slice` insets (source pixels, top/right/
@@ -333,16 +865,13 @@ pub fn named_frame<'a>(manifest: &'a SkinManifest, name: &str) -> Option<&'a Bor
     if name.eq_ignore_ascii_case(NO_FRAME) {
         return None;
     }
-    manifest
-        .frames
-        .get(name)
-        .or_else(|| {
-            manifest
-                .frames
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                .map(|(_, spec)| spec)
-        })
+    manifest.frames.get(name).or_else(|| {
+        manifest
+            .frames
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, spec)| spec)
+    })
 }
 
 /// Reserved frame-override value meaning "draw no skin frame".
@@ -468,13 +997,110 @@ description = ""
 # opacity = 0.9
 # diameter = 0.07     # fraction of the drawn doll height
 #
-# A part can instead ship hand-drawn full-canvas overlays per severity
-# (injury1-3, scar1-3); overlays take precedence over the generated dot.
+# A part can instead ship hand-drawn full-canvas overlays per state
+# (healthy = uninjured, injury1-3 = wounds, scar1-3 = scars). A part with
+# ANY overlay art never draws a generated dot: at a state with no art the
+# base shows through. Two authoring schemes both work — a worst-case base
+# with transparent holes that overlays paint back toward health (omit a
+# state to reveal the hole = severed), or an empty base where every state
+# is its own transparent overlay. Parts you leave artless keep their dots.
 # [injury_doll.head]
+# healthy = "doll/head_ok.png"
 # injury1 = "doll/head_i1.png"
 # injury2 = "doll/head_i2.png"
 # injury3 = "doll/head_i3.png"
 # scar1 = "doll/head_s1.png"
+#
+# A part can be suppressed entirely (no overlay, no dot) while a condition
+# holds — e.g. hide a healthy hand while its arm is severed so it doesn't
+# float next to the stump:
+# [injury_doll.leftHand]
+# hidden_when = { type = "injury", area = "leftArm", cmp = ">=", level = 3 }
+# healthy = "doll/leftHand_ok.png"
+#
+# Named doll variants swap the ENTIRE doll (base, anchors, dots, overlays)
+# when a condition matches — evaluated in order, first match wins, none
+# matching -> the default [injury_doll] set above. Conditions use the same
+# vocabulary as hotbar button states: indicator (prone, kneeling, dead,
+# ...), injury (area/cmp/level), and all/any nesting.
+# [[injury_doll.variants]]
+# name = "downed"
+# [injury_doll.variants.when]
+# type = "any"
+# conditions = [
+#   { type = "indicator", id = "prone", active = true },
+#   { type = "all", conditions = [
+#       { type = "injury", area = "leftLeg",  cmp = ">=", level = 3 },
+#       { type = "injury", area = "rightLeg", cmp = ">=", level = 3 } ] },
+# ]
+# [injury_doll.variants.skin]
+# base = "doll/downed.png"
+# [injury_doll.variants.skin.anchors]
+# head = [0.2, 0.7]
+# [injury_doll.variants.skin.leftArm]
+# healthy = "doll/downed_arm_ok.png"
+#
+# Named STANDALONE doll sets, bound by name from a window: an injury doll
+# window with doll_set = "<name>" in layout.toml renders this set instead
+# of the default [injury_doll] art — so a detailed doll and a compact
+# silhouette can show the same wounds side by side. Same shape as a
+# variant's skin (base, anchors, dots, per-part overlays, hidden_when); a
+# bound window ignores condition variants.
+# [injury_doll.sets.silhouette]
+# base = "doll/silhouette.png"
+# [injury_doll.sets.silhouette.anchors]
+# head = [0.5, 0.08]
+# [injury_doll.sets.silhouette.leftArm]
+# healthy = "doll/silhouette_arm_ok.png"
+
+# ---- Creature cards (creaturefield widget) --------------------------------
+# One shared template for EVERY creature. The base image resolves per
+# creature through the cascade below ({noun} comes from the game feed); a
+# creature with no art keeps the built-in placeholder standee. Head/feet
+# anchors derive automatically from each sprite's transparent bounds — only
+# mouth/saddle need authoring, and only for families that use them.
+# Status overlay art is SHARED across all families (that is what keeps the
+# asset count small); per-creature placeholders in overlay paths are
+# rejected. Creatures take wounds only: injury1-3 (scar keys are ignored).
+# [creature_card]
+# base = "creatures/default.png"
+# resolve = ["creatures/{noun}.png", "creatures/{family}.png", "creatures/default.png"]
+#
+# [[creature_card.overlays]]
+# image = "creatures/fx/webbed.png"
+# when  = { type = "crtr_status", id = "webbed", active = true }
+#
+# [[creature_card.overlays]]
+# image   = "creatures/fx/stun_star.png"
+# space   = "screen"
+# anchor  = "head"
+# animate = { kind = "orbit", count = 3, period_ms = 2400 }
+# when    = { type = "crtr_status", id = "stunned", active = true }
+#
+# [[creature_card.variants]]
+# name = "airborne"
+# [creature_card.variants.when]
+# type = "any"
+# conditions = [
+#   { type = "crtr_status", id = "flying",   active = true },
+#   { type = "crtr_status", id = "hovering", active = true },
+# ]
+# [creature_card.variants.skin]
+# lift = { offset_y = -0.22, shadow_scale = 0.55, shadow_opacity = 0.4 }
+
+# Creature field ground plane — the camera the floor is projected with.
+# Every key is optional and falls back to the value shown; out-of-range
+# values clamp with a warning rather than dropping the widget. Edits
+# hot-reload with the rest of the skin, so tuning is live.
+#
+# [creature_field.camera]
+# focal      = 420    # lens; larger = flatter, less convergence
+# eye_height = 1.6    # camera height in card-heights above the plane
+# near_depth = 2.4    # distance to the front row
+# row_depth  = 1.5    # spacing between rows
+# horizon    = 96     # vanishing line, px from stage top
+# cell_width = 1.15   # lateral column spacing (also affects how future
+#                     # arrivals fit; placed creatures never move)
 "##;
 
 /// Create `skins/<name>/` with the commented starter skin.toml. Refuses to
@@ -693,14 +1319,17 @@ mod tests {
         let text = harmony_skin_manifest(
             "dusk", "triadic", "#bf616a", "#333a44", "#20252c", "#4a525e", "#bf616a", 4.0,
         );
-        assert!(text.contains(HARMONY_SKIN_MARKER), "overwrite marker present");
+        assert!(
+            text.contains(HARMONY_SKIN_MARKER),
+            "overwrite marker present"
+        );
         let parsed = manifest(&text);
         assert_eq!(parsed.meta.name, "dusk");
         let bg = window_background(&parsed, "anything").expect("default background");
         assert_eq!(bg.image, "panel.png");
         assert_eq!(bg.fit, BackgroundFit::Stretch);
-        let border = window_field(&parsed, "anything", |w| w.border.as_ref())
-            .expect("default border");
+        let border =
+            window_field(&parsed, "anything", |w| w.border.as_ref()).expect("default border");
         assert_eq!(border.image, "frame.png");
         assert_eq!(border.slice, [4.0, 4.0, 4.0, 4.0]);
         // Both frames land in the assignable pool.
@@ -728,7 +1357,10 @@ mod tests {
             "#,
         );
         assert_eq!(manifest.frames.len(), 2);
-        assert_eq!(named_frame(&manifest, "ornate").unwrap().image, "borders/ornate.png");
+        assert_eq!(
+            named_frame(&manifest, "ornate").unwrap().image,
+            "borders/ornate.png"
+        );
         assert_eq!(named_frame(&manifest, "Ornate").unwrap().scale, 0.5);
         assert_eq!(named_frame(&manifest, "plain").unwrap().scale, 1.0);
         assert!(named_frame(&manifest, "missing").is_none());
@@ -793,8 +1425,14 @@ mod tests {
             image = "main.png"
             "#,
         );
-        assert_eq!(window_background(&manifest, "main").unwrap().image, "main.png");
-        assert_eq!(window_background(&manifest, "Main").unwrap().image, "main.png");
+        assert_eq!(
+            window_background(&manifest, "main").unwrap().image,
+            "main.png"
+        );
+        assert_eq!(
+            window_background(&manifest, "Main").unwrap().image,
+            "main.png"
+        );
         assert_eq!(
             window_background(&manifest, "thoughts").unwrap().image,
             "default.png"
@@ -865,8 +1503,14 @@ mod tests {
         assert_eq!(manifest.compass.directions["n"], "compass/n.png");
         assert_eq!(manifest.compass.directions["up"], "compass/up.png");
         assert_eq!(manifest.injury_doll.base.as_deref(), Some("doll/base.png"));
-        assert_eq!(manifest.injury_doll.parts["head"]["injury1"], "doll/head_i1.png");
-        assert_eq!(manifest.injury_doll.parts["head"]["scar3"], "doll/head_s3.png");
+        assert_eq!(
+            manifest.injury_doll.parts["head"].overlays["injury1"],
+            "doll/head_i1.png"
+        );
+        assert_eq!(
+            manifest.injury_doll.parts["head"].overlays["scar3"],
+            "doll/head_s3.png"
+        );
     }
 
     #[test]
@@ -898,7 +1542,7 @@ mod tests {
         // The flattened overlay tables still parse alongside the named
         // anchors/dots tables.
         assert_eq!(
-            manifest.injury_doll.parts["nsys"]["injury1"],
+            manifest.injury_doll.parts["nsys"].overlays["injury1"],
             "doll/nerves_i1.png"
         );
         assert!(!manifest.injury_doll.parts.contains_key("anchors"));
@@ -923,12 +1567,178 @@ mod tests {
 
     #[test]
     fn severity_levels_map_injuries_then_scars() {
+        assert_eq!(severity_level_from_key("healthy"), Some(0));
         assert_eq!(severity_level_from_key("injury1"), Some(1));
         assert_eq!(severity_level_from_key("injury3"), Some(3));
         assert_eq!(severity_level_from_key("scar1"), Some(4));
         assert_eq!(severity_level_from_key("scar3"), Some(6));
         assert_eq!(severity_level_from_key("injury4"), None);
         assert_eq!(severity_level_from_key("base"), None);
+        // Round-trip: every level 0-6 maps to a key and back.
+        for level in 0..=6u8 {
+            let key = severity_key_from_level(level).unwrap();
+            assert_eq!(severity_level_from_key(key), Some(level));
+        }
+        assert_eq!(severity_key_from_level(7), None);
+    }
+
+    #[test]
+    fn healthy_overlay_key_parses_as_level_zero_art() {
+        let manifest = manifest(
+            r#"
+            [injury_doll]
+            base = "doll/base.png"
+
+            [injury_doll.leftArm]
+            healthy = "doll/arm_ok.png"
+            injury2 = "doll/arm_i2.png"
+            "#,
+        );
+        assert_eq!(
+            manifest.injury_doll.parts["leftArm"].overlays["healthy"],
+            "doll/arm_ok.png"
+        );
+        assert_eq!(
+            manifest.injury_doll.parts["leftArm"].overlays["injury2"],
+            "doll/arm_i2.png"
+        );
+    }
+
+    #[test]
+    fn variants_parse_as_variants_not_as_a_body_part() {
+        // The exact requested shape: any-of prone / both legs severed.
+        let manifest = manifest(
+            r#"
+            [injury_doll]
+            base = "doll/standing.png"
+
+            [injury_doll.head]
+            injury1 = "doll/head_i1.png"
+
+            [[injury_doll.variants]]
+            name = "downed"
+            [injury_doll.variants.when]
+            type = "any"
+            conditions = [
+              { type = "indicator", id = "prone", active = true },
+              { type = "all", conditions = [
+                  { type = "injury", area = "leftLeg",  cmp = ">=", level = 3 },
+                  { type = "injury", area = "rightLeg", cmp = ">=", level = 3 } ] },
+            ]
+            [injury_doll.variants.skin]
+            base = "doll/downed.png"
+            [injury_doll.variants.skin.anchors]
+            head = [0.2, 0.7]
+            [injury_doll.variants.skin.leftArm]
+            healthy = "doll/downed_arm_ok.png"
+            "#,
+        );
+        let doll = &manifest.injury_doll;
+        // The named field claimed the key: no body part called "variants".
+        assert!(!doll.parts.contains_key("variants"));
+        assert_eq!(doll.parts["head"].overlays["injury1"], "doll/head_i1.png");
+        assert_eq!(doll.variants.len(), 1);
+        let variant = &doll.variants[0];
+        assert_eq!(variant.name, "downed");
+        assert!(matches!(
+            variant.when,
+            super::super::conditions::Condition::Any { .. }
+        ));
+        // Full replace: the variant carries its own complete set.
+        assert_eq!(variant.skin.base.as_deref(), Some("doll/downed.png"));
+        assert_eq!(variant.skin.anchors["head"], [0.2, 0.7]);
+        assert_eq!(
+            variant.skin.parts["leftArm"].overlays["healthy"],
+            "doll/downed_arm_ok.png"
+        );
+        assert!(!variant.skin.parts.contains_key("anchors"));
+    }
+
+    #[test]
+    fn hidden_when_parses_inside_a_part_table() {
+        // The anatomical-dependency suppression: a hand hidden while its
+        // arm is severed. hidden_when is a typed field on the part spec,
+        // so it never collides with the flattened overlay keys.
+        let manifest = manifest(
+            r#"
+            [injury_doll]
+            base = "doll/base.png"
+
+            [injury_doll.leftHand]
+            hidden_when = { type = "injury", area = "leftArm", cmp = ">=", level = 3 }
+            healthy = "doll/leftHand_ok.png"
+            injury1 = "doll/leftHand_i1.png"
+            "#,
+        );
+        let part = &manifest.injury_doll.parts["leftHand"];
+        assert!(matches!(
+            part.hidden_when,
+            Some(super::super::conditions::Condition::Injury { .. })
+        ));
+        assert_eq!(part.overlays["healthy"], "doll/leftHand_ok.png");
+        assert_eq!(part.overlays["injury1"], "doll/leftHand_i1.png");
+        // hidden_when is claimed by the typed field, not treated as an
+        // overlay state key.
+        assert!(!part.overlays.contains_key("hidden_when"));
+        // A part without the field parses as before.
+        let plain = &manifest.injury_doll.parts.get("head");
+        assert!(plain.is_none() || plain.unwrap().hidden_when.is_none());
+    }
+
+    #[test]
+    fn named_sets_parse_as_sets_not_as_a_body_part() {
+        let manifest = manifest(
+            r#"
+            [injury_doll]
+            base = "doll/standing.png"
+
+            [injury_doll.head]
+            injury1 = "doll/head_i1.png"
+
+            [injury_doll.sets.silhouette]
+            base = "doll/silhouette.png"
+            [injury_doll.sets.silhouette.anchors]
+            head = [0.5, 0.08]
+            [injury_doll.sets.silhouette.leftArm]
+            healthy = "doll/silhouette_arm_ok.png"
+            "#,
+        );
+        let doll = &manifest.injury_doll;
+        // The named field claimed the key: no body part called "sets".
+        assert!(!doll.parts.contains_key("sets"));
+        assert_eq!(doll.parts["head"].overlays["injury1"], "doll/head_i1.png");
+        let set = &doll.sets["silhouette"];
+        assert_eq!(set.base.as_deref(), Some("doll/silhouette.png"));
+        assert_eq!(set.anchors["head"], [0.5, 0.08]);
+        assert_eq!(
+            set.parts["leftArm"].overlays["healthy"],
+            "doll/silhouette_arm_ok.png"
+        );
+    }
+
+    #[test]
+    fn variants_do_not_nest() {
+        // A variants array inside a variant's skin must fail parse loudly
+        // (the skin's flatten expects part tables of strings), not be
+        // silently ignored.
+        let result: Result<SkinManifest, _> = toml::from_str(
+            r#"
+            [injury_doll]
+            base = "doll/base.png"
+
+            [[injury_doll.variants]]
+            name = "downed"
+            when = { type = "indicator", id = "prone", active = true }
+            [injury_doll.variants.skin]
+            base = "doll/downed.png"
+            [[injury_doll.variants.skin.variants]]
+            name = "nested"
+            when = { type = "indicator", id = "dead", active = true }
+            [injury_doll.variants.skin.variants.skin]
+            base = "doll/dead.png"
+            "#,
+        );
+        assert!(result.is_err(), "nested variants should be a parse error");
     }
 
     #[test]

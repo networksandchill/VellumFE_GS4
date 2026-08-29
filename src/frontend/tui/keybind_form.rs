@@ -219,8 +219,8 @@ impl KeybindFormWidget {
                 // Right arrow - cycle dropdown forward (when on action dropdown)
                 if self.focused_field == 3 && self.action_type == KeybindActionType::Action {
                     self.loaded_action = None;
-                    self.action_dropdown_index =
-                        (self.action_dropdown_index + 1).min(offered_actions().len().saturating_sub(1));
+                    self.action_dropdown_index = (self.action_dropdown_index + 1)
+                        .min(offered_actions().len().saturating_sub(1));
                 }
                 None
             }
@@ -262,6 +262,14 @@ impl KeybindFormWidget {
     fn validate_key_combo(&mut self) {
         let combo = self.key_combo.lines()[0].as_str();
         if combo.is_empty() {
+            self.key_combo_error = None;
+            return;
+        }
+
+        // Anything the real parser accepts is valid by definition — this covers
+        // legacy keypad spellings like "num_+" and "ctrl+num_+", which the split
+        // below would break apart at their literal '+'.
+        if crate::config::parse_key_string(combo).is_some() {
             self.key_combo_error = None;
             return;
         }
@@ -326,22 +334,11 @@ impl KeybindFormWidget {
                     | "down"
                     | "left"
                     | "right"
-                    | "num_0"
-                    | "num_1"
-                    | "num_2"
-                    | "num_3"
-                    | "num_4"
-                    | "num_5"
-                    | "num_6"
-                    | "num_7"
-                    | "num_8"
-                    | "num_9"
-                    | "num_."
-                    | "num_+"
-                    | "num_-"
-                    | "num_*"
-                    | "num_/"
             ) {
+                has_key = true;
+            } else if crate::data::input::KeyCode::from_keypad_name(&normalized).is_some() {
+                // Numpad names come from the shared table so canonical word forms
+                // ("num_plus") and legacy symbol spellings ("num_+") both validate.
                 has_key = true;
             } else if !matches!(normalized.as_str(), "ctrl" | "alt" | "shift") {
                 self.key_combo_error = Some(format!("Invalid key: '{}'", part));
@@ -397,6 +394,26 @@ impl KeybindFormWidget {
                 text
             }
         };
+
+        // Reserved combos (GUI OS-event floor): a saved bind applies to both
+        // frontends, so refuse here too, with the reason on the status line.
+        let action_for_check = match self.action_type {
+            KeybindActionType::Action => crate::config::KeyBindAction::Action(value.clone()),
+            KeybindActionType::Macro => {
+                crate::config::KeyBindAction::Macro(crate::config::MacroAction {
+                    macro_text: value.clone(),
+                })
+            }
+        };
+        if let Some(reason) = crate::config::reserved_combo_conflict(&key_combo, &action_for_check)
+        {
+            self.status_message = reason;
+            return None;
+        }
+        if let Some(reason) = crate::config::keyboard_dead_action_reason(&action_for_check) {
+            self.status_message = reason;
+            return None;
+        }
 
         Some(KeybindFormResult::Save {
             key_combo,
@@ -991,7 +1008,6 @@ impl KeybindFormWidget {
         // Use centralized mode-aware color parser
         super::colors::parse_color_to_ratatui(hex)
     }
-
 }
 
 // Trait implementations for KeybindFormWidget
@@ -1092,6 +1108,65 @@ mod tests {
         }
     }
 
+    fn validation_error(combo: &str) -> Option<String> {
+        let mut form = KeybindFormWidget::new();
+        form.key_combo.insert_str(combo);
+        form.validate_key_combo();
+        form.key_combo_error.clone()
+    }
+
+    /// The validator must accept exactly what `key_event_to_string` emits, or a
+    /// captured numpad chord would be rejected by the form that recorded it.
+    #[test]
+    fn validator_accepts_canonical_numpad_names() {
+        for name in crate::data::input::keypad_names() {
+            assert_eq!(
+                validation_error(name),
+                None,
+                "canonical numpad name {name} was rejected"
+            );
+        }
+    }
+
+    /// Every modifier combination must validate — that's the feature.
+    #[test]
+    fn validator_accepts_modified_numpad_chords() {
+        for combo in [
+            "ctrl+num_plus",
+            "alt+num_8",
+            "shift+num_divide",
+            "ctrl+alt+num_decimal",
+            "ctrl+alt+shift+num_enter",
+        ] {
+            assert_eq!(
+                validation_error(combo),
+                None,
+                "numpad chord {combo} was rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validator_rejects_unknown_numpad_names() {
+        assert!(validation_error("num_x").is_some());
+        assert!(validation_error("numpad_1").is_some());
+    }
+
+    /// The loader still accepts legacy symbol spellings, so the form must too —
+    /// otherwise it cannot round-trip the very binds an older file contains.
+    /// These contain a literal '+', which the fallback split would mangle; they
+    /// are accepted because the validator asks the real parser first.
+    #[test]
+    fn validator_accepts_legacy_symbol_spellings() {
+        for combo in ["num_+", "num_.", "num_*", "ctrl+num_+", "alt+num_-"] {
+            assert_eq!(
+                validation_error(combo),
+                None,
+                "legacy spelling {combo} was rejected"
+            );
+        }
+    }
+
     /// Regression: editing a bind whose action ISN'T offered in the dropdown
     /// (e.g. `copy`, or any action reachable only via the GUI / a newer build)
     /// must round-trip the action VERBATIM on save. Before the fix, the unknown
@@ -1114,7 +1189,11 @@ mod tests {
             true,
         );
         // No user interaction with the dropdown → the loaded action is kept.
-        assert_eq!(saved_value(&mut form), unoffered, "unoffered action was clobbered on save");
+        assert_eq!(
+            saved_value(&mut form),
+            unoffered,
+            "unoffered action was clobbered on save"
+        );
     }
 
     /// A known action still round-trips through edit → save unchanged.
@@ -1144,7 +1223,13 @@ mod tests {
         form.focused_field = 3;
         form.cycle_action_dropdown(false); // user moves the dropdown
         let saved = saved_value(&mut form);
-        assert_ne!(saved, "tts_pause_resume", "preserved action should be dropped after cycling");
-        assert!(offered_actions().contains(&saved.as_str()), "saved a real offered action");
+        assert_ne!(
+            saved, "tts_pause_resume",
+            "preserved action should be dropped after cycling"
+        );
+        assert!(
+            offered_actions().contains(&saved.as_str()),
+            "saved a real offered action"
+        );
     }
 }

@@ -1,5 +1,6 @@
-//! The **Windows** window — the single manager for every window the client
-//! can have. Opened from the top-bar "Windows" button.
+//! The **Windows** catalog — the single manager for every window the client
+//! can have. Rendered inline by the top-bar "Windows" menu, and as a
+//! floating window when opened via dot-commands (`.windows`).
 //!
 //! Catalog model: the list is the FULL universe (every template for this
 //! game + layout windows + session containers/dialogs), grouped into
@@ -41,16 +42,8 @@ struct GroupView {
     leader: crate::frontend::gui::TabKey,
 }
 
-/// Blank custom widgets offered by "Custom window…", label → seed template
-/// (the `*_custom` templates excluded from the catalog rows).
-const CUSTOM_SEEDS: &[(&str, &str)] = &[
-    ("Text", "text_custom"),
-    ("Tabbed text", "tabbedtext_custom"),
-    ("Progress bar", "progress_custom"),
-    ("Countdown", "countdown_custom"),
-    ("Entity list", "entity_custom"),
-    ("Active effects", "active_effects_custom"),
-];
+// The "Custom window…" seeds live in the local-catalog seam (redesign
+// Phase 3d) so creation flows survive the template catalog's deletion.
 
 impl VellumGuiApp {
     pub(in super::super) fn open_known_windows_editor(&mut self) {
@@ -66,7 +59,21 @@ impl VellumGuiApp {
             return;
         }
         let mut open = true;
+        egui::Window::new("Windows")
+            .id(egui::Id::new("gui_known_windows"))
+            .order(egui::Order::Foreground)
+            .open(&mut open)
+            .default_width(380.0)
+            .default_height(480.0)
+            .show(ctx, |ui| self.known_windows_body(ui));
+        if !open {
+            self.known_windows_editor = None;
+        }
+    }
 
+    /// The Windows catalog: rendered both inside the floating editor window
+    /// (dot-command path) and inline in the top-bar "Windows" menu.
+    pub(in super::super) fn known_windows_body(&mut self, ui: &mut egui::Ui) {
         // Resolve rows: the full catalog + live zone / pending pref.
         let mut rows: Vec<Row> = self
             .app_core
@@ -89,7 +96,11 @@ impl VellumGuiApp {
                 }
             })
             .collect();
-        rows.sort_by(|a, b| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()));
+        rows.sort_by(|a, b| {
+            a.title
+                .to_ascii_lowercase()
+                .cmp(&b.title.to_ascii_lowercase())
+        });
 
         // Window groups (locked-together windows rendered as one). Resolve
         // each group to its member window names in render order so the Groups
@@ -128,14 +139,16 @@ impl VellumGuiApp {
         let mut zone_change: Option<(String, GuiShellZone)> = None;
         let mut add_template: Option<String> = None;
         let mut ungroup: Option<crate::frontend::gui::TabKey> = None;
+        let mut restore_deleted: Option<String> = None;
 
-        egui::Window::new("Windows")
-            .id(egui::Id::new("gui_known_windows"))
-            .order(egui::Order::Foreground)
-            .open(&mut open)
-            .default_width(380.0)
-            .default_height(480.0)
-            .show(ctx, |ui| {
+        // Windows the user deleted (not hidden) that can be restored:
+        // (internal name, display title).
+        let deleted_windows = self.app_core.deleted_windows_for_restore();
+
+        // Block kept from the old egui::Window closure so the body diff
+        // stays reviewable; `ui` is now the caller's (window or menu).
+        {
+            {
                 ui.label(
                     "Every window the client can have. Tick to show, untick \
                      to hide — hidden windows stay hidden even when the game \
@@ -143,12 +156,28 @@ impl VellumGuiApp {
                      on a hidden window and it appears there when shown.",
                 );
 
-                ui.menu_button("➕ Custom window…", |ui| {
-                    for (label, template) in CUSTOM_SEEDS {
-                        if ui.button(*label).clicked() {
-                            add_template = Some((*template).to_string());
-                            ui.close();
+                ui.horizontal(|ui| {
+                    ui.menu_button("➕ Custom window…", |ui| {
+                        for (label, template) in crate::core::local_catalog::custom_seeds() {
+                            if ui.button(*label).clicked() {
+                                add_template = Some((*template).to_string());
+                                ui.close();
+                            }
                         }
+                    });
+                    // Restore a window the user deleted (distinct from hide):
+                    // its exact def — position, streams, widget type — comes
+                    // back. Only shown when something was deleted.
+                    if !deleted_windows.is_empty() {
+                        ui.menu_button("↩ Restore deleted…", |ui| {
+                            for (name, title) in &deleted_windows {
+                                // Show the human title; restore by the stable id.
+                                if ui.button(title).clicked() {
+                                    restore_deleted = Some(name.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
                     }
                 });
                 ui.separator();
@@ -181,12 +210,14 @@ impl VellumGuiApp {
                                         );
                                     });
                                     ui.indent(("group_members", &group.title), |ui| {
-                                        for name in &group.member_names {
-                                            if let Some(row) =
-                                                rows.iter().find(|r| &r.name == name)
+                                        for (member_index, name) in
+                                            group.member_names.iter().enumerate()
+                                        {
+                                            if let Some(row) = rows.iter().find(|r| &r.name == name)
                                             {
                                                 Self::known_window_row(
                                                     ui,
+                                                    member_index,
                                                     row,
                                                     &mut toggle,
                                                     &mut zone_change,
@@ -220,9 +251,10 @@ impl VellumGuiApp {
                                         category == WidgetCategory::Status
                                             && r.widget_type == "indicator"
                                     });
-                                for row in plain {
+                                for (row_index, row) in plain.iter().enumerate() {
                                     Self::known_window_row(
                                         ui,
+                                        row_index,
                                         row,
                                         &mut toggle,
                                         &mut zone_change,
@@ -233,9 +265,10 @@ impl VellumGuiApp {
                                         .id_salt("known_windows_indicators")
                                         .default_open(false)
                                         .show(ui, |ui| {
-                                            for row in indicators {
+                                            for (row_index, row) in indicators.iter().enumerate() {
                                                 Self::known_window_row(
                                                     ui,
+                                                    row_index,
                                                     row,
                                                     &mut toggle,
                                                     &mut zone_change,
@@ -246,7 +279,8 @@ impl VellumGuiApp {
                             });
                     }
                 });
-            });
+            }
+        }
 
         // Apply deferred actions.
         let (w, h) = self.core_layout_size;
@@ -265,17 +299,19 @@ impl VellumGuiApp {
         if let Some(template) = add_template {
             self.add_window_from_template(&template);
         }
+        if let Some(name) = restore_deleted {
+            self.app_core.restore_deleted_window(&name, w, h);
+            self.layout_dirty = true;
+        }
         if let Some(leader) = ungroup {
             self.dissolve_group_of(&leader);
-        }
-        if !open {
-            self.known_windows_editor = None;
         }
     }
 
     /// One catalog row: show/hide checkbox + zone dropdown.
     fn known_window_row(
         ui: &mut egui::Ui,
+        row_index: usize,
         row: &Row,
         toggle: &mut Option<(String, bool)>,
         zone_change: &mut Option<(String, GuiShellZone)>,
@@ -290,9 +326,14 @@ impl VellumGuiApp {
                 *toggle = Some((row.name.clone(), checked));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt(("known_windows_zone", &row.name))
-                    .selected_text(row.zone_display.label())
-                    .show_ui(ui, |ui| {
+                // A submenu, not a ComboBox: a combo opens its own popup
+                // layer, which the stay-open toolbar menu counts as a
+                // click OUTSIDE itself — the whole menu closed before a
+                // zone could be picked. Submenus are part of the menu
+                // tree, so they nest fine in both the menu and the
+                // floating window.
+                ui.push_id(("known_windows_zone", &row.name, row_index), |ui| {
+                    ui.menu_button(row.zone_display.label(), |ui| {
                         for target in GuiShellZone::all() {
                             if ui
                                 .selectable_label(target == row.zone_display, target.label())
@@ -303,6 +344,7 @@ impl VellumGuiApp {
                             }
                         }
                     });
+                });
             });
         });
     }

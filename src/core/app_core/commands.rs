@@ -6,35 +6,171 @@ use crate::data::{CommandOutcome, ShellZoneTarget, UiAction, ZoneOp};
 /// Compass/vertical movement words — everything else in a room's wayto
 /// edges is a "portal" (go door, climb stair, enter hole, ...).
 const COMPASS_WORDS: [&str; 22] = [
-    "north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest", "up",
-    "down", "out", "n", "ne", "e", "se", "s", "sw", "w", "nw", "u", "d", "o",
+    "north",
+    "northeast",
+    "east",
+    "southeast",
+    "south",
+    "southwest",
+    "west",
+    "northwest",
+    "up",
+    "down",
+    "out",
+    "n",
+    "ne",
+    "e",
+    "se",
+    "s",
+    "sw",
+    "w",
+    "nw",
+    "u",
+    "d",
+    "o",
+];
+
+/// The GS "interesting" mapdb tags `.go2 targets` enumerates as a shop/guild
+/// directory (Lich's `gs_interesting_tags`, go2.lic:1009). Resolution accepts
+/// any mapdb tag; this is just the advertised directory vocabulary.
+const INTERESTING_TAGS: [&str; 40] = [
+    "alchemist",
+    "armorshop",
+    "bakery",
+    "bank",
+    "bardguild",
+    "boutique",
+    "chronomage",
+    "clericguild",
+    "clericshop",
+    "cobbling",
+    "collectibles",
+    "consignment",
+    "empathguild",
+    "exchange",
+    "fletcher",
+    "forge",
+    "furrier",
+    "gemshop",
+    "general store",
+    "grocer",
+    "herbalist",
+    "inn",
+    "locksmith",
+    "mail",
+    "npccleric",
+    "npchealer",
+    "pawnshop",
+    "portmaster",
+    "postoffice",
+    "rangerguild",
+    "smokeshop",
+    "sorcererguild",
+    "sunfist",
+    "treasuremaster",
+    "town",
+    "voln",
+    "warriorguild",
+    "weaponshop",
+    "wizardguild",
+    "moneychanger",
 ];
 
 /// Room-object nouns that look like walkable portals, for the fallback
 /// when the mapdb doesn't know the current room.
 const PORTAL_NOUNS: [&str; 18] = [
-    "door", "gate", "arch", "archway", "portal", "stair", "stairs", "stairway", "steps",
-    "ladder", "trapdoor", "opening", "entrance", "path", "trail", "bridge", "ramp", "curtain",
+    "door", "gate", "arch", "archway", "portal", "stair", "stairs", "stairway", "steps", "ladder",
+    "trapdoor", "opening", "entrance", "path", "trail", "bridge", "ramp", "curtain",
 ];
 
-/// Distinct non-compass, non-StringProc movement commands from a room's
-/// wayto edges, in stable (BTreeMap value) order.
-fn portal_candidates<'a>(wayto: impl Iterator<Item = &'a String>) -> Vec<String> {
+/// One pickable portal exit: what the user SEES (`label`, the movement) and
+/// what a pick SENDS (`command`). For a plain string edge the two are the
+/// same command; for a StringProc edge the label is the movement extracted
+/// from the transpiled script and the command is `.go2 <destid>`, which
+/// routes/walks the edge natively (P1) — the user never sees `.go2 <id>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortalCandidate {
+    pub label: String,
+    pub command: String,
+}
+
+/// Non-compass wayto exits of a room as labeled portal candidates, including
+/// StringProc edges (shown by their movement). `db` resolves proc-edge
+/// scripts to a movement label. Stable (BTreeMap) order, deduped by label.
+fn portal_candidates(
+    room: &crate::core::mapdb::Room,
+    db: &crate::core::mapdb::MapDb,
+) -> Vec<PortalCandidate> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
-    for command in wayto {
+    for (&dest, command) in &room.wayto {
         let trimmed = command.trim();
         if crate::core::mapdb::is_proc_command(trimmed) {
+            // A StringProc edge: show the movement it performs, send a native
+            // .go2 to that neighbor.
+            //
+            // When the proc doesn't transpile we still list the exit — the
+            // router plans through any edge with a `timeto` regardless of
+            // whether we can read its `wayto` (dijkstra.rs), and `.go2 <dest>`
+            // walks it (handing off to Lich if it can't cross). Dropping it
+            // here made real exits invisible to `.portal` while `.go2` could
+            // reach them. We just can't name the MOVEMENT, so name the
+            // DESTINATION instead; recognizer work upgrades these labels to
+            // real movements with no change here.
+            let label = match proc_edge_label(trimmed, db) {
+                Some(label) => label,
+                None => proc_edge_destination_label(dest, db),
+            };
+            if COMPASS_WORDS.contains(&label.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            if seen.insert(label.to_ascii_lowercase()) {
+                out.push(PortalCandidate {
+                    label,
+                    command: format!(".go2 {dest}"),
+                });
+            }
             continue;
         }
         if COMPASS_WORDS.contains(&trimmed.to_ascii_lowercase().as_str()) {
             continue;
         }
         if seen.insert(trimmed.to_ascii_lowercase()) {
-            out.push(trimmed.to_string());
+            out.push(PortalCandidate {
+                label: trimmed.to_string(),
+                command: trimmed.to_string(),
+            });
         }
     }
     out
+}
+
+/// The movement a StringProc edge performs, for display — the first
+/// `Move`/`Put` target in its transpiled actions (e.g. "climb footpath").
+/// `None` when the edge doesn't transpile to any movement.
+fn proc_edge_label(command: &str, db: &crate::core::mapdb::MapDb) -> Option<String> {
+    use crate::core::pathing::edge::WalkAction;
+    let actions = crate::core::pathing::transpile::transpile_edge(db, command)?;
+    actions.into_iter().find_map(|a| match a {
+        WalkAction::Move(cmd) | WalkAction::Put(cmd) => Some(cmd),
+        _ => None,
+    })
+}
+
+/// Display label for a proc edge we can't transpile: where it goes, since we
+/// can't say how it gets there. Prefers the destination's room title (already
+/// bracketed in mapdb, e.g. `[Vornavis, Wooded Plains]`), then its location,
+/// and falls back to the bare room id.
+fn proc_edge_destination_label(dest: u32, db: &crate::core::mapdb::MapDb) -> String {
+    if let Some(room) = db.room(dest) {
+        if let Some(title) = room.title.first().filter(|t| !t.trim().is_empty()) {
+            return title.trim().to_string();
+        }
+        if let Some(loc) = room.location.as_deref().filter(|l| !l.trim().is_empty()) {
+            return loc.trim().to_string();
+        }
+    }
+    format!("room {dest}")
 }
 
 /// Seconds encoded by a macro sleep segment: the whole segment (modulo
@@ -53,14 +189,24 @@ fn sleep_segment_seconds(segment: &str) -> Option<f64> {
     digits.parse().ok()
 }
 
+/// Everything after the first (dot-command) word of `command`, verbatim, or
+/// `None` when there is no argument. `command` is the whole line including the
+/// leading `.`. Used where the argument must be taken literally (e.g.
+/// `.testline`): slicing past the command word avoids matching a token that
+/// happens to occur inside the command word itself.
+fn command_rest(command: &str) -> Option<&str> {
+    command[1..]
+        .splitn(2, char::is_whitespace)
+        .nth(1)
+        .filter(|s| !s.is_empty())
+}
+
 /// Split a multi-command macro containing sleep segments into the part to
 /// send immediately (joined by \r, the way multi-command strings always
 /// ride to the server) and the paused remainder as (cumulative delay,
 /// command) pairs. None when the string has no sleep segments — the
 /// normal send path handles it untouched.
-fn split_sleep_macro(
-    text: &str,
-) -> Option<(Option<String>, Vec<(std::time::Duration, String)>)> {
+fn split_sleep_macro(text: &str) -> Option<(Option<String>, Vec<(std::time::Duration, String)>)> {
     if !text.contains('\r') || !text.split('\r').any(|s| sleep_segment_seconds(s).is_some()) {
         return None;
     }
@@ -89,6 +235,24 @@ fn split_sleep_macro(
         (!immediate.is_empty()).then(|| immediate.join("\r")),
         delayed,
     ))
+}
+
+/// Minimal percent-encoding for a query-string value: keeps the RFC 3986
+/// unreserved set (`A-Z a-z 0-9 - _ . ~`) and encodes everything else as
+/// `%XX`. Enough for a character name in the `.webinfo` app deep link
+/// without pulling in a URL crate; GemStone names are letters, but spaces
+/// or punctuation in a session label stay safe.
+fn percent_encode_query(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 impl AppCore {
@@ -128,8 +292,13 @@ impl AppCore {
             // Fall through to send command to server
         }
 
-        // Echo command to windows subscribed to "main" stream
-        self.echo_command_to_main(&command);
+        // Echo command to windows subscribed to "main" stream. Hidden
+        // extended-feed requests (`_inventory manager/viewitem ...`) go out
+        // silently, like Saga - a sync fires up to ten of them and probe
+        // traffic would otherwise spam H> lines through combat.
+        if !command.starts_with("_inventory ") {
+            self.echo_command_to_main(&command);
+        }
 
         // Command history is now managed by the CommandInput widget
 
@@ -183,6 +352,8 @@ impl AppCore {
                 mono: false,
                 span_type: SpanType::Normal,
                 link_data: None,
+                custom_emoji: None,
+                inline_image: None,
             });
         }
 
@@ -195,6 +366,8 @@ impl AppCore {
             mono: false,
             span_type: SpanType::Normal,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         });
 
         let styled_line = StyledLine {
@@ -276,8 +449,13 @@ impl AppCore {
         let url = format!("http://{host}:{port}/#token={token}");
         // Deep link for the iOS/Android apps' Remote login tab: same
         // server, but paired through the app shell (token lands in the
-        // phone's Keychain/Keystore instead of a browser).
-        let app_url = format!("vellum://remote?host={host}&port={port}&token={token}");
+        // phone's Keychain/Keystore instead of a browser). The character
+        // name rides along (URL-encoded) so a scanned entry auto-names
+        // itself in the app's character picker instead of showing host:port.
+        let mut app_url = format!("vellum://remote?host={host}&port={port}&token={token}");
+        if let Some(name) = self.config.character.as_deref().filter(|n| !n.is_empty()) {
+            app_url.push_str(&format!("&name={}", percent_encode_query(name)));
+        }
         self.add_system_message(&format!("Web session URL (browser): {url}"));
         self.add_system_message(&format!("VellumFE app link: {app_url}"));
         if self.config.web.bind == "127.0.0.1" {
@@ -376,7 +554,12 @@ impl AppCore {
             self.add_system_message("No mapdb room resolved yet.");
             return;
         };
-        let location = self.map.current_location.clone().unwrap_or_else(|| "?".into());
+        let location = self
+            .map
+            .current_location
+            .as_deref()
+            .map(|key| self.map.display_name(key).to_owned())
+            .unwrap_or_else(|| "?".into());
         let mut summary = format!("Resolved: room {room_id} in {location}");
         if let Some(db) = self.map.mapdb() {
             if let Some(room) = db.room(room_id) {
@@ -407,32 +590,81 @@ impl AppCore {
         self.add_system_message(&summary);
     }
 
-    /// The current room's portal commands ("go arch", "climb stair"):
-    /// the mapdb room's wayto edges, falling back to portal-looking
-    /// nouns among the room objects when the map doesn't know the room.
-    /// Shared by `.portal` and the dynamic `portals` controller wheel.
-    pub fn portal_commands(&self) -> Vec<String> {
-        let mut candidates: Vec<String> = Vec::new();
+    /// The current room's portal exits as labeled candidates (Ask B): the
+    /// mapdb room's non-compass wayto edges — string AND StringProc — UNIONED
+    /// with portal-looking room-object nouns from the server, deduped by
+    /// label. Shared by `.portal` and the dynamic `portals` controller wheel.
+    pub fn portal_candidate_list(&self) -> Vec<PortalCandidate> {
+        let mut out: Vec<PortalCandidate> = Vec::new();
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+        // Mapdb wayto edges (string + StringProc).
         if let (Some(room_id), Some(db)) = (self.map.current_room_id, self.map.mapdb()) {
             if let Some(room) = db.room(room_id) {
-                candidates = portal_candidates(room.wayto.values());
+                for c in portal_candidates(room, db) {
+                    if seen.insert(c.label.to_ascii_lowercase()) {
+                        out.push(c);
+                    }
+                }
             }
         }
-        if candidates.is_empty() {
-            candidates = self
-                .game_state
-                .room_objects
-                .iter()
-                .filter_map(|obj| {
-                    let noun = obj.noun.as_deref()?;
-                    PORTAL_NOUNS
-                        .contains(&noun.to_ascii_lowercase().as_str())
-                        .then(|| format!("go {}", noun))
-                })
-                .collect();
-            candidates.dedup();
+
+        // Union in the server's portal-looking room-object nouns. These are
+        // the host's noun exits (doors/gates/arches) — useful even when the
+        // mapdb already knows the room, and the only source when it doesn't.
+        for obj in &self.game_state.room_objects {
+            if let Some(noun) = obj.noun.as_deref() {
+                if PORTAL_NOUNS.contains(&noun.to_ascii_lowercase().as_str()) {
+                    let command = format!("go {noun}");
+                    if seen.insert(command.to_ascii_lowercase()) {
+                        out.push(PortalCandidate {
+                            label: command.clone(),
+                            command,
+                        });
+                    }
+                }
+            }
         }
-        candidates
+        out
+    }
+
+    /// Reachable interesting-tag destinations from the current room, as
+    /// `(tag, room id, eta seconds)`, nearest first (Lich's `;go2 targets`
+    /// directory). Empty when no mapdb / current room / reachable tags.
+    pub fn go2_target_directory(&self) -> Vec<(String, u32, f64)> {
+        let (Some(db), Some(from)) = (self.map.mapdb(), self.map.current_room_id) else {
+            return Vec::new();
+        };
+        let mut found: Vec<(String, u32, f64)> = Vec::new();
+        for &tag in INTERESTING_TAGS.iter() {
+            if db.room_ids_with_tag(tag).is_empty() {
+                continue;
+            }
+            if let Some(dest) = crate::core::pathing::find_nearest_by_tag(db, from, tag) {
+                let eta = match crate::core::pathing::path_to(db, from, dest) {
+                    Some(route) => {
+                        let mut rooms = vec![from];
+                        rooms.extend(&route);
+                        crate::core::pathing::estimate_time(db, &rooms)
+                    }
+                    None if from == dest => 0.0,
+                    None => continue,
+                };
+                found.push((tag.to_string(), dest, eta));
+            }
+        }
+        found.sort_by(|a, b| a.2.total_cmp(&b.2));
+        found
+    }
+
+    /// The current room's portal commands — back-compat flat command list for
+    /// the controller wheel and phone snapshot. Prefer `portal_candidate_list`
+    /// where labels matter.
+    pub fn portal_commands(&self) -> Vec<String> {
+        self.portal_candidate_list()
+            .into_iter()
+            .map(|c| c.command)
+            .collect()
     }
 
     /// `.portal [n|text]` — walk through the room's non-compass exit
@@ -441,23 +673,24 @@ impl AppCore {
     /// from `portal_commands`. Returns the movement command to send
     /// upstream, or None.
     fn handle_portal_command(&mut self, args: &[String]) -> Option<String> {
-        let mut candidates = self.portal_commands();
+        let mut candidates = self.portal_candidate_list();
 
         match (candidates.len(), args.first()) {
             (0, _) => {
                 self.add_system_message("No portal found here.");
                 None
             }
-            (1, None) => Some(candidates.remove(0)),
+            (1, None) => Some(candidates.remove(0).command),
             (_, None) => {
                 // Several portals: open a local popup menu — keyboard and
                 // controller navigable on the desktop frontends. Phones
                 // (whose menus are server-driven) get the listing message.
+                // The menu SHOWS the movement label, RUNS the command.
                 let items: Vec<crate::data::ui_state::PopupMenuItem> = candidates
                     .iter()
-                    .map(|cmd| crate::data::ui_state::PopupMenuItem {
-                        text: cmd.clone(),
-                        command: cmd.clone(),
+                    .map(|c| crate::data::ui_state::PopupMenuItem {
+                        text: c.label.clone(),
+                        command: c.command.clone(),
                         disabled: false,
                     })
                     .collect();
@@ -469,7 +702,7 @@ impl AppCore {
                 let listing = candidates
                     .iter()
                     .enumerate()
-                    .map(|(i, cmd)| format!("{}) {}", i + 1, cmd))
+                    .map(|(i, c)| format!("{}) {}", i + 1, c.label))
                     .collect::<Vec<_>>()
                     .join("  ");
                 self.add_system_message(&format!(
@@ -481,15 +714,15 @@ impl AppCore {
             (_, Some(pick)) => {
                 if let Ok(index) = pick.parse::<usize>() {
                     if index >= 1 && index <= candidates.len() {
-                        return Some(candidates.remove(index - 1));
+                        return Some(candidates.remove(index - 1).command);
                     }
                 }
                 let needle = pick.to_ascii_lowercase();
                 if let Some(found) = candidates
                     .iter()
-                    .position(|cmd| cmd.to_ascii_lowercase().contains(&needle))
+                    .position(|c| c.label.to_ascii_lowercase().contains(&needle))
                 {
-                    return Some(candidates.remove(found));
+                    return Some(candidates.remove(found).command);
                 }
                 self.add_system_message(&format!("No portal matches '{}'.", pick));
                 None
@@ -511,7 +744,10 @@ impl AppCore {
         let parts: Vec<String> = if args.len() > 1 {
             args[1..].iter().map(|s| s.to_lowercase()).collect()
         } else {
-            crate::core::uipack::PARTS.iter().map(|s| s.to_string()).collect()
+            crate::core::uipack::PARTS
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
         };
         self.uiexport_pack(&name, &parts, None, extra_files);
     }
@@ -546,7 +782,9 @@ impl AppCore {
             parts,
             character: self.config.character.as_deref(),
             layout_toml,
-            active_skin: self.config.active_skin.as_deref(),
+            // The live active-skin concept is gone (skins are presets);
+            // packs no longer bundle a skin dir on export.
+            active_skin: None,
             active_theme: Some(self.config.active_theme.as_str()),
             quickbars_toml,
             settings_toml,
@@ -628,8 +866,8 @@ impl AppCore {
 
         // `.uiimport <name> apply [parts...]` — extra args limit the
         // install to those parts.
-        let selected: Option<Vec<String>> = (args.len() > 2)
-            .then(|| args[2..].iter().map(|s| s.to_lowercase()).collect());
+        let selected: Option<Vec<String>> =
+            (args.len() > 2).then(|| args[2..].iter().map(|s| s.to_lowercase()).collect());
         self.uiimport_apply(&path, selected.as_deref())
     }
 
@@ -647,12 +885,7 @@ impl AppCore {
                 return None;
             }
         };
-        match crate::core::uipack::apply(
-            &base,
-            path,
-            self.config.character.as_deref(),
-            selected,
-        ) {
+        match crate::core::uipack::apply(&base, path, self.config.character.as_deref(), selected) {
             Ok(outcome) => {
                 for note in &outcome.notes {
                     self.add_system_message(&format!("uiimport: {note}"));
@@ -672,9 +905,8 @@ impl AppCore {
                             let _ = self.save_config();
                             self.add_system_message("Quickbars installed.");
                         }
-                        Err(e) => self.add_system_message(&format!(
-                            "Pack's quickbars did not parse: {e:#}"
-                        )),
+                        Err(e) => self
+                            .add_system_message(&format!("Pack's quickbars did not parse: {e:#}")),
                     }
                 }
                 if let Some(text) = &outcome.settings_toml {
@@ -687,9 +919,8 @@ impl AppCore {
                                 "General settings installed (connection settings are never touched; some take effect on restart).",
                             );
                         }
-                        Err(e) => self.add_system_message(&format!(
-                            "Pack's settings did not parse: {e:#}"
-                        )),
+                        Err(e) => self
+                            .add_system_message(&format!("Pack's settings did not parse: {e:#}")),
                     }
                 }
                 // Hot-reload everything the pack can touch.
@@ -708,15 +939,13 @@ impl AppCore {
                             remote.set_macros(&self.config.macros);
                         }
                     }
-                    Err(e) => {
-                        self.add_system_message(&format!("Macros did not reload: {e:#}"))
-                    }
+                    Err(e) => self.add_system_message(&format!("Macros did not reload: {e:#}")),
                 }
                 if let Some(skin) = &outcome.skin {
-                    self.config.active_skin = Some(skin.clone());
-                    let _ = self.save_config();
+                    // The pack's skin dir is extracted but never auto-set:
+                    // skins are presets now — applying migrates it.
                     self.add_system_message(&format!(
-                        "Active skin set to '{skin}' (the GUI applies it on next load or via Settings > Appearance)"
+                        "Skin '{skin}' included — apply it with .setskin {skin}"
                     ));
                 }
                 if let Some(theme) = &outcome.theme {
@@ -741,6 +970,122 @@ impl AppCore {
                 None
             }
         }
+    }
+
+    /// `.exportskin <name>`: zip the current appearance's assignments plus
+    /// the pool art they reference into `exports/<name>-skin.zip` — the
+    /// same format `.jinx` installs, so the file is directly shareable
+    /// (Discord, vellum-assets submission).
+    fn export_skin_pack(&mut self, name: &str) {
+        match crate::config::skin_pack::export(&self.config.appearance, name) {
+            Ok((path, findings)) => {
+                self.add_system_message(&format!("Skin pack written: {}", path.display()));
+                for warning in &findings.warnings {
+                    self.add_system_message(&format!("  warning: {warning}"));
+                }
+                self.add_system_message(
+                    "Share the zip directly, or submit it to vellum-assets for .jinx install.",
+                );
+            }
+            Err(e) => self.add_system_message(&format!("Export failed: {e:#}")),
+        }
+    }
+
+    /// `.importskin <file>`: install a skin-pack zip — art into the pool
+    /// (collisions renamed, convention art kept), assignments into the
+    /// appearance store. The GUI syncs its live look via
+    /// `appearance_changed_externally`.
+    fn import_skin_pack(&mut self, arg: &str) {
+        let Some(path) = Self::resolve_skin_pack_arg(arg) else {
+            self.add_system_message(&format!(
+                "No skin pack found for '{arg}' (tried the path itself, imports/ and exports/)"
+            ));
+            return;
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.add_system_message(&format!("Cannot read {}: {e}", path.display()));
+                return;
+            }
+        };
+        if !crate::config::skin_pack::is_pack_format(&bytes) {
+            self.add_system_message(&format!(
+                "{} is not a skin pack (legacy skin zips install via .jinx, or convert \
+                 with `vellum-fe migrate-skin`)",
+                path.display()
+            ));
+            return;
+        }
+        let pack = match crate::config::skin_pack::read_pack_bytes(&bytes) {
+            Ok(pack) => pack,
+            Err(e) => {
+                self.add_system_message(&format!("Cannot read skin pack: {e}"));
+                return;
+            }
+        };
+        match crate::config::skin_pack::install_files(&pack) {
+            Ok(report) => {
+                report.assignments.apply_to(&mut self.config.appearance);
+                let character = self.config.character.clone();
+                if let Err(e) = self.config.appearance.save(character.as_deref()) {
+                    self.add_system_message(&format!("Appearance not saved: {e:#}"));
+                } else if character.is_some() {
+                    let _ = self.config.appearance.save(None);
+                }
+                self.appearance_changed_externally = true;
+                // Keep the pack re-appliable: persist its (rename-adjusted)
+                // manifest as a preset so .setskin <name> works later.
+                let mut manifest = pack.manifest.clone();
+                manifest.assignments = report.assignments.clone();
+                let preset_name = if manifest.meta.name.trim().is_empty() {
+                    path.file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "imported".to_string())
+                } else {
+                    manifest.meta.name.clone()
+                };
+                if let Err(e) = crate::config::skin_pack::write_preset(&preset_name, &manifest) {
+                    self.add_system_message(&format!("Preset not saved: {e:#}"));
+                }
+                self.add_system_message(&format!(
+                    "Skin pack '{}' installed: {} file(s) added, {} identical, {} renamed, {} kept.",
+                    pack.manifest.meta.name,
+                    report.installed.len(),
+                    report.identical.len(),
+                    report.renamed.len(),
+                    report.kept_existing.len()
+                ));
+                for (from, to) in &report.renamed {
+                    self.add_system_message(&format!("  renamed: {from} -> {to}"));
+                }
+                for warning in &report.warnings {
+                    self.add_system_message(&format!("  warning: {warning}"));
+                }
+                self.needs_render = true;
+            }
+            Err(e) => self.add_system_message(&format!("Install failed: {e:#}")),
+        }
+    }
+
+    /// Resolve a `.importskin` argument: the path as given, else
+    /// `<config>/imports/` then `<config>/exports/`, each tried verbatim
+    /// and with the `-skin.zip` suffix `.exportskin` writes.
+    fn resolve_skin_pack_arg(arg: &str) -> Option<std::path::PathBuf> {
+        let direct = std::path::PathBuf::from(arg);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let base = crate::config::Config::base_dir().ok()?;
+        for dir in ["imports", "exports"] {
+            for name in [arg.to_string(), format!("{arg}-skin.zip"), format!("{arg}.zip")] {
+                let candidate = base.join(dir).join(&name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
     }
 
     /// `.tts` — text-to-speech control from any frontend. Subcommands:
@@ -819,10 +1164,9 @@ impl AppCore {
                 }
             }
             "test" => {
-                if let Err(err) = self
-                    .tts_manager
-                    .speak_text_now("A giant rat scampers out of the shadows. Roundtime, 5 seconds.")
-                {
+                if let Err(err) = self.tts_manager.speak_text_now(
+                    "A giant rat scampers out of the shadows. Roundtime, 5 seconds.",
+                ) {
                     self.add_system_message(&format!("TTS test failed: {}", err));
                 } else {
                     self.add_system_message("Speaking test sample.");
@@ -885,7 +1229,11 @@ impl AppCore {
                 return;
             }
         };
-        let JinxFlags { only_repo, force, dry_run } = flags;
+        let JinxFlags {
+            only_repo,
+            force,
+            dry_run,
+        } = flags;
 
         let sub = pos.first().copied().unwrap_or("help");
         match sub {
@@ -901,9 +1249,9 @@ impl AppCore {
             }
             "search" => match pos.get(1) {
                 Some(pattern) => {
-                    let ack = self
-                        .jinx_worker
-                        .start(Request::Search { pattern: pattern.to_string() });
+                    let ack = self.jinx_worker.start(Request::Search {
+                        pattern: pattern.to_string(),
+                    });
                     self.add_system_message(&ack);
                 }
                 None => self.add_system_message("[jinx] usage: .jinx search <pattern>"),
@@ -918,23 +1266,27 @@ impl AppCore {
                 }
                 None => self.add_system_message("[jinx] usage: .jinx info <name>"),
             },
-            "install" => match pos.get(1) {
-                Some(name) => {
+            "install" => match jinx_install_target(&pos) {
+                Some((category, name)) => {
                     let ack = self.jinx_worker.start(Request::Install {
-                        name: name.to_string(),
+                        name,
+                        category,
                         only_repo,
                         overwrite: force,
                     });
                     self.add_system_message(&ack);
                 }
-                None => self.add_system_message("[jinx] usage: .jinx install <name> [--repo=<r>]"),
+                None => self.add_system_message(
+                    "[jinx] usage: .jinx install [<category>] <name> [--repo=<r>]",
+                ),
             },
-            "update" => match pos.get(1) {
+            "update" => match jinx_install_target(&pos) {
                 // Update is install with overwrite; a bare `.jinx update`
                 // updates everything (auto-update).
-                Some(name) => {
+                Some((category, name)) => {
                     let ack = self.jinx_worker.start(Request::Install {
-                        name: name.to_string(),
+                        name,
+                        category,
                         only_repo,
                         overwrite: true,
                     });
@@ -1000,7 +1352,9 @@ impl AppCore {
             "change" => match (args.get(1), args.get(2)) {
                 (Some(name), Some(url)) => match list.change(name, url) {
                     Ok(()) => match list.save() {
-                        Ok(()) => self.add_system_message(&format!("[jinx] repo '{name}' -> {url}")),
+                        Ok(()) => {
+                            self.add_system_message(&format!("[jinx] repo '{name}' -> {url}"))
+                        }
                         Err(e) => self.add_system_message(&format!("[jinx] save failed: {e}")),
                     },
                     Err(e) => self.add_system_message(&format!("[jinx] {e}")),
@@ -1019,8 +1373,10 @@ impl AppCore {
             "  .jinx list [--repo=<r>]        list available assets",
             "  .jinx search <pattern>         search asset names",
             "  .jinx info <name>              show details",
-            "  .jinx install <name> [--force] install an asset",
-            "  .jinx update [<name>]          update one asset, or all if omitted",
+            "  .jinx install [<category>] <name> [--force]   install an asset",
+            "      e.g. .jinx install compass stormfront / .jinx install hands bone",
+            "      names repeat across categories, so name one when asked",
+            "  .jinx update [<category>] [<name>]  update one asset, or all if omitted",
             "  .jinx auto-update [--dry-run]  update every installed asset",
             "  .jinx repo list|add|rm|change  manage repositories",
         ] {
@@ -1077,7 +1433,9 @@ impl AppCore {
                     self.add_system_message("[map] no repo configured (.mapdb repo <owner/repo>)");
                     return;
                 }
-                self.add_system_message(&format!("[map] checking {repo} for the latest release..."));
+                self.add_system_message(&format!(
+                    "[map] checking {repo} for the latest release..."
+                ));
                 self.start_mapdb_download(&repo);
             }
             "remove" => {
@@ -1119,13 +1477,21 @@ impl AppCore {
         match first {
             "" => {
                 self.add_system_message(
-                    "usage: .go2 <room id | uid | tag | saved name | text> - also: .go2 stop / status / save <name> [id] / targets / back",
+                    "usage: .go2 <room id | uid | tag | saved name | text> - also: .go2 stop / status / save <name> [id] / targets / saved / back",
                 );
             }
             "stop" => self.stop_travel(),
+            "reload" => {
+                // Force a fresh mapdb load (Lich's `;go2 reload`).
+                self.map.reload();
+                self.add_system_message("[go2] reloading the map database...");
+            }
             "status" => {
-                let status = match (self.travel.task(), self.map.mapdb(), self.map.current_room_id)
-                {
+                let status = match (
+                    self.travel.task(),
+                    self.map.mapdb(),
+                    self.map.current_room_id,
+                ) {
                     (Some(task), Some(db), Some(current)) => {
                         let done = task.rooms_total() - task.rooms_remaining();
                         format!(
@@ -1136,18 +1502,24 @@ impl AppCore {
                             crate::core::travel::format_eta(task.eta_seconds(db, current))
                         )
                     }
-                    (Some(task), _, _) => format!("[go2] -> room {} (resolving...)", task.destination),
+                    (Some(task), _, _) => {
+                        format!("[go2] -> room {} (resolving...)", task.destination)
+                    }
                     _ => "[go2] not traveling.".to_string(),
                 };
                 self.add_system_message(&status);
             }
             "save" => {
                 let Some(name) = args.get(1).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-                    self.add_system_message("usage: .go2 save <name> [room id] (defaults to the current room)");
+                    self.add_system_message(
+                        "usage: .go2 save <name> [room id] (defaults to the current room)",
+                    );
                     return;
                 };
                 if name.parse::<u32>().is_ok() || name.eq_ignore_ascii_case("back") {
-                    self.add_system_message("[go2] that name would shadow a room id or keyword - pick another");
+                    self.add_system_message(
+                        "[go2] that name would shadow a room id or keyword - pick another",
+                    );
                     return;
                 }
                 let id = match args.get(2) {
@@ -1176,7 +1548,8 @@ impl AppCore {
                     Err(e) => self.add_system_message(&format!("[go2] save failed: {e}")),
                 }
             }
-            "targets" => {
+            "saved" => {
+                // The saved-target list (formerly what `.go2 targets` showed).
                 if self.config.go2.saved.is_empty() {
                     self.add_system_message("[go2] no saved targets (.go2 save <name>)");
                 } else {
@@ -1188,6 +1561,36 @@ impl AppCore {
                         .map(|(name, id)| format!("{name} -> {id}"))
                         .collect();
                     self.add_system_message(&format!("[go2] saved targets: {}", list.join(", ")));
+                }
+            }
+            "targets" => {
+                // A directory of reachable shop/guild destinations from here,
+                // built from the mapdb's tags (Lich's `;go2 targets`).
+                if self.map.mapdb().is_none() {
+                    self.add_system_message(
+                        "[go2] map database not loaded - configure it in Settings > Map",
+                    );
+                    return;
+                }
+                if self.map.current_room_id.is_none() {
+                    self.add_system_message(
+                        "[go2] current room unknown - can't list reachable targets (see .room)",
+                    );
+                    return;
+                }
+                let found = self.go2_target_directory();
+                if found.is_empty() {
+                    self.add_system_message(
+                        "[go2] no tagged destinations reachable from here (try .go2 saved)",
+                    );
+                    return;
+                }
+                self.add_system_message("[go2] reachable targets (nearest first):");
+                for (tag, dest, eta) in found {
+                    self.add_system_message(&format!(
+                        "  .go2 {tag}  -> room {dest} ({})",
+                        crate::core::travel::format_eta(eta)
+                    ));
                 }
             }
             _ => {
@@ -1203,6 +1606,7 @@ impl AppCore {
                     self.map.current_room_id,
                     &self.config.go2.saved,
                     self.travel.last_start_room,
+                    Some(&self.game_state.character),
                     &input,
                 );
                 match resolved {
@@ -1282,8 +1686,7 @@ impl AppCore {
             // (harmless — `item` is what these commands use).
             let rows: Vec<(String, String, String, String)> = match target {
                 Target::Container(query) => {
-                    let Some(container) = self.game_state.objects.find_container(query)
-                    else {
+                    let Some(container) = self.game_state.objects.find_container(query) else {
                         if *optional {
                             missing.push(query.clone());
                             continue;
@@ -1301,7 +1704,12 @@ impl AppCore {
                         } else {
                             self.add_system_message(&format!(
                                 "[foreach] tracked: {}",
-                                titles.iter().take(12).cloned().collect::<Vec<_>>().join(", ")
+                                titles
+                                    .iter()
+                                    .take(12)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
                             ));
                         }
                         return;
@@ -1378,18 +1786,14 @@ impl AppCore {
             let need_scan = candidates.iter().any(|c| {
                 let type_ok = spec.value_matches_public(c);
                 let unknown = (spec.status.marked.is_some() && c.status.marked.is_none())
-                    || (spec.status.registered.is_some()
-                        && c.status.registered.is_none());
+                    || (spec.status.registered.is_some() && c.status.registered.is_none());
                 type_ok && unknown
             });
             if need_scan {
                 if let Some(cmd) = self.message_processor.start_inventory_scan() {
                     // Inject the scan command into the outbound path (zero
                     // delay = next drain).
-                    self.queue_timed_command(
-                        std::time::Duration::from_millis(0),
-                        cmd.to_string(),
-                    );
+                    self.queue_timed_command(std::time::Duration::from_millis(0), cmd.to_string());
                     self.add_system_message(
                         "[foreach] fetching item status (INVENTORY FULL) - re-run \
                          the command in a moment.",
@@ -1527,7 +1931,10 @@ impl AppCore {
         use crate::config::{ColorConfig, HarmonyRecipe};
         use crate::core::harmony::{self, Scheme};
 
-        if args.first().is_some_and(|a| a.eq_ignore_ascii_case("schemes")) {
+        if args
+            .first()
+            .is_some_and(|a| a.eq_ignore_ascii_case("schemes"))
+        {
             self.add_system_message("=== Harmony schemes ===");
             for scheme in Scheme::ALL {
                 self.add_system_message(&format!(
@@ -1628,6 +2035,318 @@ impl AppCore {
         );
     }
 
+    /// `.spellwatch` - edit the missing-spells watch list.
+    ///   .spellwatch add 606          one spell
+    ///   .spellwatch add [101,103]    several
+    ///   .spellwatch add all          everything currently active
+    /// `.find <query>` - search the managed inventory snapshot (extended
+    /// feed) by name and print where each match lives, closed containers
+    /// flagged. Snapshot comes from `.invsync`; results are as fresh as the
+    /// last sync.
+    fn handle_find(&mut self, parts: &[&str]) {
+        let query = parts[1..].join(" ").trim().to_ascii_lowercase();
+        if query.is_empty() {
+            self.add_system_message(
+                "Usage: .find <name fragment> - searches the .invsync snapshot.",
+            );
+            return;
+        }
+        let Some(snapshot) = self.game_state.managed_inventory.as_ref() else {
+            self.add_system_message("[find] no inventory snapshot yet - run .invsync first.");
+            return;
+        };
+        let mut lines: Vec<String> = Vec::new();
+        for item in &snapshot.items {
+            let hay = item.name.to_ascii_lowercase();
+            let hay_long = item
+                .long
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if hay.contains(&query) || hay_long.contains(&query) {
+                lines.push(format!(
+                    "  {} - {}  (#{})",
+                    item.name,
+                    snapshot.location_of(item),
+                    item.id
+                ));
+            }
+        }
+        let total = snapshot.items.len();
+        let incomplete = !snapshot.complete;
+        if lines.is_empty() {
+            self.add_system_message(&format!(
+                "[find] no '{query}' in the snapshot ({total} items{}).",
+                if incomplete { ", INCOMPLETE" } else { "" }
+            ));
+            return;
+        }
+        let header = format!(
+            "[find] {} match{}:",
+            lines.len(),
+            if lines.len() == 1 { "" } else { "es" }
+        );
+        self.add_system_message(&header);
+        for line in lines {
+            self.add_system_message(&line);
+        }
+        if incomplete {
+            self.add_system_message("  (snapshot INCOMPLETE - rerun .invsync)");
+        }
+    }
+
+    /// `.drag` - verified item moves (extended feed's `_drag` verb, each
+    /// confirmed against `<left>/<right>` hand events within 8s).
+    fn handle_drag(&mut self, parts: &[&str]) {
+        const USAGE: &str = "Usage: .drag <exist> left|right|drop|wear|feet - or - \
+                             .drag <exist> in|on|behind|underneath <dest-exist>";
+        use crate::core::item_mover::MoveKind;
+        let (Some(item), Some(what)) = (parts.get(1), parts.get(2)) else {
+            self.add_system_message(USAGE);
+            return;
+        };
+        let item = item.trim_start_matches('#').to_string();
+        let kind = match what.to_ascii_lowercase().as_str() {
+            "left" => MoveKind::ToLeftHand,
+            "right" => MoveKind::ToRightHand,
+            "drop" => MoveKind::Drop,
+            "wear" => MoveKind::Wear,
+            "feet" => MoveKind::PlaceFeet,
+            rel @ ("in" | "on" | "behind" | "underneath") => {
+                let Some(dest) = parts.get(3) else {
+                    self.add_system_message(USAGE);
+                    return;
+                };
+                let dest = dest.trim_start_matches('#').to_string();
+                // Lockers and similar are addressed by their in_selector
+                // noun phrase, when the managed snapshot knows one.
+                let selector = self
+                    .game_state
+                    .managed_inventory
+                    .as_ref()
+                    .and_then(|s| s.items.iter().find(|i| i.id == dest))
+                    .and_then(|i| i.in_selector.clone());
+                MoveKind::PutIn {
+                    dest,
+                    relation: rel.to_string(),
+                    selector,
+                }
+            }
+            _ => {
+                self.add_system_message(USAGE);
+                return;
+            }
+        };
+        let hands = crate::core::item_mover::HandsView {
+            left: self
+                .game_state
+                .objects
+                .hand(crate::core::game_objects::Hand::Left)
+                .map(|i| i.id.clone()),
+            right: self
+                .game_state
+                .objects
+                .hand(crate::core::game_objects::Hand::Right)
+                .map(|i| i.id.clone()),
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+        match self.item_mover.start(&item, kind, &hands, now_ms) {
+            Ok(()) => {}
+            Err(reason) => self.add_system_message(&format!("[drag] refused: {reason}")),
+        }
+    }
+
+    ///   .spellwatch rem 606 | [..] | all
+    ///   .spellwatch (or list)        show the list and what's missing
+    fn handle_spellwatch(&mut self, parts: &[&str]) {
+        use crate::core::missing_spells;
+        const USAGE: &str = "Usage: .spellwatch add|rem <number> | [n,n,...] | all - \
+                             bare .spellwatch lists the watch list.";
+        let verb = parts.get(1).map(|s| s.to_ascii_lowercase());
+        // The spell argument may contain spaces ("[101, 103]"): rejoin.
+        let arg = parts.get(2..).map(|rest| rest.concat()).unwrap_or_default();
+        match verb.as_deref() {
+            None | Some("list") => {
+                let watched = self.game_state.character.watched_spells.clone();
+                if watched.is_empty() {
+                    self.add_system_message(
+                        "No spells watched. .spellwatch add <number> (or 'all') to start; \
+                         add a Missing Spells window to see gaps at a glance.",
+                    );
+                    return;
+                }
+                let missing = missing_spells::missing(&self.game_state);
+                self.add_system_message(&format!("Watched spells ({} missing):", missing.len()));
+                for &number in &watched {
+                    let name = missing_spells::spell_display_name(&self.game_state, number);
+                    let state = if missing.iter().any(|m| m.number == number) {
+                        "MISSING"
+                    } else {
+                        "active"
+                    };
+                    self.add_system_message(&format!("  {:>5}  {:<30} {}", number, name, state));
+                }
+            }
+            Some("add") if arg.eq_ignore_ascii_case("all") => {
+                let numbers = missing_spells::active_numbers(&self.game_state);
+                if numbers.is_empty() {
+                    self.add_system_message("Nothing active in ActiveSpells/Buffs to add.");
+                    return;
+                }
+                let added = self.game_state.character.watch_spells(&numbers);
+                self.add_system_message(&format!(
+                    "Watching {} active spell{} ({} new).",
+                    numbers.len(),
+                    if numbers.len() == 1 { "" } else { "s" },
+                    added
+                ));
+                self.needs_render = true;
+            }
+            Some("rem") | Some("remove") if arg.eq_ignore_ascii_case("all") => {
+                let removed = self.game_state.character.unwatch_all_spells();
+                self.add_system_message(&format!(
+                    "Cleared {} watched spell{}.",
+                    removed,
+                    if removed == 1 { "" } else { "s" }
+                ));
+                self.needs_render = true;
+            }
+            Some("add") => match missing_spells::parse_spell_list(&arg) {
+                Some(numbers) => {
+                    let added = self.game_state.character.watch_spells(&numbers);
+                    self.add_system_message(&format!(
+                        "Added {} spell{} to the watch list ({} total).",
+                        added,
+                        if added == 1 { "" } else { "s" },
+                        self.game_state.character.watched_spells.len()
+                    ));
+                    self.needs_render = true;
+                }
+                None => self.add_system_message(USAGE),
+            },
+            Some("rem") | Some("remove") => match missing_spells::parse_spell_list(&arg) {
+                Some(numbers) => {
+                    let removed = self.game_state.character.unwatch_spells(&numbers);
+                    self.add_system_message(&format!(
+                        "Removed {} spell{} from the watch list ({} left).",
+                        removed,
+                        if removed == 1 { "" } else { "s" },
+                        self.game_state.character.watched_spells.len()
+                    ));
+                    self.needs_render = true;
+                }
+                None => self.add_system_message(USAGE),
+            },
+            Some(_) => self.add_system_message(USAGE),
+        }
+    }
+
+    /// `.bestiary` — creature lookup against the bundled codex. Output is
+    /// styled lines on the `bestiary` stream (falls back to main when no
+    /// window subscribes to it); links re-enter this dispatch as
+    /// `.bestiary ...` direct commands.
+    fn handle_bestiary(&mut self, parts: &[&str]) {
+        use crate::core::bestiary::format;
+        let db = format::shared();
+        if db.is_empty() {
+            self.add_system_message("[bestiary] bundled codex failed to load.");
+            return;
+        }
+        let args = &parts[1..];
+        let lines = match args.first().map(|s| s.to_ascii_lowercase()).as_deref() {
+            None | Some("help") => format::help_lines(),
+            Some("here") => match self.map.current_uid() {
+                Some(uid) if uid > 0 => {
+                    let rows = db.here(uid as u64);
+                    format::table_lines(&rows, "Spawns around this room")
+                }
+                _ => {
+                    self.add_system_message("[bestiary] current room uid unknown.");
+                    return;
+                }
+            },
+            Some("level") => {
+                let spec = args.get(1).copied().unwrap_or("");
+                let (lo, hi) = match spec.split_once('-') {
+                    Some((a, b)) => (a.trim().parse().ok(), b.trim().parse().ok()),
+                    None => {
+                        let v: Option<i64> = spec.trim().parse().ok();
+                        (v, v)
+                    }
+                };
+                match (lo, hi) {
+                    (Some(lo), Some(hi)) => {
+                        format::table_lines(&db.by_level(lo, hi), &format!("Level {spec}"))
+                    }
+                    _ => {
+                        self.add_system_message("Usage: .bestiary level <n> or <a>-<b>");
+                        return;
+                    }
+                }
+            }
+            Some("area") => {
+                let q = args[1..].join(" ");
+                format::table_lines(&db.by_area(&q), &format!("Area '{q}'"))
+            }
+            Some("family") => {
+                let q = args[1..].join(" ");
+                format::table_lines(&db.by_family(&q), &format!("Family '{q}'"))
+            }
+            // `.bestiary rooms <map>|<lo>-<hi>[,<lo>-<hi>…]` — expand one
+            // spawn table into per-room lines. Unlike every other page,
+            // this APPENDS below the current card (no clear): it's a
+            // drill-down of what's on screen, not a navigation step.
+            Some("rooms") => {
+                let raw = args[1..].join(" ");
+                let (map_name, spec) = raw.split_once('|').unwrap_or(("?", raw.as_str()));
+                let ranges: Vec<(u64, u64)> = spec
+                    .split(',')
+                    .filter_map(|r| {
+                        let (lo, hi) = r.split_once('-')?;
+                        Some((lo.trim().parse().ok()?, hi.trim().parse().ok()?))
+                    })
+                    .filter(|(lo, hi)| lo <= hi)
+                    .collect();
+                if ranges.is_empty() {
+                    self.add_system_message("Usage: .bestiary rooms <map>|<lo>-<hi>[,…]");
+                    return;
+                }
+                let mapdb = self.map.mapdb().cloned();
+                let lines = format::rooms_lines(map_name, &ranges, |uid| {
+                    mapdb.as_ref().and_then(|db| db.room_id_of_uid(uid as i64))
+                });
+                self.add_client_lines_to_stream(format::STREAM, lines);
+                return;
+            }
+            Some("undead") => format::table_lines(&db.undead(), "Undead"),
+            Some("search") => {
+                let q = args[1..].join(" ");
+                format::table_lines(&db.search(&q), &format!("Search '{q}'"))
+            }
+            Some(_) => {
+                let q = args.join(" ");
+                match db.resolve(&q) {
+                    Some(entry) => format::entry_lines(entry),
+                    None => {
+                        let rows = db.search(&q);
+                        if rows.is_empty() {
+                            self.add_system_message(&format!(
+                                "[bestiary] no creature matches '{q}'."
+                            ));
+                            return;
+                        }
+                        format::table_lines(&rows, &format!("Matches for '{q}'"))
+                    }
+                }
+            }
+        };
+        // App-style navigation: each step is a page, not appended scroll.
+        // Only bestiary-subscribed windows clear; the main-window fallback
+        // (no bestiary window in the layout) keeps its scrollback.
+        self.clear_stream_windows(format::STREAM);
+        self.add_client_lines_to_stream(format::STREAM, lines);
+    }
+
     fn handle_dot_command(&mut self, command: &str) -> Result<CommandOutcome> {
         let parts: Vec<&str> = command[1..].split_whitespace().collect();
         let cmd = parts.first().map(|s| s.to_lowercase()).unwrap_or_default();
@@ -1639,6 +2358,24 @@ impl AppCore {
             // vice versa; the test extracts them from this source span)
             // Application commands
             "quit" | "q" => {
+                // Keep-open mode (desktop default): first .quit detaches from
+                // the game/Lich but leaves the window and scrollback up; a
+                // second .quit — the connection is already down — falls
+                // through to the real exit. `.exit` always closes in one step.
+                if self.detach_quit_supported
+                    && self.config.ui.keep_open_on_quit
+                    && self.game_state.connected
+                {
+                    self.save_on_quit();
+                    self.disconnect_requested = true;
+                    self.add_system_message(
+                        "Detached — window stays open. .reconnect or .launch <character> to resume; .quit again or .exit to close.",
+                    );
+                } else {
+                    self.quit();
+                }
+            }
+            "exit" => {
                 self.quit();
             }
             "help" | "h" | "?" => {
@@ -1648,15 +2385,27 @@ impl AppCore {
                 self.show_version();
             }
 
-            // Re-dial the game connection after a disconnect (the runtime
-            // watches this flag and respawns the network task).
-            "connect" => {
-                if self.game_state.connected {
-                    self.add_system_message("Already connected.");
-                } else {
-                    self.reconnect_requested = true;
-                    self.add_system_message("Reconnecting...");
+            // Re-establish a dropped game connection. Core can't reach the
+            // socket task, so this hands off to the frontend runtime, which
+            // owns the network channels (Direct re-auths; Lich re-attaches).
+            // `.connect` is the fork's older spelling, kept as an alias.
+            "reconnect" | "connect" => {
+                return Ok(CommandOutcome::Ui(UiAction::Reconnect));
+            }
+
+            // SSH launcher: cold-start a headless Lich on the home PC over the
+            // tunnel, then attach. `.launch <character>` runs it; bare `.launch`
+            // (or `.launcher`) opens the editor. Core can't SSH or touch the
+            // socket task, so both hand off to the frontend runtime.
+            "launch" => {
+                let character = parts[1..].join(" ");
+                if character.trim().is_empty() {
+                    return Ok(CommandOutcome::Ui(UiAction::LauncherEditor));
                 }
+                return Ok(CommandOutcome::Ui(UiAction::Launch(character)));
+            }
+            "launcher" => {
+                return Ok(CommandOutcome::Ui(UiAction::LauncherEditor));
             }
 
             // Map debug: how the stream's room identifiers resolved against
@@ -1686,7 +2435,11 @@ impl AppCore {
                     Some(other) => {
                         self.add_system_message(&format!(
                             "Usage: .sorter [on|off|edit] (currently {}), got '{}'",
-                            if self.config.sorter.enabled { "on" } else { "off" },
+                            if self.config.sorter.enabled {
+                                "on"
+                            } else {
+                                "off"
+                            },
                             other
                         ));
                         return Ok(CommandOutcome::Handled);
@@ -1699,8 +2452,13 @@ impl AppCore {
                         "Container-look sorting {}.",
                         if target { "on" } else { "off" }
                     )),
-                    Err(e) => self.add_system_message(&format!("Sorter toggle saved to session only: {e}")),
+                    Err(e) => self
+                        .add_system_message(&format!("Sorter toggle saved to session only: {e}")),
                 }
+            }
+
+            "roomimages" | "roomimg" => {
+                return self.handle_room_images_command(&parts);
             }
 
             // Batch item commands over tracked containers (foreach.lic's
@@ -1731,6 +2489,41 @@ impl AppCore {
             "mapdb" => {
                 let args: Vec<String> = parts[1..].iter().map(|s| s.to_string()).collect();
                 self.handle_mapdb(&args);
+            }
+
+            // Promote personal map edits into the staging export that gets
+            // committed as defaults/map_overrides.json — the path from "I
+            // dragged this map into shape" to "everyone's map looks like
+            // this". Whole-map: promoted maps move out of the personal file.
+            "mappromote" => {
+                let arg = parts.get(1).map(|s| s.to_string());
+                let key = match arg.as_deref() {
+                    None => match self.map.current_location.clone() {
+                        Some(key) => Some(key),
+                        None => {
+                            self.add_system_message(
+                                "No current map; .mappromote <map-key> or .mappromote all",
+                            );
+                            return Ok(CommandOutcome::Handled);
+                        }
+                    },
+                    Some("all") => None,
+                    Some(key) => Some(key.to_owned()),
+                };
+                match self.map.promote_overrides(key.as_deref()) {
+                    Ok((promoted, path)) => {
+                        self.add_system_message(&format!(
+                            "Promoted {} map(s) to {}: {}",
+                            promoted.len(),
+                            path.display(),
+                            promoted.join(", ")
+                        ));
+                        self.add_system_message(
+                            "Ship it: merge that file into defaults/map_overrides.json and commit.",
+                        );
+                    }
+                    Err(e) => self.add_system_message(&format!("mappromote: {e}")),
+                }
             }
 
             // Asset manager (the native jinx client): download and update
@@ -1768,10 +2561,7 @@ impl AppCore {
                             if data.skipped.is_empty() {
                                 String::new()
                             } else {
-                                format!(
-                                    ", {} incompatible regex(es) skipped",
-                                    data.skipped.len()
-                                )
+                                format!(", {} incompatible regex(es) skipped", data.skipped.len())
                             }
                         ));
                     }
@@ -1792,14 +2582,18 @@ impl AppCore {
                             let ack = self.jinx_worker.start(
                                 crate::core::jinx::worker::Request::Install {
                                     name: name.to_string(),
+                                    // Game-data files are named exactly and
+                                    // share no namespace with set art.
+                                    category: None,
                                     only_repo: None,
                                     overwrite: true,
                                 },
                             );
                             self.add_system_message(&ack);
                         }
-                        None => self
-                            .add_system_message("Usage: .data update <name> (e.g. gameobj-data.xml)"),
+                        None => self.add_system_message(
+                            "Usage: .data update <name> (e.g. gameobj-data.xml)",
+                        ),
                     },
                     _ => {
                         self.add_system_message("Usage: .data [status|reload|update <name>]");
@@ -1815,9 +2609,10 @@ impl AppCore {
                         let groups = macros.groups.len();
                         let floating = macros.floating.len();
                         self.config.macros = macros;
-                        self.config.macros_local =
-                            crate::config::MacrosConfig::load_local(self.config.character.as_deref())
-                                .unwrap_or_default();
+                        self.config.macros_local = crate::config::MacrosConfig::load_local(
+                            self.config.character.as_deref(),
+                        )
+                        .unwrap_or_default();
                         if let Some(remote) = self.message_processor.remote.as_mut() {
                             remote.set_macros(&self.config.macros);
                         }
@@ -1910,7 +2705,10 @@ impl AppCore {
                         .collect::<String>()
                         .to_ascii_lowercase();
                     if part.starts_with('-')
-                        && matches!(normalized.as_str(), "keepskin" | "keepskins" | "keepmyskins")
+                        && matches!(
+                            normalized.as_str(),
+                            "keepskin" | "keepskins" | "keepmyskins"
+                        )
                     {
                         keep_skin = true;
                     } else if name.is_none() {
@@ -1925,7 +2723,15 @@ impl AppCore {
                 return Ok(CommandOutcome::Ui(UiAction::ListLayouts));
             }
             "resize" => {
-                return Ok(CommandOutcome::Ui(UiAction::ResizeLayout));
+                // `.resize [name]` — bare refits to the current size; a name
+                // adopts just that saved layout's geometry (GUI).
+                return Ok(CommandOutcome::Ui(UiAction::ResizeLayout(
+                    parts.get(1).map(|name| name.to_string()),
+                )));
+            }
+            "anchorinfer" => {
+                // One-shot: synthesize snap anchors from flush edges (GUI).
+                return Ok(CommandOutcome::Ui(UiAction::AnchorInfer));
             }
             // Bake the current GUI appearance into a skin. Core knows the
             // command so the TUI can answer "GUI-only" instead of
@@ -1958,9 +2764,7 @@ impl AppCore {
             "webui" => match parts.get(1) {
                 None => return Ok(CommandOutcome::Ui(UiAction::WebUiPicker)),
                 Some(&"off") => return Ok(CommandOutcome::Ui(UiAction::WebUiOff)),
-                Some(page) => {
-                    return Ok(CommandOutcome::Ui(UiAction::WebUiOpen(page.to_string())))
-                }
+                Some(page) => return Ok(CommandOutcome::Ui(UiAction::WebUiOpen(page.to_string()))),
             },
             "addwindow" => {
                 if parts.len() >= 6 {
@@ -1985,6 +2789,83 @@ impl AppCore {
                         "Types: text, progress, countdown, compass, hands, room, indicator",
                     );
                 }
+            }
+            "spellwatch" => {
+                self.handle_spellwatch(&parts);
+            }
+            "find" => {
+                self.handle_find(&parts);
+            }
+            "emptyhands" | "eh" => {
+                // Lich's empty_hands as a native command: stow both hands
+                // (Lich's per-hand cascade), remember the stack for
+                // .fillhands. Same StashTask travel uses.
+                if self.hand_stash.is_some() {
+                    self.add_system_message("[hands] a stow/retrieve is already running.");
+                } else if let Some(owner) = self.automation_blocked_by("hands") {
+                    self.add_system_message(&format!(
+                        "[hands] {} is driving - .stop it first.",
+                        owner.desc
+                    ));
+                } else {
+                    self.hand_stash = Some(crate::core::travel::stash::StashTask::empty());
+                }
+            }
+            "fillhands" | "fh" => {
+                if self.hand_stash.is_some() {
+                    self.add_system_message("[hands] a stow/retrieve is already running.");
+                } else if let Some(owner) = self.automation_blocked_by("hands") {
+                    self.add_system_message(&format!(
+                        "[hands] {} is driving - .stop it first.",
+                        owner.desc
+                    ));
+                } else if self.hand_stash_stack.is_empty() {
+                    self.add_system_message(
+                        "[hands] nothing remembered - .emptyhands stows and remembers first.",
+                    );
+                } else {
+                    let stack = std::mem::take(&mut self.hand_stash_stack);
+                    self.hand_stash = Some(crate::core::travel::stash::StashTask::fill(stack));
+                }
+            }
+            "viewitem" | "inspect" => {
+                // Item detail over the extended feed: parsed look/read
+                // sections echo to main and feed the GUI inspector panel.
+                let Some(exist) = parts.get(1) else {
+                    self.add_system_message("Usage: .viewitem <exist-id>");
+                    return Ok(CommandOutcome::Handled);
+                };
+                let exist = exist.trim_start_matches('#').to_string();
+                let via = self
+                    .game_state
+                    .managed_inventory
+                    .as_ref()
+                    .and_then(|s| s.via_selector_for(&exist));
+                let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                self.message_processor
+                    .inv_service
+                    .request_view(&exist, via.as_deref(), now_ms);
+            }
+            "drag" => {
+                // Verified item moves over the extended feed's _drag verb:
+                //   .drag <exist> left|right|drop|wear|feet
+                //   .drag <exist> in|on|behind|underneath <dest-exist>
+                self.handle_drag(&parts);
+            }
+            "invsync" => {
+                // Refresh the extended feed's structured inventory snapshot
+                // (`_inventory manager` + continuation-following). Direct-mode
+                // WRAYTH banner required for the server to answer.
+                if self.message_processor.inv_service.loading() {
+                    self.add_system_message("[invsync] refresh already in progress.");
+                } else {
+                    let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                    self.message_processor.inv_service.request_refresh(now_ms);
+                    self.add_system_message("[invsync] requesting inventory snapshot...");
+                }
+            }
+            "bestiary" => {
+                self.handle_bestiary(&parts);
             }
             "rename" => {
                 if parts.len() >= 3 {
@@ -2013,17 +2894,29 @@ impl AppCore {
             "addhighlight" | "addhl" => {
                 return Ok(CommandOutcome::Ui(UiAction::AddHighlight));
             }
+            "alertpacks" => {
+                // Bare `.alertpacks` opens the browser where one exists; with
+                // a subcommand it stays text-driven, so the whole workflow
+                // remains available in the TUI and over the bridge.
+                if parts.len() == 1 {
+                    return Ok(CommandOutcome::Ui(UiAction::AlertPacks));
+                }
+                self.handle_alertpacks_command(&parts);
+            }
             "edithighlight" | "edithl" => {
                 return Ok(CommandOutcome::Ui(UiAction::EditHighlight(
                     parts.get(1).map(|name| name.to_string()),
                 )));
             }
             "testline" => {
-                if let Some(text) = parts.get(1) {
-                    let rest_of_line = command[command.find(text).unwrap_or(0)..].to_string();
-                    self.inject_test_line(&rest_of_line);
-                } else {
-                    self.add_system_message("Usage: .testline <text>");
+                // Everything after the command word, verbatim. See
+                // `command_rest`: slicing past the word avoids the old
+                // `command.find(first_token)` bug where the token matched
+                // INSIDE "testline" and injected a polluted line — defeating
+                // the very tool used to verify highlight/squelch patterns.
+                match command_rest(command) {
+                    Some(text) => self.inject_test_line(text),
+                    None => self.add_system_message("Usage: .testline <text>"),
                 }
             }
             "savehighlights" | "savehl" => {
@@ -2176,9 +3069,7 @@ impl AppCore {
                 if parts.get(1).is_some_and(|s| s.eq_ignore_ascii_case("skin")) {
                     match parts.get(2) {
                         Some(name) => {
-                            return Ok(CommandOutcome::Ui(UiAction::HarmonySkin(
-                                name.to_string(),
-                            )));
+                            return Ok(CommandOutcome::Ui(UiAction::HarmonySkin(name.to_string())));
                         }
                         None => self.add_system_message(
                             "Usage: .harmony skin <name> - write a skin (panel + frame \
@@ -2227,6 +3118,26 @@ impl AppCore {
             "reloadskin" => {
                 return Ok(CommandOutcome::Ui(UiAction::ReloadSkin));
             }
+            "exportskin" => {
+                if let Some(name) = parts.get(1) {
+                    self.export_skin_pack(name);
+                } else {
+                    self.add_system_message(
+                        "Usage: .exportskin <name> - zip the current appearance + its art \
+                         into a shareable skin pack",
+                    );
+                }
+            }
+            "importskin" => {
+                if let Some(arg) = parts.get(1) {
+                    self.import_skin_pack(arg);
+                } else {
+                    self.add_system_message(
+                        "Usage: .importskin <file> - install a skin pack zip \
+                         (looks in imports/ and exports/, or give a full path)",
+                    );
+                }
+            }
 
             // Tab navigation
             "nexttab" => {
@@ -2273,7 +3184,10 @@ impl AppCore {
                         }));
                     }
                     Some("on") | Some("show") => {
-                        return Ok(CommandOutcome::Ui(UiAction::Zone { zone, op: ZoneOp::On }));
+                        return Ok(CommandOutcome::Ui(UiAction::Zone {
+                            zone,
+                            op: ZoneOp::On,
+                        }));
                     }
                     Some("off") | Some("hide") => {
                         return Ok(CommandOutcome::Ui(UiAction::Zone {
@@ -2346,8 +3260,8 @@ impl AppCore {
                         _ => None, // bare = toggle
                     }
                 };
-                let new_state = forced
-                    .unwrap_or_else(|| !self.layout.windows.iter().any(|w| w.base().locked));
+                let new_state =
+                    forced.unwrap_or_else(|| !self.layout.windows.iter().any(|w| w.base().locked));
                 for window in &mut self.layout.windows {
                     window.base_mut().locked = new_state;
                 }
@@ -2450,6 +3364,209 @@ impl AppCore {
         // Don't send anything to server
         Ok(CommandOutcome::Handled)
     }
+
+    /// `.roomimages [on|off|set <image>|clear|list|edit]` — room art by uid.
+    ///
+    /// `set`/`clear` act on the room the character is standing in, which is
+    /// the whole point: the user never types a uid.
+    fn handle_room_images_command(&mut self, parts: &[&str]) -> Result<CommandOutcome> {
+        let sub = parts.get(1).map(|s| s.to_lowercase());
+        match sub.as_deref() {
+            None => {
+                let state = if self.config.room_images.enabled {
+                    "on"
+                } else {
+                    "off"
+                };
+                let uid_now = self.message_processor.current_room_uid();
+                let store = self.room_images_store().clone();
+                let mapped: usize = store.images.iter().map(|i| i.rooms.len()).sum();
+                let here = uid_now.and_then(|uid| {
+                    store
+                        .images
+                        .iter()
+                        .find(|i| i.rooms.contains(&uid))
+                        .map(|i| (uid, i.name.clone()))
+                });
+                self.add_system_message(&format!("Room images {state} — {mapped} room(s) mapped."));
+                match here {
+                    Some((uid, image)) => {
+                        self.add_system_message(&format!("This room ({uid}) shows '{image}'."))
+                    }
+                    None => match uid_now {
+                        Some(uid) => self.add_system_message(&format!(
+                            "This room ({uid}) has no art. Use .roomimages set <image>."
+                        )),
+                        None => self
+                            .add_system_message("Room id unknown yet — move once, then try again."),
+                    },
+                }
+                self.add_system_message("Usage: .roomimages [on|off|set <image>|clear|list|edit]");
+            }
+            Some("on") | Some("off") => {
+                let target = sub.as_deref() == Some("on");
+                self.config.room_images.enabled = target;
+                self.message_processor.set_room_images_enabled(target);
+                let note = match self.save_config() {
+                    Ok(()) => String::new(),
+                    Err(e) => format!(" (session only: {e})"),
+                };
+                self.add_system_message(&format!(
+                    "Room images {}{note}.",
+                    if target { "on" } else { "off" }
+                ));
+            }
+            Some("edit") => {
+                return Ok(CommandOutcome::Ui(UiAction::RoomImagesEdit));
+            }
+            Some("list") => {
+                let store = self.room_images_store().clone();
+                if store.images.is_empty() {
+                    self.add_system_message("No room art mapped yet.");
+                } else {
+                    self.add_system_message("Room art:");
+                    for entry in &store.images {
+                        let rooms: Vec<String> =
+                            entry.rooms.iter().map(|r| r.to_string()).collect();
+                        self.add_system_message(&format!(
+                            "  {} -> {}",
+                            entry.name,
+                            if rooms.is_empty() {
+                                "(no rooms)".to_string()
+                            } else {
+                                rooms.join(", ")
+                            }
+                        ));
+                    }
+                }
+            }
+            Some("set") => {
+                let Some(image) = parts.get(2) else {
+                    self.add_system_message("Usage: .roomimages set <image>");
+                    return Ok(CommandOutcome::Handled);
+                };
+                let image = image.to_string();
+                let Some(uid) = self.message_processor.current_room_uid() else {
+                    self.add_system_message("Room id unknown yet — move once, then try again.");
+                    return Ok(CommandOutcome::Handled);
+                };
+                if !crate::core::inline_image::contains(&image) {
+                    self.add_system_message(&format!(
+                        "No image named '{image}' in global/images/inline. \
+                         Add the file and run .reload."
+                    ));
+                    return Ok(CommandOutcome::Handled);
+                }
+
+                let mut store = self.room_images_store().clone();
+                // A room belongs to exactly one image: drop it from any other
+                // entry first so `set` MOVES rather than silently duplicating.
+                let moved_from = store
+                    .images
+                    .iter_mut()
+                    .find(|i| i.name != image && i.rooms.contains(&uid))
+                    .map(|i| {
+                        i.rooms.retain(|r| *r != uid);
+                        i.name.clone()
+                    });
+                match store.images.iter_mut().find(|i| i.name == image) {
+                    Some(entry) => {
+                        if !entry.rooms.contains(&uid) {
+                            entry.rooms.push(uid);
+                        }
+                    }
+                    None => store.images.push(crate::config::room_images::RoomImageDef {
+                        name: image.clone(),
+                        rooms: vec![uid],
+                        rows: None,
+                        align: None,
+                        variants: Vec::new(),
+                    }),
+                }
+                if let Some(name) = self
+                    .game_state
+                    .room_name
+                    .clone()
+                    .or_else(|| self.room_subtitle.clone())
+                {
+                    store.names.insert(uid.to_string(), name);
+                }
+                self.commit_room_images(store);
+                match moved_from {
+                    Some(old) => self.add_system_message(&format!(
+                        "Room {uid} moved from '{old}' to '{image}'."
+                    )),
+                    None => self.add_system_message(&format!("Room {uid} now shows '{image}'.")),
+                }
+                if !self.config.room_images.enabled {
+                    self.add_system_message(
+                        "Note: room images are off — turn on with .roomimages on.",
+                    );
+                }
+            }
+            Some("clear") => {
+                let Some(uid) = self.message_processor.current_room_uid() else {
+                    self.add_system_message("Room id unknown yet — move once, then try again.");
+                    return Ok(CommandOutcome::Handled);
+                };
+                let mut store = self.room_images_store().clone();
+                let removed = store
+                    .images
+                    .iter_mut()
+                    .find(|i| i.rooms.contains(&uid))
+                    .map(|i| {
+                        i.rooms.retain(|r| *r != uid);
+                        i.name.clone()
+                    });
+                match removed {
+                    Some(name) => {
+                        store.names.remove(&uid.to_string());
+                        self.commit_room_images(store);
+                        self.add_system_message(&format!("Room {uid} no longer shows '{name}'."));
+                    }
+                    None => self.add_system_message(&format!("Room {uid} has no art mapped.")),
+                }
+            }
+            Some(other) => {
+                self.add_system_message(&format!(
+                    "Unknown .roomimages option '{other}'. \
+                     Usage: .roomimages [on|off|set <image>|clear|list|edit]"
+                ));
+            }
+        }
+        Ok(CommandOutcome::Handled)
+    }
+
+    /// The loaded room-art mappings, loading them on first use.
+    pub fn room_images_store(&mut self) -> &crate::config::room_images::RoomImagesConfig {
+        if self.room_images.is_none() {
+            self.room_images = Some(
+                crate::config::Config::load_room_images(self.config.character.as_deref())
+                    .unwrap_or_default(),
+            );
+        }
+        self.room_images.as_ref().expect("just loaded")
+    }
+
+    /// Persist mappings, republish the lookup index, and keep the in-memory
+    /// copy in sync so the next command sees the change.
+    ///
+    /// The store is the merged global+character view, so it is saved through the
+    /// scope-splitting writer — flattening it into the global file would leak
+    /// character entries there and lose edits to them on the next launch.
+    pub fn commit_room_images(&mut self, store: crate::config::room_images::RoomImagesConfig) {
+        use crate::config::room_images::RoomImageIndex;
+        self.message_processor
+            .set_room_image_index(RoomImageIndex::build(&store));
+        if let Err(e) =
+            crate::config::Config::save_room_images_split(&store, self.config.character.as_deref())
+        {
+            self.add_system_message(&format!("Room art saved to session only: {e}"));
+        }
+        self.room_images = Some(store);
+        // Re-render the room so the change is visible without walking out.
+        self.room_window_dirty = true;
+    }
 }
 
 /// Parsed `.jinx` flags, split from the positional args.
@@ -2484,6 +3601,49 @@ fn parse_jinx_flags(args: &[String]) -> Result<(JinxFlags, Vec<&str>), String> {
         }
     }
     Ok((flags, pos))
+}
+
+/// Split `install`/`update` positionals into `(category, name)`.
+///
+/// Asset names are not unique across categories — a `stealthblue` compass
+/// set and a `stealthblue.vellumpack` skin both exist — so the category can
+/// be given as its own word: `.jinx install compass stealthblue`. Two
+/// positionals means category-then-name; one means a bare name, which
+/// resolution accepts when it's unambiguous and rejects (listing the
+/// choices) when it isn't.
+///
+/// A free function so it's unit-testable without an `AppCore`.
+fn jinx_install_target(pos: &[&str]) -> Option<(Option<String>, String)> {
+    match (pos.get(1), pos.get(2)) {
+        (Some(category), Some(name)) => Some((Some(category.to_string()), name.to_string())),
+        (Some(name), None) => Some((None, name.to_string())),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod jinx_install_target_tests {
+    use super::jinx_install_target;
+
+    #[test]
+    fn splits_category_and_name() {
+        // `.jinx install compass stealthblue` — category then name.
+        let pos = ["install", "compass", "stealthblue"];
+        assert_eq!(
+            jinx_install_target(&pos),
+            Some((Some("compass".to_string()), "stealthblue".to_string()))
+        );
+
+        // A bare name stays a bare name; resolution decides if it's ambiguous.
+        let pos = ["install", "stealthblue"];
+        assert_eq!(
+            jinx_install_target(&pos),
+            Some((None, "stealthblue".to_string()))
+        );
+
+        // `.jinx install` alone has no target — the caller prints usage.
+        assert_eq!(jinx_install_target(&["install"]), None);
+    }
 }
 
 #[cfg(test)]
@@ -2556,7 +3716,9 @@ mod command_echo_tests {
         if let WindowContent::Text(content) = &mut main_window.content {
             content.streams = vec!["main".to_string()];
         }
-        core.ui_state.windows.insert("main".to_string(), main_window);
+        core.ui_state
+            .windows
+            .insert("main".to_string(), main_window);
         core.message_processor
             .update_text_stream_subscribers(&core.ui_state);
 
@@ -2591,23 +3753,138 @@ mod portal_tests {
     use crate::core::state::RoomObject;
 
     #[test]
-    fn candidates_skip_compass_and_procs_and_dupes() {
-        let wayto: Vec<String> = [
-            "north",
-            "sw",
-            "go door",
-            "go door", // second edge through the same door
-            "climb stair",
-            ";e StringProc stuff",
-            "Out",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    fn candidates_skip_compass_dedupe_and_surface_procs_by_movement() {
+        // A room whose edges mix cardinals, string portals, and StringProc
+        // edges. Compass words are excluded; a transpilable proc edge appears
+        // by its movement label ("climb footpath"); an un-interpretable proc
+        // edge is STILL listed, labeled by where it goes.
+        let db = crate::core::mapdb::MapDb::from_json(
+            r#"[
+                {"id": 1, "uid": [9000001], "location": "T", "title": ["[Road]"],
+                 "wayto": {
+                    "2": "north",
+                    "3": "go door",
+                    "4": "climb stair",
+                    "5": ";e empty_hands; move 'climb footpath'; fill_hands",
+                    "6": ";e some_unparseable_confluence_thing"
+                 },
+                 "timeto": {"2": 0.2, "3": 0.2, "4": 0.2, "5": 0.2, "6": 0.2},
+                 "paths": ""},
+                {"id": 2, "uid": [9000002], "location": "T", "title": ["[N]"],
+                 "wayto": {"1": "south"}, "timeto": {"1": 0.2}, "paths": ""},
+                {"id": 6, "uid": [9000006], "location": "T",
+                 "title": ["[Vornavis, Wooded Plains]"],
+                 "wayto": {"1": "out"}, "timeto": {"1": 0.2}, "paths": ""}
+            ]"#,
+        )
+        .unwrap();
+        let room = db.room(1).unwrap();
+        let got = portal_candidates(room, &db);
         assert_eq!(
-            portal_candidates(wayto.iter()),
-            vec!["go door".to_string(), "climb stair".to_string()]
+            got,
+            vec![
+                PortalCandidate {
+                    label: "go door".into(),
+                    command: "go door".into()
+                },
+                PortalCandidate {
+                    label: "climb stair".into(),
+                    command: "climb stair".into()
+                },
+                // The proc footpath shows its movement, runs .go2 to room 5.
+                PortalCandidate {
+                    label: "climb footpath".into(),
+                    command: ".go2 5".into()
+                },
+                // The un-interpretable proc is a REAL exit the router can plan
+                // through, so it stays listed - named by its destination.
+                PortalCandidate {
+                    label: "[Vornavis, Wooded Plains]".into(),
+                    command: ".go2 6".into(),
+                },
+            ],
+            "compass excluded, string edges verbatim, proc edges by movement or destination"
         );
+    }
+
+    #[test]
+    fn untranspilable_proc_edge_to_an_unknown_room_still_lists() {
+        // Same rescue when the destination isn't in the mapdb either: the edge
+        // is still walkable via .go2, so it must not vanish from .portal.
+        let db = crate::core::mapdb::MapDb::from_json(
+            r#"[
+                {"id": 1, "uid": [9000001], "location": "T", "title": ["[Road]"],
+                 "wayto": {"7": ";e some_unparseable_confluence_thing"},
+                 "timeto": {"7": 0.2}, "paths": ""}
+            ]"#,
+        )
+        .unwrap();
+        let got = portal_candidates(db.room(1).unwrap(), &db);
+        assert_eq!(
+            got,
+            vec![PortalCandidate {
+                label: "room 7".into(),
+                command: ".go2 7".into()
+            }],
+            "falls back to the bare room id rather than dropping the exit"
+        );
+    }
+
+    /// Keep-open `.quit` (desktop default): first `.quit` while connected
+    /// detaches (flag for the runtime) and keeps the app running; a second
+    /// `.quit` — now disconnected — exits; `.exit` always exits.
+    #[test]
+    fn quit_keeps_window_open_then_second_quit_exits() {
+        let mut core = AppCore::new_for_test();
+        core.detach_quit_supported = true;
+        core.game_state.connected = true;
+        assert!(core.config.ui.keep_open_on_quit, "keep-open is the default");
+
+        core.send_command(".quit".to_string());
+        assert!(core.disconnect_requested, "first .quit requests detach");
+        assert!(core.running, "app stays up after first .quit");
+
+        // Runtime drained the request and closed the socket.
+        core.disconnect_requested = false;
+        core.game_state.connected = false;
+
+        core.send_command(".quit".to_string());
+        assert!(!core.running, "second .quit exits");
+    }
+
+    #[test]
+    fn exit_always_exits_even_while_connected() {
+        let mut core = AppCore::new_for_test();
+        core.detach_quit_supported = true;
+        core.game_state.connected = true;
+        core.send_command(".exit".to_string());
+        assert!(!core.running);
+        assert!(!core.disconnect_requested);
+    }
+
+    /// Toggle off restores the old behavior: `.quit` closes immediately.
+    #[test]
+    fn quit_exits_immediately_when_keep_open_disabled() {
+        let mut core = AppCore::new_for_test();
+        core.detach_quit_supported = true;
+        core.game_state.connected = true;
+        core.config.ui.keep_open_on_quit = false;
+        core.send_command(".quit".to_string());
+        assert!(!core.running);
+        assert!(!core.disconnect_requested);
+    }
+
+    /// Frontends that don't drain disconnect_requested (headless/web) keep
+    /// today's `.quit` semantics — otherwise a phone `.quit` would set a flag
+    /// nobody reads and become a no-op.
+    #[test]
+    fn quit_exits_when_frontend_lacks_detach_support() {
+        let mut core = AppCore::new_for_test();
+        core.game_state.connected = true;
+        assert!(!core.detach_quit_supported, "headless default");
+        core.send_command(".quit".to_string());
+        assert!(!core.running);
+        assert!(!core.disconnect_requested);
     }
 
     #[test]
@@ -2632,6 +3909,55 @@ mod portal_tests {
     fn no_candidates_reports_and_returns_none() {
         let mut core = AppCore::new_for_test();
         assert_eq!(core.handle_portal_command(&[]), None);
+    }
+
+    #[test]
+    fn go2_reload_drops_and_rekicks_the_mapdb() {
+        let mut core = AppCore::new_for_test();
+        core.map.set_mapdb_for_test(
+            crate::core::mapdb::MapDb::from_json(
+                r#"[{"id": 1, "uid": [9000001], "location": "T", "title": ["[A]"],
+                     "wayto": {}, "timeto": {}, "paths": ""}]"#,
+            )
+            .unwrap(),
+        );
+        assert!(core.map.mapdb().is_some());
+        core.handle_go2(&["reload".to_string()]);
+        // With no configured source, reload drops the (test-injected) db and
+        // finds nothing to load — proving it re-kicked rather than no-oped.
+        assert!(core.map.mapdb().is_none(), "reload dropped the db");
+    }
+
+    #[test]
+    fn go2_targets_lists_reachable_tagged_destinations_nearest_first() {
+        let mut core = AppCore::new_for_test();
+        // From room 1: a near bank (0.2) and a far pawnshop (5.0).
+        core.map.set_mapdb_for_test(
+            crate::core::mapdb::MapDb::from_json(
+                r#"[
+                    {"id": 1, "uid": [9000001], "location": "Town", "title": ["[Square]"],
+                     "wayto": {"2": "east", "3": "west"}, "timeto": {"2": 0.2, "3": 5.0},
+                     "paths": ""},
+                    {"id": 2, "uid": [9000002], "location": "Town", "title": ["[Bank]"],
+                     "tags": ["bank"], "wayto": {"1": "west"}, "timeto": {"1": 0.2}, "paths": ""},
+                    {"id": 3, "uid": [9000003], "location": "Town", "title": ["[Pawnshop]"],
+                     "tags": ["pawnshop"], "wayto": {"1": "east"}, "timeto": {"1": 5.0},
+                     "paths": ""}
+                ]"#,
+            )
+            .unwrap(),
+        );
+        core.map.current_room_id = Some(1);
+
+        let dir = core.go2_target_directory();
+        let tags: Vec<&str> = dir.iter().map(|(t, _, _)| t.as_str()).collect();
+        assert!(tags.contains(&"bank"), "lists the bank: {tags:?}");
+        assert!(tags.contains(&"pawnshop"), "lists the pawnshop: {tags:?}");
+        // Bank (0.2) is nearer than pawnshop (5.0), so it lists first.
+        let bank_i = tags.iter().position(|t| *t == "bank").unwrap();
+        let pawn_i = tags.iter().position(|t| *t == "pawnshop").unwrap();
+        assert!(bank_i < pawn_i, "nearest first: {tags:?}");
+        assert_eq!(dir[bank_i].1, 2, "bank resolves to room 2");
     }
 
     #[test]
@@ -2669,7 +3995,10 @@ mod portal_tests {
         assert_eq!(slices[0].command, "go door");
         assert!(!slices[0].is_folder());
 
-        assert_eq!(core.wheel_pick_command("portals", &[1]), Some("go arch".into()));
+        assert_eq!(
+            core.wheel_pick_command("portals", &[1]),
+            Some("go arch".into())
+        );
         // Flat wheel: folder paths and out-of-range indexes resolve to
         // nothing.
         assert_eq!(core.wheel_slices("portals", &[0]), None);
@@ -2685,7 +4014,10 @@ mod portal_tests {
                 ..Default::default()
             }],
         );
-        assert_eq!(core.wheel_pick_command("spells", &[0]), Some("prep 101".into()));
+        assert_eq!(
+            core.wheel_pick_command("spells", &[0]),
+            Some("prep 101".into())
+        );
     }
 
     #[test]
@@ -2705,7 +4037,11 @@ mod portal_tests {
         ];
         // Ambiguous with no pick: opens the local picker menu, sends nothing.
         assert_eq!(core.handle_portal_command(&[]), None);
-        let menu = core.ui_state.popup_menu.as_ref().expect("portal picker menu");
+        let menu = core
+            .ui_state
+            .popup_menu
+            .as_ref()
+            .expect("portal picker menu");
         assert_eq!(menu.get_items().len(), 2);
         assert_eq!(menu.get_items()[0].command, "go door");
         assert_eq!(
@@ -2731,8 +4067,29 @@ mod portal_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{sleep_segment_seconds, split_sleep_macro};
+    use super::{command_rest, sleep_segment_seconds, split_sleep_macro};
     use std::time::Duration;
+
+    #[test]
+    fn command_rest_slices_past_the_command_word_not_a_substring_match() {
+        // The bug: `command.find("test")` matched inside ".testline" itself, so
+        // `.testline test rat` injected "testline test rat". command_rest
+        // slices past the word.
+        assert_eq!(
+            command_rest(".testline test rat appears"),
+            Some("test rat appears")
+        );
+        assert_eq!(command_rest(".testline line two"), Some("line two"));
+        assert_eq!(command_rest(".testline t"), Some("t"));
+        // Leading/interior arguments kept verbatim (no trimming of the rest).
+        assert_eq!(
+            command_rest(".testline  double space"),
+            Some(" double space")
+        );
+        // No argument.
+        assert_eq!(command_rest(".testline"), None);
+        assert_eq!(command_rest(".testline "), None);
+    }
 
     #[test]
     fn sleep_segments_parse_seconds() {
@@ -2740,7 +4097,7 @@ mod tests {
         assert_eq!(sleep_segment_seconds("s0.1"), Some(0.1));
         assert_eq!(sleep_segment_seconds(" s3.2 "), Some(3.2)); // spaces ok
         assert_eq!(sleep_segment_seconds("s90"), Some(90.0)); // no max
-        // Game commands stay game commands.
+                                                              // Game commands stay game commands.
         assert_eq!(sleep_segment_seconds("s"), None); // south
         assert_eq!(sleep_segment_seconds("sw"), None);
         assert_eq!(sleep_segment_seconds("stance defensive"), None);
@@ -2866,6 +4223,15 @@ mod tests {
                 cmd_str
             );
         }
+    }
+
+    #[test]
+    fn percent_encode_query_keeps_unreserved_and_escapes_rest() {
+        // Plain GemStone names pass through untouched.
+        assert_eq!(super::percent_encode_query("Rysk"), "Rysk");
+        // Spaces and punctuation in a session label are escaped.
+        assert_eq!(super::percent_encode_query("Ma Roon"), "Ma%20Roon");
+        assert_eq!(super::percent_encode_query("a&b=c"), "a%26b%3Dc");
     }
 
     #[test]
@@ -3101,9 +4467,15 @@ mod tests {
             (".gonew", UiAction::NextUnread),
             (".nextunread", UiAction::NextUnread),
             (".settings", UiAction::Settings),
-            (".editwindow main", UiAction::EditWindow(Some("main".into()))),
+            (
+                ".editwindow main",
+                UiAction::EditWindow(Some("main".into())),
+            ),
             (".editwindow", UiAction::EditWindow(None)),
-            (".hidewindow main", UiAction::HideWindow(Some("main".into()))),
+            (
+                ".hidewindow main",
+                UiAction::HideWindow(Some("main".into())),
+            ),
             (".hidewindow", UiAction::HideWindow(None)),
             (".hidewin main", UiAction::HideWindow(Some("main".into()))),
             (".addwindow", UiAction::AddWindowPicker),
@@ -3114,6 +4486,7 @@ mod tests {
             (".webui off", UiAction::WebUiOff),
             (".webui bigshot", UiAction::WebUiOpen("bigshot".into())),
             (".sorter edit", UiAction::SorterEdit),
+            (".reconnect", UiAction::Reconnect),
         ];
         for (command, expected) in cases {
             assert_eq!(
@@ -3298,7 +4671,11 @@ mod foreach_tests {
         use crate::core::game_objects::GameItem;
         let mut core = AppCore::new_for_test();
         let objects = &mut core.game_state.objects;
-        objects.register_container("77".to_string(), "Bandolier".to_string(), Some("#77".to_string()));
+        objects.register_container(
+            "77".to_string(),
+            "Bandolier".to_string(),
+            Some("#77".to_string()),
+        );
         objects.add_container_item("77", GameItem::new("101", "crystal", "quartz crystal"));
         objects.add_container_item("77", GameItem::new("102", "sword", "slim short sword"));
         core
@@ -3354,8 +4731,7 @@ mod foreach_tests {
                 "My Shroud".to_string(),
                 Some("#225766691".to_string()),
             );
-            objects
-                .add_container_item("stow", GameItem::new("333", "crystal", "quartz crystal"));
+            objects.add_container_item("stow", GameItem::new("333", "crystal", "quartz crystal"));
         }
         // 'container' must substitute to the object id, never "#stow".
         let _ = core.handle_dot_command(".foreach gem in shroud; put item in container");
@@ -3400,9 +4776,16 @@ mod foreach_tests {
         let mut core = AppCore::new_for_test();
         {
             let o = &mut core.game_state.objects;
-            o.register_container("77".to_string(), "Bandolier".to_string(), Some("#77".to_string()));
+            o.register_container(
+                "77".to_string(),
+                "Bandolier".to_string(),
+                Some("#77".to_string()),
+            );
             o.add_container_item("77", GameItem::new("101", "crystal", "quartz crystal"));
-            o.add_container_item("77", GameItem::new("102", "crystal", "smoky quartz crystal"));
+            o.add_container_item(
+                "77",
+                GameItem::new("102", "crystal", "smoky quartz crystal"),
+            );
         }
 
         // Status unknown → the filter triggers an INVENTORY FULL scan and
@@ -3414,11 +4797,17 @@ mod foreach_tests {
         // Simulate the scan result landing on the registry.
         core.game_state.objects.set_status(
             "101".to_string(),
-            ItemStatus { marked: Some(true), registered: Some(false) },
+            ItemStatus {
+                marked: Some(true),
+                registered: Some(false),
+            },
         );
         core.game_state.objects.set_status(
             "102".to_string(),
-            ItemStatus { marked: Some(false), registered: Some(false) },
+            ItemStatus {
+                marked: Some(false),
+                registered: Some(false),
+            },
         );
 
         // Re-run: now status is known, only the marked gem runs.
@@ -3428,14 +4817,233 @@ mod foreach_tests {
     }
 
     #[test]
+    fn emptyhands_stows_then_fillhands_replays() {
+        use crate::core::game_objects::{GameItem, Hand};
+        let mut core = core_with_bandolier();
+        core.game_state.objects.set_hand(
+            Hand::Right,
+            Some(GameItem::new("777", "sword", "a short sword")),
+        );
+
+        let _ = core.handle_dot_command(".emptyhands");
+        assert!(core.hand_stash.is_some());
+        core.tick_hand_stash();
+        let sent = core.take_outbound();
+        assert_eq!(sent.len(), 1, "one stow command for the held item");
+        assert!(
+            sent[0].contains("#777"),
+            "targets the held item: {}",
+            sent[0]
+        );
+
+        // The hand clearing confirms the stow; the task finishes and the
+        // stack remembers the item for .fillhands.
+        core.game_state.objects.set_hand(Hand::Right, None);
+        core.tick_hand_stash();
+        assert!(core.hand_stash.is_none(), "empty finished");
+        assert_eq!(core.hand_stash_stack.len(), 1);
+
+        let _ = core.handle_dot_command(".fillhands");
+        assert!(core.hand_stash.is_some());
+        core.tick_hand_stash();
+        let sent = core.take_outbound();
+        assert_eq!(sent, vec!["get #777".to_string()]);
+
+        // Item back in hand completes the fill and clears the memory.
+        core.game_state.objects.set_hand(
+            Hand::Right,
+            Some(GameItem::new("777", "sword", "a short sword")),
+        );
+        core.tick_hand_stash();
+        assert!(core.hand_stash.is_none(), "fill finished");
+        assert!(core.hand_stash_stack.is_empty());
+
+        // Nothing remembered now: .fillhands refuses without starting.
+        let _ = core.handle_dot_command(".fillhands");
+        assert!(core.hand_stash.is_none());
+    }
+
+    #[test]
     fn foreach_rejects_unknown_container_and_dry_runs() {
         let mut core = core_with_bandolier();
         let _ = core.handle_dot_command(".foreach gem in knapsack; sell item");
-        assert!(!core.foreach.is_running(), "unknown container must not start");
+        assert!(
+            !core.foreach.is_running(),
+            "unknown container must not start"
+        );
 
         // Dry run (no commands) lists matches without starting anything.
         let _ = core.handle_dot_command(".foreach in bandolier");
         assert!(!core.foreach.is_running());
         assert!(core.take_outbound().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod room_images_command_tests {
+    use crate::core::AppCore;
+    use crate::data::{CommandOutcome, UiAction};
+
+    /// Guards a test: holds the registry + config-dir locks and redirects
+    /// VELLUM_FE_DIR to a scratch dir. Without the redirect these tests
+    /// WRITE ROOM MAPPINGS INTO THE USER'S REAL ~/.vellum-fe.
+    struct ArtTestEnv {
+        _art: std::sync::MutexGuard<'static, ()>,
+        _dir_lock: std::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Drop for ArtTestEnv {
+        fn drop(&mut self) {
+            std::env::remove_var("VELLUM_FE_DIR");
+        }
+    }
+
+    /// Install one image in the pool so `.roomimages set` accepts it.
+    fn install_art(name: &str) -> ArtTestEnv {
+        use crate::core::custom_emoji::{CustomEmoji, CustomEmojiRegistry, EmojiFormat};
+        let guard = crate::core::inline_image::TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir_lock = crate::config::VELLUM_FE_DIR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::env::set_var("VELLUM_FE_DIR", dir.path());
+        let mut registry = CustomEmojiRegistry::default();
+        registry.insert_for_test(CustomEmoji {
+            name: name.to_string(),
+            path: std::path::PathBuf::from(format!("{name}.png")),
+            format: EmojiFormat::Png,
+        });
+        crate::core::inline_image::set_for_test(registry);
+        ArtTestEnv {
+            _art: guard,
+            _dir_lock: dir_lock,
+            _dir: dir,
+        }
+    }
+
+    /// Put the core "in" a room the way <nav rm=> does.
+    fn enter(core: &mut AppCore, uid: &str) {
+        core.message_processor.process_element(
+            &crate::parser::ParsedElement::RoomId {
+                id: uid.to_string(),
+            },
+            &mut core.game_state,
+            &mut core.ui_state,
+            &mut core.room_components,
+            &mut core.current_room_component,
+            &mut core.room_window_dirty,
+            &mut core.nav_room_id,
+            &mut core.lich_room_id,
+            &mut core.room_subtitle,
+            None,
+        );
+    }
+
+    fn mapped_rooms(core: &mut AppCore, image: &str) -> Vec<u64> {
+        core.room_images_store()
+            .images
+            .iter()
+            .find(|i| i.name == image)
+            .map(|i| i.rooms.clone())
+            .unwrap_or_default()
+    }
+
+    /// `.roomimages set` maps the room the character is standing in, so the
+    /// user never types a uid.
+    #[test]
+    fn set_maps_the_current_room() {
+        let _guard = install_art("pier");
+        let mut core = AppCore::new_for_test();
+        enter(&mut core, "7118245");
+
+        let _ = core.send_command(".roomimages set pier".to_string());
+        assert_eq!(mapped_rooms(&mut core, "pier"), vec![7118245]);
+    }
+
+    /// Setting a room that already belongs to another image MOVES it, rather
+    /// than leaving a duplicate the format would permit but the loader would
+    /// have to arbitrate.
+    #[test]
+    fn set_moves_a_room_between_images() {
+        let _guard = install_art("pier");
+        let mut core = AppCore::new_for_test();
+        enter(&mut core, "7118245");
+        let _ = core.send_command(".roomimages set pier".to_string());
+
+        // A second image, also installed.
+        {
+            use crate::core::custom_emoji::{CustomEmoji, CustomEmojiRegistry, EmojiFormat};
+            let mut registry = CustomEmojiRegistry::default();
+            for name in ["pier", "dock"] {
+                registry.insert_for_test(CustomEmoji {
+                    name: name.into(),
+                    path: std::path::PathBuf::from(format!("{name}.png")),
+                    format: EmojiFormat::Png,
+                });
+            }
+            crate::core::inline_image::set_for_test(registry);
+        }
+        let _ = core.send_command(".roomimages set dock".to_string());
+
+        assert_eq!(mapped_rooms(&mut core, "dock"), vec![7118245]);
+        assert!(
+            mapped_rooms(&mut core, "pier").is_empty(),
+            "the room must not stay mapped to both images"
+        );
+    }
+
+    /// `.roomimages clear` unmaps the current room.
+    #[test]
+    fn clear_unmaps_the_current_room() {
+        let _guard = install_art("pier");
+        let mut core = AppCore::new_for_test();
+        enter(&mut core, "7118245");
+        let _ = core.send_command(".roomimages set pier".to_string());
+        let _ = core.send_command(".roomimages clear".to_string());
+        assert!(mapped_rooms(&mut core, "pier").is_empty());
+    }
+
+    /// Naming art that isn't installed is refused with a message rather than
+    /// writing a mapping that could never render.
+    #[test]
+    fn set_refuses_an_uninstalled_image() {
+        let _guard = install_art("pier");
+        let mut core = AppCore::new_for_test();
+        enter(&mut core, "7118245");
+        let _ = core.send_command(".roomimages set nope".to_string());
+        assert!(mapped_rooms(&mut core, "nope").is_empty());
+    }
+
+    /// Before any <nav rm=>, the client does not know where it is; `set` must
+    /// say so instead of mapping room 0 or panicking.
+    #[test]
+    fn set_without_a_known_room_is_refused() {
+        let _guard = install_art("pier");
+        let mut core = AppCore::new_for_test();
+        let _ = core.send_command(".roomimages set pier".to_string());
+        assert!(mapped_rooms(&mut core, "pier").is_empty());
+    }
+
+    #[test]
+    fn toggle_flips_the_setting() {
+        let _guard = install_art("pier");
+        let mut core = AppCore::new_for_test();
+        assert!(!core.config.room_images.enabled, "off by default");
+        let _ = core.send_command(".roomimages on".to_string());
+        assert!(core.config.room_images.enabled);
+        let _ = core.send_command(".roomimages off".to_string());
+        assert!(!core.config.room_images.enabled);
+    }
+
+    #[test]
+    fn edit_returns_its_ui_action() {
+        let mut core = AppCore::new_for_test();
+        let outcome = core
+            .send_command(".roomimages edit".to_string())
+            .expect("command should not error");
+        assert_eq!(outcome, CommandOutcome::Ui(UiAction::RoomImagesEdit));
     }
 }

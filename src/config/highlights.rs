@@ -18,6 +18,142 @@ impl Default for RedirectMode {
     }
 }
 
+/// Where an alert overlay is pinned on the main viewport. A 9-grid anchor
+/// keeps authored packs resolution-independent: the same pack lands sensibly
+/// on a 1080p laptop and an ultrawide. Screen-anchored is the v1 model;
+/// window-anchored overlays are deliberately deferred (they need
+/// hidden/closed/detached fallback rules that have no customer yet).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertAnchor {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    #[default]
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+/// Presentation + discipline for one alert. Attached to a `HighlightPattern`,
+/// so alerts inherit the whole highlight system: the same editors, the same
+/// per-stream filtering, the same fast-parse matching path. No new trigger
+/// infrastructure exists or should exist.
+///
+/// Every presentation field is optional and they compose: an alert may show a
+/// banner AND art AND a flash. An alert with no presentation at all is inert
+/// (and rejected by the editor) rather than an error.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AlertSpec {
+    /// Stable identity for cooldown state and (later) timer `cancels`
+    /// references and pack-update diffing. Falls back to the pattern text
+    /// when absent, which is stable enough for cooldowns but changes if the
+    /// user edits the pattern — hence the explicit id for authored packs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+
+    /// Banner text shown at the anchor. Supports `$1`-style capture groups
+    /// expanded from the triggering match, so "%s is casting" style alerts
+    /// can name the caster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
+    /// Banner foreground/background color names (same palette as highlights).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner_fg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner_bg: Option<String>,
+
+    /// Image played once at the anchor. Any decodable format: a static PNG is
+    /// simply a one-frame animation and takes the decoder's static path, so
+    /// "icon popup" and "animated flourish" are the same field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub art: Option<String>,
+
+    /// Viewport-edge tint pulse color. Photosensitivity-sensitive: always
+    /// scaled by the global intensity ceiling and killable outright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flash: Option<String>,
+
+    /// Where on the viewport this alert is pinned.
+    #[serde(default, skip_serializing_if = "is_default_anchor")]
+    pub anchor: AlertAnchor,
+    /// Pixel nudge from the anchor point, `(x, y)`, +y down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<(f32, f32)>,
+
+    /// Seconds on screen before auto-dismiss. Alerts ALWAYS expire; there is
+    /// no infinite alert, because a stuck overlay over combat prose is
+    /// unrecoverable without a config edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f32>,
+
+    /// Minimum seconds between fires of this rule. Anti-spam is the product:
+    /// a heavy-scroll Reim pull must not machine-gun one rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown: Option<f32>,
+
+    /// Higher wins when the concurrent cap evicts. Carried in v1 but not yet
+    /// consulted (eviction is oldest-first); present now because retrofitting
+    /// a field into already-authored TOML is far costlier than reserving it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+
+    /// Game-state gate. When present WITHOUT a pattern, this alert is
+    /// condition-driven: it fires once on the false->true transition ("health
+    /// crossed 30%"), stays silent while it remains true, and re-arms when it
+    /// clears. Level-triggered firing would repaint the warning every frame,
+    /// which is why the engine is edge-triggered by construction.
+    ///
+    /// Evaluated in core once per frame, never in a render path — a condition
+    /// evaluated while painting fires twice on a detached viewport and cannot
+    /// reach the phone bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<crate::config::Condition>,
+
+    /// Seconds the gate must stay continuously FALSE before this rule may
+    /// fire again. The anti-flap guard: a vital hovering on its threshold
+    /// (29/31/29%) would otherwise machine-gun the screen. Defaults to
+    /// `DEFAULT_REARM_SECS`; 0 means re-arm the instant it clears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rearm: Option<f32>,
+
+    /// Start a countdown bar in the Timers window when this fires. The bar is
+    /// an ordinary `ActiveEffect` with an absolute `expires_at`, so it drains
+    /// smoothly and reads HH:MM:SS with no new rendering code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<AlertTimer>,
+
+    /// Timer ids this rule cancels when it fires. The counterpart to `timer`:
+    /// "the boss died" must be able to stop "boss cast in 12s", because a
+    /// countdown still running for something already over is a lie on screen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancels: Vec<String>,
+}
+
+/// A countdown bar started by an alert.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertTimer {
+    /// Stable id, used by `cancels` and to restart rather than duplicate a
+    /// bar that is already running. Defaults to the alert's own id when
+    /// absent — a rule that starts a timer usually IS that timer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Text shown on the bar.
+    pub label: String,
+    /// How long the bar runs, in seconds.
+    pub duration: f32,
+    /// Bar fill color; falls back to the widget accent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+fn is_default_anchor(anchor: &AlertAnchor) -> bool {
+    *anchor == AlertAnchor::default()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HighlightPattern {
     pub pattern: String,
@@ -31,6 +167,13 @@ pub struct HighlightPattern {
     pub color_entire_line: bool, // If true, apply colors to entire line, not just matched text
     #[serde(default, skip_serializing_if = "is_false")]
     pub fast_parse: bool, // If true, split pattern on | and use Aho-Corasick for literal matching
+    /// Match without regard to case. Applies to BOTH rule kinds: literal
+    /// (`fast_parse`) rules join a second, case-insensitive Aho-Corasick
+    /// automaton, and regex rules compile with the `i` flag. Default false,
+    /// so every existing rule keeps its exact current behavior — including
+    /// regexes that already carry an inline `(?i)`, which still works.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub case_insensitive: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<String>, // Sound file to play when pattern matches
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,6 +202,8 @@ pub struct HighlightPattern {
     pub status_duration: Option<f32>, // Seconds until the set status auto-clears; None = until cleared
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clear_status: Option<String>, // Custom status id to deactivate on match
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<AlertSpec>, // Overlay alert (banner/art/flash) to raise on match
 
     // Performance optimization: cache compiled regex (not serialized)
     #[serde(skip)]
@@ -149,27 +294,97 @@ use HlFrontend::*;
 /// character) is editor routing, not a struct field, so it is tracked by
 /// each editor but not catalogued here.
 pub const HIGHLIGHT_FIELDS: &[HlFieldDef] = &[
-    HlFieldDef { name: "pattern", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "fg", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "bg", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "bold", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "color_entire_line", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "fast_parse", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "sound", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "sound_volume", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "rumble", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "category", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "squelch", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "silent_prompt", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "redirect_to", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "redirect_mode", applies_to: &[Tui, Gui, Web] },
+    HlFieldDef {
+        name: "pattern",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "fg",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "bg",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "bold",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "color_entire_line",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "fast_parse",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "sound",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "sound_volume",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "rumble",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "category",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "squelch",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "silent_prompt",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "redirect_to",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "redirect_mode",
+        applies_to: &[Tui, Gui, Web],
+    },
     // Custom-status actions (all three editors since 2026-07-31).
-    HlFieldDef { name: "set_status", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "status_duration", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "clear_status", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "replace", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "stream", applies_to: &[Tui, Gui, Web] },
-    HlFieldDef { name: "window", applies_to: &[Tui, Gui, Web] },
+    HlFieldDef {
+        name: "set_status",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "status_duration",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "clear_status",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "replace",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "stream",
+        applies_to: &[Tui, Gui, Web],
+    },
+    HlFieldDef {
+        name: "window",
+        applies_to: &[Tui, Gui, Web],
+    },
+    // Overlay alerts (2026-08-11; TUI form fields 2026-08-13). The TUI edits
+    // the subset its renderer shows (banner/colors/flash/anchor/duration/
+    // cooldown) and preserves the rest via merge; the GUI edits everything.
+    // Web stays out: the phone RECEIVES alerts (delta + DOM overlay) but its
+    // highlight form doesn't author them yet — this catalog tracks
+    // editability, not rendering.
+    HlFieldDef {
+        name: "alert",
+        applies_to: &[Tui, Gui],
+    },
 ];
 
 /// Deliberate coverage gaps, each with a reason. A `(field, frontend)`
@@ -207,19 +422,53 @@ pub fn highlight_web_fields() -> Vec<&'static str> {
 
 /// Fields edited by the TUI highlight form (`frontend/tui/highlight_form.rs`).
 pub const HL_TUI_COVERED: &[&str] = &[
-    "pattern", "fg", "bg", "bold", "color_entire_line", "fast_parse", "sound",
-    "sound_volume", "rumble", "category", "squelch", "silent_prompt",
-    "redirect_to", "redirect_mode", "replace", "stream", "window",
-    "set_status", "status_duration", "clear_status",
+    "pattern",
+    "fg",
+    "bg",
+    "bold",
+    "color_entire_line",
+    "fast_parse",
+    "sound",
+    "sound_volume",
+    "rumble",
+    "category",
+    "squelch",
+    "silent_prompt",
+    "redirect_to",
+    "redirect_mode",
+    "replace",
+    "stream",
+    "window",
+    "set_status",
+    "status_duration",
+    "clear_status",
+    "alert",
 ];
 
 /// Fields edited by the GUI highlight editor
 /// (`frontend/gui/app/editors/highlights.rs`).
 pub const HL_GUI_COVERED: &[&str] = &[
-    "pattern", "fg", "bg", "bold", "color_entire_line", "fast_parse", "sound",
-    "sound_volume", "rumble", "category", "squelch", "silent_prompt",
-    "redirect_to", "redirect_mode", "replace", "stream", "window",
-    "set_status", "status_duration", "clear_status",
+    "pattern",
+    "fg",
+    "bg",
+    "bold",
+    "color_entire_line",
+    "fast_parse",
+    "sound",
+    "sound_volume",
+    "rumble",
+    "category",
+    "squelch",
+    "silent_prompt",
+    "redirect_to",
+    "redirect_mode",
+    "replace",
+    "stream",
+    "window",
+    "set_status",
+    "status_duration",
+    "clear_status",
+    "alert",
 ];
 
 /// Fields edited by the web/phone highlight form
@@ -227,10 +476,26 @@ pub const HL_GUI_COVERED: &[&str] = &[
 /// is cross-checked against the embedded app.js by
 /// `web_highlight_manifest_matches_app_js`.
 pub const HL_WEB_COVERED: &[&str] = &[
-    "pattern", "fg", "bg", "bold", "color_entire_line", "fast_parse", "sound",
-    "sound_volume", "rumble", "category", "squelch", "silent_prompt",
-    "redirect_to", "redirect_mode", "replace", "stream", "window",
-    "set_status", "status_duration", "clear_status",
+    "pattern",
+    "fg",
+    "bg",
+    "bold",
+    "color_entire_line",
+    "fast_parse",
+    "sound",
+    "sound_volume",
+    "rumble",
+    "category",
+    "squelch",
+    "silent_prompt",
+    "redirect_to",
+    "redirect_mode",
+    "replace",
+    "stream",
+    "window",
+    "set_status",
+    "status_duration",
+    "clear_status",
 ];
 
 /// The DOM element id the web form uses for a given catalog field, so the
@@ -303,6 +568,24 @@ impl Config {
             highlights = toml::from_str(DEFAULT_HIGHLIGHTS).unwrap_or_default();
         }
 
+        // Enabled alert packs merge in AFTER personal rules. Pack rule names
+        // are namespaced (`pack:<pack>/<rule>`), so this can never overwrite
+        // something the user wrote — and unapproved packs arrive with their
+        // replace/redirect powers already stripped.
+        // Scope is applied later by `rearm_alert_packs` once the current room
+        // is known; at load time nothing is known about location, so packs
+        // start unscoped-armed and the first room sync narrows them.
+        let packs = Self::load_alert_packs();
+        if !packs.is_empty() {
+            let approvals = Self::load_alertpack_approvals();
+            Self::merge_alert_packs(
+                &mut highlights,
+                &packs,
+                &approvals,
+                &crate::config::RoomScope::default(),
+            );
+        }
+
         // Compile all regex patterns for performance
         Self::compile_highlight_patterns(&mut highlights);
 
@@ -312,9 +595,23 @@ impl Config {
     /// Compile regex patterns for all highlights (performance optimization)
     pub fn compile_highlight_patterns(highlights: &mut HashMap<String, HighlightPattern>) {
         for (name, pattern) in highlights.iter_mut() {
+            // A condition-driven alert has no pattern at all. An empty regex
+            // is valid and matches EVERY line, so compiling one would turn a
+            // condition alert into a rule that fires on all text. Leave it
+            // uncompiled: the engine skips rules without a regex.
+            if pattern.pattern.is_empty() {
+                pattern.compiled_regex = None;
+                continue;
+            }
             if !pattern.fast_parse {
-                // Only compile regex for non-fast_parse patterns
-                match regex::Regex::new(&pattern.pattern) {
+                // Only compile regex for non-fast_parse patterns. The rule's
+                // case_insensitive flag becomes the `i` flag; an inline
+                // `(?i)` in the pattern still works and simply wins on its
+                // own scope.
+                match regex::RegexBuilder::new(&pattern.pattern)
+                    .case_insensitive(pattern.case_insensitive)
+                    .build()
+                {
                     Ok(regex) => {
                         pattern.compiled_regex = Some(regex);
                     }
@@ -450,6 +747,18 @@ impl Config {
     /// Delete a single highlight from the appropriate file based on scope
     /// is_global = true: deletes from global/highlights.toml
     /// is_global = false: deletes from profiles/{char}/highlights.toml
+    /// Delete a highlight from BOTH scopes — the global file and this
+    /// character's override file. A character override can shadow a
+    /// same-named global entry; deleting only the override just uncovers
+    /// the global copy on the next reload, which reads as "delete didn't
+    /// work". User-facing Delete buttons mean "make this highlight gone",
+    /// so every copy goes. (Scoped deletion below stays available for the
+    /// editor's internal rename/re-scope cleanup.)
+    pub fn delete_highlight_everywhere(name: &str, character: Option<&str>) -> Result<()> {
+        Self::delete_character_highlight(name, character)?;
+        Self::delete_common_highlight(name)
+    }
+
     pub fn delete_single_highlight(
         name: &str,
         is_global: bool,
@@ -607,17 +916,32 @@ mod tests {
             HIGHLIGHT_FIELDS.iter().map(|d| d.name).collect();
         for frontend in [HlFrontend::Tui, HlFrontend::Gui, HlFrontend::Web] {
             for field in covered_for(frontend) {
-                assert!(names.contains(field), "manifest {:?} lists unknown field '{}'", frontend, field);
+                assert!(
+                    names.contains(field),
+                    "manifest {:?} lists unknown field '{}'",
+                    frontend,
+                    field
+                );
             }
         }
         for (field, frontend, reason) in HL_FIELD_EXEMPTIONS {
-            assert!(names.contains(field), "exemption for unknown field '{}'", field);
-            assert!(!reason.is_empty(), "exemption for '{}' in {:?} needs a reason", field, frontend);
+            assert!(
+                names.contains(field),
+                "exemption for unknown field '{}'",
+                field
+            );
+            assert!(
+                !reason.is_empty(),
+                "exemption for '{}' in {:?} needs a reason",
+                field,
+                frontend
+            );
             let def = HIGHLIGHT_FIELDS.iter().find(|d| d.name == *field).unwrap();
             assert!(
                 def.applies_to.contains(frontend),
                 "'{}' exempted from {:?} but doesn't apply there anyway",
-                field, frontend
+                field,
+                frontend
             );
         }
     }
@@ -683,6 +1007,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -697,6 +1022,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         };
 
@@ -715,6 +1041,7 @@ mod tests {
             bold: true,
             color_entire_line: true,
             fast_parse: false,
+            case_insensitive: false,
             sound: Some("damage.wav".to_string()),
             sound_volume: Some(0.8),
             rumble: None,
@@ -729,6 +1056,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         };
 
@@ -750,6 +1078,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -764,6 +1093,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         };
 
@@ -774,6 +1104,7 @@ mod tests {
     fn test_highlight_pattern_fast_parse() {
         let pattern = HighlightPattern {
             pattern: "word1|word2|word3".to_string(),
+            case_insensitive: false,
             fg: Some("#00FF00".to_string()),
             bg: None,
             bold: false,
@@ -793,6 +1124,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         };
 
@@ -808,6 +1140,7 @@ mod tests {
             bold: true,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -822,6 +1155,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         };
 
@@ -976,6 +1310,7 @@ mod tests {
             bold: true,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -990,6 +1325,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         };
 
@@ -1026,6 +1362,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -1040,6 +1377,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         };
         let toml_str = toml::to_string(&pattern).unwrap();
@@ -1083,6 +1421,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -1097,6 +1436,7 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         };
 

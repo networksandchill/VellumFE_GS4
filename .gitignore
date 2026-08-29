@@ -27,6 +27,10 @@ dist/
 /apple_dev.md
 # Local protocol reference notes (copied wiki page)
 /WraythProtocol-Wiki.txt
+# Unpacked Saga client (third-party, proprietary). READ-ONLY reference for
+# protocol/behavior study only — never copy code from here into this GPL
+# repo, and never commit it.
+/saga-unpacked/
 *.backup/
 build/
 coverage.json
@@ -103,7 +107,8 @@ __pycache__/
 nul
 stack.txt
 
-# Committed build output (CI regenerates via .github/workflows/docs.yml)
+# mdbook build output (CI builds from book/src and deploys to Pages)
 book/book/
 # Stray build log, committed by accident in 475b8a2e
 /cargo-test.out
+Sa4dHKm0cLlY.yaml

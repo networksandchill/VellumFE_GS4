@@ -3,7 +3,7 @@ members = ["android/rust", "ios/rust"]
 
 [package]
 name = "vellum-fe"
-version = "0.3.0-beta.28"
+version = "0.3.0-beta.46"
 edition = "2021"
 authors = ["Nisugi"]
 description = "Modern, high-performance multi-frontend (TUI/GUI) client for GemStone IV"
@@ -28,13 +28,14 @@ ratatui = { version = "0.29", optional = true }
 # phase-2 work (Windows VT input for numpad under Alacritty/ConPTY) has a home.
 crossterm = { git = "https://github.com/Nisugi/crossterm.git", branch = "dev", features = ["event-stream"], optional = true }
 tui-textarea = { version = "0.7", optional = true }
+unicode-segmentation = { version = "1", optional = true }
 
 # GUI (numpad-aware fork)
-egui = { git = "https://github.com/Nisugi/egui.git", branch = "numpad-support", package = "egui", optional = true }
+egui = { git = "https://github.com/Nisugi/egui.git", branch = "numpad-support", package = "egui", optional = true, features = ["callstack"] }
 eframe = { git = "https://github.com/Nisugi/egui.git", branch = "numpad-support", package = "eframe", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"], optional = true }
 fontdb = { version = "0.23", optional = true }  # System font discovery for per-window font selection
 skrifa = { version = "0.42", default-features = false, features = ["std"], optional = true }  # Same parser epaint uses; pre-validate picked fonts (epaint panics on unparseable font data)
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"], optional = true }  # Skin image decoding (backgrounds, icons)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"], optional = true }  # Skin image decoding (backgrounds, icons) + custom-emoji GIF animation frames
 
 # Serialization
 serde = { version = "1", features = ["derive", "rc"] }
@@ -63,10 +64,26 @@ getrandom = "0.3"  # Web pairing token generation
 # `desktop` feature (desktop uses the OS keyring instead).
 chacha20poly1305 = "0.10"
 
+# SSH client for the launcher: cold-start a headless Lich session on a home
+# PC over an existing WireGuard/Tailscale tunnel, then attach to it. We select
+# the `ring` crypto backend and drop russh's default `aws-lc-rs` — aws-lc-rs
+# pulls aws-lc-sys, a C/CMake build that is painful to cross-compile for
+# iOS/Android; ring is prebuilt-friendly and the mobile builds already share
+# the ring lineage. `flate2` keeps SSH compression; `rsa` is dropped because
+# our launcher key is ed25519 (server host keys we accept can still be RSA —
+# ring verifies those without the `rsa` signing feature).
+russh = { version = "0.62", default-features = false, features = ["ring", "flate2"] }
+# ed25519 keypair generation for the launcher key. russh's own key-gen path
+# uses rand 0.10's rng(); we match it so PrivateKey::random accepts our RNG.
+rand = "0.10"
+
 # Mapdb release downloads (GitHub releases API + asset fetch). Blocking on
 # purpose — it runs on the mapdb-update worker thread. Rides the same
 # native-tls stack as eAccess login; no rustls, no second TLS stack.
 ureq = { version = "2", default-features = false, features = ["native-tls", "gzip"] }
+# Cartographer stringprocs.tar.gz extraction (proc bodies sidecar).
+flate2 = "1"
+tar = "0.4"
 
 # Web server (mobile web frontend) - HTTP + WebSocket sidecar
 axum = { version = "0.8", features = ["ws"] }
@@ -122,7 +139,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "sync-s
 # The Android build is `--no-default-features`: core + parser + network +
 # web frontend + (Phase A2) headless runtime only.
 default = ["tui", "gui", "sound", "tts", "desktop", "gamepad"]
-tui = ["dep:ratatui", "dep:crossterm", "dep:tui-textarea"]
+tui = ["dep:ratatui", "dep:crossterm", "dep:tui-textarea", "dep:unicode-segmentation"]
 gui = ["dep:egui", "dep:eframe", "dep:fontdb", "dep:skrifa", "dep:image"]
 gamepad = ["dep:gilrs"]
 sound = ["dep:rodio"]

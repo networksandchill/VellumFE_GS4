@@ -1,13 +1,13 @@
-use anyhow::Result;
+use super::*;
 use crate::core::AppCore;
 use crate::frontend::{Frontend, FrontendEvent};
+use anyhow::Result;
 use crossterm::{
     event::{self, Event, KeyEventKind},
     execute,
     terminal::{disable_raw_mode, LeaveAlternateScreen},
 };
 use std::time::Instant;
-use super::*;
 
 impl Frontend for TuiFrontend {
     fn poll_events(&mut self) -> Result<Vec<FrontendEvent>> {
@@ -38,7 +38,10 @@ impl Frontend for TuiFrontend {
                 Event::Resize(width, height) => {
                     // Apply resize debouncing to prevent excessive layout recalculations
                     if let Some((w, h)) = self.resize_debouncer.check_resize(width, height) {
-                        events.push(FrontendEvent::Resize { width: w, height: h });
+                        events.push(FrontendEvent::Resize {
+                            width: w,
+                            height: h,
+                        });
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -113,8 +116,11 @@ impl Frontend for TuiFrontend {
         self.sync_quickbar_widgets(app_core, &theme);
         self.sync_hotkey_bars(app_core, &theme);
         self.sync_indicator_widgets(app_core, &theme);
-        self.sync_targets_widgets(app_core, &theme);  // New component-based
+        self.sync_targets_widgets(app_core, &theme); // New component-based
+        self.sync_quests_widgets(app_core, &theme);
         self.sync_players_widgets(app_core, &theme);
+        self.sync_missing_spells_widgets(app_core);
+        self.sync_containers_widgets(app_core);
         self.sync_items_widgets(app_core, &theme);
         self.sync_container_widgets(app_core, &theme);
         self.sync_dashboard_widgets(app_core, &theme);
@@ -137,14 +143,19 @@ impl Frontend for TuiFrontend {
         let mut perception_windows = std::mem::take(&mut self.widget_manager.perception_windows);
         let mut progress_bars = std::mem::take(&mut self.widget_manager.progress_bars);
         let mut countdowns = std::mem::take(&mut self.widget_manager.countdowns);
-        let mut active_effects_windows = std::mem::take(&mut self.widget_manager.active_effects_windows);
+        let mut active_effects_windows =
+            std::mem::take(&mut self.widget_manager.active_effects_windows);
         let mut hand_widgets = std::mem::take(&mut self.widget_manager.hand_widgets);
         let mut spacer_widgets = std::mem::take(&mut self.widget_manager.spacer_widgets);
         let mut quickbar_widgets = std::mem::take(&mut self.widget_manager.quickbar_widgets);
         let mut hotkey_bar_widgets = std::mem::take(&mut self.widget_manager.hotkey_bar_widgets);
         let mut indicator_widgets = std::mem::take(&mut self.widget_manager.indicator_widgets);
         let mut targets_widgets = std::mem::take(&mut self.widget_manager.targets_widgets);
+        let mut quests_widgets = std::mem::take(&mut self.widget_manager.quests_widgets);
         let mut players_widgets = std::mem::take(&mut self.widget_manager.players_widgets);
+        let mut missing_spells_widgets =
+            std::mem::take(&mut self.widget_manager.missing_spells_widgets);
+        let mut containers_widgets = std::mem::take(&mut self.widget_manager.containers_widgets);
         let mut items_widgets = std::mem::take(&mut self.widget_manager.items_widgets);
         let mut container_widgets = std::mem::take(&mut self.widget_manager.container_widgets);
         let mut dashboard_widgets = std::mem::take(&mut self.widget_manager.dashboard_widgets);
@@ -154,7 +165,8 @@ impl Frontend for TuiFrontend {
         let mut injury_doll_widgets = std::mem::take(&mut self.widget_manager.injury_doll_widgets);
         let mut performance_widgets = std::mem::take(&mut self.widget_manager.performance_widgets);
         let mut experience_widgets = std::mem::take(&mut self.widget_manager.experience_widgets);
-        let mut gs4_experience_widgets = std::mem::take(&mut self.widget_manager.gs4_experience_widgets);
+        let mut gs4_experience_widgets =
+            std::mem::take(&mut self.widget_manager.gs4_experience_widgets);
         let mut encumbrance_widgets = std::mem::take(&mut self.widget_manager.encumbrance_widgets);
         let mut minivitals_widgets = std::mem::take(&mut self.widget_manager.minivitals_widgets);
         let mut betrayer_widgets = std::mem::take(&mut self.widget_manager.betrayer_widgets);
@@ -360,6 +372,12 @@ impl Frontend for TuiFrontend {
                             spells_window.render(area, f.buffer_mut());
                         }
                     }
+                    WindowContent::Quests => {
+                        // Quest panel (reads from GameState.objectives)
+                        if let Some(quests_widget) = quests_widgets.get_mut(name) {
+                            quests_widget.render(area, f.buffer_mut());
+                        }
+                    }
                     WindowContent::Targets => {
                         // Use the Targets widget (component-based, reads from GameState.room_creatures)
                         if let Some(targets_widget) = targets_widgets.get_mut(name) {
@@ -375,9 +393,17 @@ impl Frontend for TuiFrontend {
                     WindowContent::DialogPanel { dialog_id } => {
                         // Render the resident dialog panel from the store as
                         // banded rows (defense | stance ▼ | offense, ...).
-                        if let Some(dialog) =
-                            app_core.ui_state.dialog_store.get(dialog_id)
-                        {
+                        let slot = app_core
+                            .ui_state
+                            .dialog_store
+                            .get(dialog_id)
+                            .filter(|d| d.positioned_controls().is_some() || !d.buttons.is_empty())
+                            .or_else(|| {
+                                crate::core::local_catalog::dialog_content_alias(dialog_id)
+                                    .and_then(|a| app_core.ui_state.dialog_store.get(a))
+                            })
+                            .or_else(|| app_core.ui_state.dialog_store.get(dialog_id));
+                        if let Some(dialog) = slot {
                             crate::frontend::tui::dialog::render_dialog_panel(
                                 dialog,
                                 area,
@@ -391,6 +417,55 @@ impl Frontend for TuiFrontend {
                         if let Some(players_widget) = players_widgets.get_mut(name) {
                             players_widget.render(area, f.buffer_mut());
                         }
+                    }
+                    WindowContent::MissingSpells => {
+                        if let Some(widget) = missing_spells_widgets.get_mut(name) {
+                            widget.render(area, f.buffer_mut());
+                        }
+                    }
+                    WindowContent::Containers => {
+                        if let Some(widget) = containers_widgets.get_mut(name) {
+                            widget.render(area, f.buffer_mut());
+                        }
+                    }
+                    WindowContent::MultiAccount => {
+                        // GUI-only for now: the cards lean on per-card dolls
+                        // and bar art the TUI has no equivalent for. Say so
+                        // rather than leaving an unexplained empty window.
+                        let note = ratatui::widgets::Paragraph::new(
+                            "Multi-account cards are available in the GUI frontend.",
+                        )
+                        .wrap(ratatui::widgets::Wrap { trim: true })
+                        .style(
+                            ratatui::style::Style::default().fg(ratatui::style::Color::DarkGray),
+                        );
+                        f.render_widget(note, area);
+                    }
+                    WindowContent::BestiaryView => {
+                        // GUI-only browse widget; the TUI experience is the
+                        // .bestiary command with its linked text output.
+                        let note = ratatui::widgets::Paragraph::new(
+                            "Bestiary browser is a GUI widget. In the TUI, use .bestiary \
+                             (add a 'bestiary' text window for a dedicated page view).",
+                        )
+                        .wrap(ratatui::widgets::Wrap { trim: true })
+                        .style(
+                            ratatui::style::Style::default().fg(ratatui::style::Color::DarkGray),
+                        );
+                        f.render_widget(note, area);
+                    }
+                    WindowContent::CreatureField => {
+                        // GUI-only sprite widget; the TUI equivalent for
+                        // per-creature status is the targets window.
+                        let note = ratatui::widgets::Paragraph::new(
+                            "Creature field is a GUI widget. In the TUI, the targets \
+                             window carries per-creature status.",
+                        )
+                        .wrap(ratatui::widgets::Wrap { trim: true })
+                        .style(
+                            ratatui::style::Style::default().fg(ratatui::style::Color::DarkGray),
+                        );
+                        f.render_widget(note, area);
                     }
                     WindowContent::Items => {
                         // Use the Items widget (component-based, reads from GameState.room_objects)
@@ -407,10 +482,8 @@ impl Frontend for TuiFrontend {
                     WindowContent::TabbedText(_) => {
                         // Use the TabbedTextWindow widget
                         if let Some(tabbed_window) = tabbed_text_windows.get_mut(name) {
-                            let focused =
-                                app_core.ui_state.focused_window.as_ref() == Some(name);
-                            let window_index =
-                                window_index_map.get(name).copied().unwrap_or(0);
+                            let focused = app_core.ui_state.focused_window.as_ref() == Some(name);
+                            let window_index = window_index_map.get(name).copied().unwrap_or(0);
                             tabbed_window.render_with_focus(
                                 area,
                                 f.buffer_mut(),
@@ -513,18 +586,32 @@ impl Frontend for TuiFrontend {
                         }
                     }
                     WindowContent::WebUi(content) => {
-                        // Native WebUI panels are GUI-only for now; show the
-                        // binding so the window isn't a mystery in the TUI.
-                        let note = ratatui::widgets::Paragraph::new(format!(
-                            "Lich WebUI panel '{}'\n(GUI frontend only for now)",
-                            content.page_id
-                        ))
-                        .wrap(ratatui::widgets::Wrap { trim: true });
+                        // Read-only text outline of the panel's component tree.
+                        // The terminal can't run native widgets, but the outline
+                        // shows what the panel displays and its current state so
+                        // a shared layout's WebUI window isn't dead chrome.
+                        let lines = super::webui_window::render_lines(content);
+                        let note = ratatui::widgets::Paragraph::new(lines)
+                            .wrap(ratatui::widgets::Wrap { trim: false });
                         f.render_widget(note, area);
                     }
                 }
 
                 window_times.push((name.clone(), window_start.elapsed()));
+            }
+
+            // Alerts sit above the game windows but BELOW menus and forms,
+            // matching the GUI: a menu the user opened must stay on top.
+            if !app_core.alerts.is_empty() {
+                let hl = &app_core.config.highlight_settings;
+                alert_overlay::render(
+                    app_core.alerts.active(),
+                    screen_area,
+                    f.buffer_mut(),
+                    &theme,
+                    hl.alerts_reduce_motion,
+                    hl.alerts_flash_intensity,
+                );
             }
 
             let menu_rounded = app_core.config.ui.menu_border_style != "square";
@@ -644,11 +731,13 @@ impl Frontend for TuiFrontend {
             if let Some(ref mut menu_keybind_editor) = self.menu_keybind_editor {
                 menu_keybind_editor.render(screen_area, f.buffer_mut(), &theme);
             }
+            if let Some(ref mut status_abbrev_editor) = self.status_abbrev_editor {
+                status_abbrev_editor.render(screen_area, f.buffer_mut(), &theme);
+            }
             if let Some(ref mut theme_editor) = self.theme_editor {
                 theme_editor.render(screen_area, f.buffer_mut(), &app_core.config, &theme);
             }
             if let Some(ref theme_browser) = self.theme_browser {
-                
                 f.render_widget(theme_browser, screen_area);
             }
             if let Some(ref mut settings_editor) = self.settings_editor {
@@ -676,7 +765,12 @@ impl Frontend for TuiFrontend {
 
             // Render injuries popup if active (viewing another player's injuries)
             if let Some(ref injuries_popup) = app_core.ui_state.injuries_popup {
-                injury_doll::render_injuries_popup(injuries_popup, screen_area, f.buffer_mut(), &theme);
+                injury_doll::render_injuries_popup(
+                    injuries_popup,
+                    screen_area,
+                    f.buffer_mut(),
+                    &theme,
+                );
             }
 
             // Widget pass ends here; the terminal flush happens after the
@@ -699,7 +793,9 @@ impl Frontend for TuiFrontend {
         // Record frame/render timings for the performance monitor:
         // "Render" = whole pass including terminal flush, "Draw" = the
         // widget pass only.
-        app_core.perf_stats.record_render_time(render_start.elapsed());
+        app_core
+            .perf_stats
+            .record_render_time(render_start.elapsed());
         app_core.perf_stats.record_ui_render_time(widget_pass);
         app_core.perf_stats.record_frame();
         for (name, duration) in window_times.drain(..) {
@@ -736,7 +832,10 @@ impl Frontend for TuiFrontend {
         self.widget_manager.hotkey_bar_widgets = hotkey_bar_widgets;
         self.widget_manager.indicator_widgets = indicator_widgets;
         self.widget_manager.targets_widgets = targets_widgets;
+        self.widget_manager.quests_widgets = quests_widgets;
         self.widget_manager.players_widgets = players_widgets;
+        self.widget_manager.missing_spells_widgets = missing_spells_widgets;
+        self.widget_manager.containers_widgets = containers_widgets;
         self.widget_manager.items_widgets = items_widgets;
         self.widget_manager.container_widgets = container_widgets;
         self.widget_manager.dashboard_widgets = dashboard_widgets;

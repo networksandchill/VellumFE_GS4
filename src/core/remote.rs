@@ -17,7 +17,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::config::{Config, MacrosConfig};
@@ -196,12 +196,22 @@ pub struct RemoteWheelSlice {
 
 impl RemoteWheels {
     pub fn from_config(config: &Config) -> Self {
-        fn wire_slices(config: &Config, slices: &[crate::config::WheelSlice]) -> Vec<RemoteWheelSlice> {
+        fn wire_slices(
+            config: &Config,
+            slices: &[crate::config::WheelSlice],
+        ) -> Vec<RemoteWheelSlice> {
             slices
                 .iter()
                 .map(|slice| RemoteWheelSlice {
                     label: slice.label.clone(),
-                    client: slice.client.clone(),
+                    // A None-type dead zone is inert on the phone too: no
+                    // client action ships (game commands are already guarded
+                    // host-side in wheel_pick_command).
+                    client: if slice.is_none_type() {
+                        None
+                    } else {
+                        slice.client.clone()
+                    },
                     color: slice
                         .color
                         .as_deref()
@@ -230,7 +240,10 @@ impl RemoteWheels {
                 // shipped when configured — an empty touch_wheel lets the
                 // client fall back to its built-in default.
                 if !config.touch_wheel.is_empty() {
-                    named.insert("touch".to_string(), wire_slices(config, &config.touch_wheel));
+                    named.insert(
+                        "touch".to_string(),
+                        wire_slices(config, &config.touch_wheel),
+                    );
                 }
                 named
             },
@@ -249,9 +262,7 @@ impl RemoteWheels {
             wheel_stick: config
                 .controller_wheels_meta
                 .iter()
-                .filter_map(|(name, meta)| {
-                    meta.stick.clone().map(|s| (name.clone(), s))
-                })
+                .filter_map(|(name, meta)| meta.stick.clone().map(|s| (name.clone(), s)))
                 .collect(),
             wheel_start: config
                 .controller_wheels_meta
@@ -376,6 +387,13 @@ pub enum RemoteDelta {
         right: Option<String>,
     },
     Indicators(StatusInfo),
+    /// Absolute vitals changed (current/max per vital).
+    MiniVitals(Vec<RemoteVital>),
+    /// The spell being prepared changed (None = stopped preparing).
+    PreparedSpell(Option<String>),
+    /// Group roster changed. Small and infrequent, so it ships whole rather
+    /// than as a member diff.
+    Group(crate::core::group::GroupState),
     Rt {
         roundtime_end: Option<i64>,
         casttime_end: Option<i64>,
@@ -397,13 +415,26 @@ pub enum RemoteDelta {
     /// Active effects changed (spells/buffs/debuffs/cooldowns), in fixed
     /// category order.
     Effects(Vec<crate::data::ActiveEffectsContent>),
+    /// Quest objectives (Saga quest panel feed).
+    Objectives(crate::data::ObjectivesContent),
     /// The full spellbook ("Spells" stream) changed, as styled lines.
     Spells(Vec<crate::data::widget::StyledLine>),
     /// Body-part injuries changed: id -> level (1-3 wounds, 4-6 scars);
     /// cleared parts are absent.
     Injuries(std::collections::HashMap<String, u8>),
+    /// The character's doll state changed: which skin doll variant is
+    /// active (None = default set) and which parts its `hidden_when`
+    /// conditions currently suppress. Host-resolved so clients never
+    /// evaluate conditions.
+    Doll {
+        variant: Option<String>,
+        hidden: Vec<String>,
+    },
     /// The targetable-creature list changed.
     Targets(Vec<RemoteTarget>),
+    /// The creature field changed: placement, statuses, or the selected
+    /// target. Host-placed cards in draw order (see RemoteFieldCard).
+    Field(Vec<RemoteFieldCard>),
     /// The room entity lists (interact mode) changed.
     Entities(RemoteRoomEntities),
     /// The room's portal list (dynamic portals wheel) changed.
@@ -415,7 +446,10 @@ pub enum RemoteDelta {
     /// A highlight-triggered sound. Clients fetch the file from /sounds/
     /// and play it locally (the Android build has no native audio; the
     /// phone's browser engine is the sound device).
-    Sound { file: String, volume: Option<f32> },
+    Sound {
+        file: String,
+        volume: Option<f32>,
+    },
     /// The drawable map scene changed (location/sheet/building or a layout
     /// regeneration). Arc-shared with the snapshot watch.
     MapScene(Arc<RemoteMapScene>),
@@ -453,6 +487,17 @@ pub enum RemoteDelta {
         request_id: u64,
         scope: String,
         colors: serde_json::Value,
+        error: Option<String>,
+        saved: bool,
+    },
+    /// Reply to one client's SSH-launcher settings get/put (addressed).
+    /// `settings` carries user/host/port/remote_os + key_saved; `public_key`
+    /// is the authorized_keys line (present after generate or if a key exists).
+    LauncherSsh {
+        client_id: u64,
+        request_id: u64,
+        settings: serde_json::Value,
+        public_key: Option<String>,
         error: Option<String>,
         saved: bool,
     },
@@ -514,12 +559,19 @@ pub enum RemoteDelta {
     /// page). The phone updates its WebUI page picker.
     WebUiPages(Vec<crate::data::webui::WebUiPageDescriptor>),
     /// A WebUI page ended (script exited / page replaced).
-    WebUiPageClosed { page: String },
+    WebUiPageClosed {
+        page: String,
+    },
     /// A WebUI notice ("info" | "warn" | "error") for the user.
-    WebUiNotice { level: String, text: String },
+    WebUiNotice {
+        level: String,
+        text: String,
+    },
     /// The WebUI bridge connected or dropped; the phone shows/clears a
     /// "connecting…" state and re-subscribes on reconnect.
-    WebUiConnected { connected: bool },
+    WebUiConnected {
+        connected: bool,
+    },
 }
 
 /// Input from a remote client, drained by the active frontend's main loop
@@ -601,9 +653,27 @@ pub enum RemoteEvent {
         /// Set (both) for a Lich attach instead of a direct eAccess login.
         lich_host: Option<String>,
         lich_port: Option<u16>,
+        /// Lich launch command (mobile cold-start): if the port is down, SSH
+        /// to the host and run this before attaching. Lich targets only.
+        custom_launch: Option<String>,
     },
     /// User-initiated disconnect: end the session, suppress reconnection.
     SessionDisconnect,
+    /// Read the SSH-launcher settings (user, host override, port, remote OS,
+    /// and whether a key is stored + its public line). Reply routes back as
+    /// `RemoteDelta::LauncherSsh`.
+    LauncherSshGet { client_id: u64, request_id: u64 },
+    /// Write the SSH-launcher settings. `generate_key` = true mints a fresh
+    /// ed25519 key into the secure store; the reply carries its public line.
+    LauncherSshPut {
+        client_id: u64,
+        request_id: u64,
+        user: String,
+        host: String,
+        port: u16,
+        remote_os: String,
+        generate_key: bool,
+    },
     /// Read a whitelisted config file (settings sheet editor). The reply
     /// routes back to the requesting client as `RemoteDelta::ConfigFile`.
     ConfigGet {
@@ -730,11 +800,22 @@ pub struct RemoteStateSnapshot {
     pub left_hand: Option<String>,
     pub right_hand: Option<String>,
     pub indicators: StatusInfo,
+    /// Absolute vitals (current/max), where percentages are not enough --
+    /// "51/51" tells a healer what "100%" cannot. Empty until the minivitals
+    /// dialog has reported.
+    pub minivitals: Vec<RemoteVital>,
+    /// Spell currently being prepared, if any.
+    pub prepared_spell: Option<String>,
+    /// Group roster. Carries `confirmed` so a viewer can distinguish a known
+    /// roster from a partial one rather than presenting a guess as fact.
+    pub group: crate::core::group::GroupState,
     pub roundtime_end: Option<i64>,
     pub casttime_end: Option<i64>,
     pub server_time: i64,
     /// Active effects in fixed category order (empty categories omitted).
     pub effects: Vec<crate::data::ActiveEffectsContent>,
+    /// Quest objectives (Saga quest panel feed).
+    pub objectives: crate::data::ObjectivesContent,
     /// Full spellbook (the "Spells" stream) as styled lines (spell colors +
     /// links), so remote clients get the whole active-spell list without a
     /// Spells window.
@@ -763,6 +844,17 @@ pub struct RemoteStateSnapshot {
     pub map_scene: RemoteMapSceneRef,
     /// Per-step map position/ghost state, paired with `map_scene`.
     pub map_state: RemoteMapState,
+    /// Creature-field cards, host-placed on the virtual stage in draw
+    /// order. Overlaid by AppCore::flush_remote_state (the solver state
+    /// lives on AppCore, not GameState).
+    pub field: Vec<RemoteFieldCard>,
+    /// Active doll variant name from the skin's `[[injury_doll.variants]]`
+    /// (host-resolved; None = the default set). Overlaid by
+    /// AppCore::flush_remote_state.
+    pub doll_variant: Option<String>,
+    /// Canonical part keys the active set's `hidden_when` conditions
+    /// suppress right now (host-resolved, sorted).
+    pub doll_hidden: Vec<String>,
 }
 
 /// Room entity lists for the phone's interact mode — the same three
@@ -792,6 +884,42 @@ fn entity_noun(noun: Option<&str>, name: &str) -> String {
         .unwrap_or_else(|| name.rsplit(' ').next().unwrap_or(name).to_string())
 }
 
+/// One creature card on the creature field, fully placed host-side: the
+/// browser draws rects on the solver's fixed 880x470 virtual stage and
+/// scales to its canvas — no solver, no condition logic client-side.
+/// Cards arrive in draw order (farthest first), so the client paints the
+/// list as-is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct RemoteFieldCard {
+    /// Exist id without the leading '#'.
+    pub id: String,
+    pub noun: String,
+    pub name: String,
+    /// Card rect on the virtual stage: [x0, y0, x1, y1].
+    pub rect: [f32; 4],
+    /// Foot point (shadow centre) on the virtual stage.
+    pub foot: [f32; 2],
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
+    pub dead: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
+    pub boss: bool,
+    /// Currently selected target.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
+    pub current: bool,
+    /// Active transient statuses (open vocabulary, feed order).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
+    pub statuses: Vec<String>,
+    /// Airborne screen lift as a fraction of card height (negative = up);
+    /// the shadow stays at `foot` and softens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub lift: Option<f32>,
+}
+
 /// A targetable creature in the room, for the status drawer's tap-to-
 /// target list. Tapping routes through the ordinary link-tap machinery.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -810,6 +938,12 @@ pub struct RemoteTarget {
 /// Character-sheet lines for the status drawer: experience, encumbrance,
 /// bounty, society — pre-formatted core-side so every client renders the
 /// same text. Empty sections are omitted from the wire.
+///
+/// The `Vec<String>` sections are display text and stay that way; the phone
+/// client renders them verbatim. `gauges` carries the same values in numeric
+/// form for clients that need to draw a bar rather than print a line — the
+/// multi-account display would otherwise have to re-parse "Mind: clear (0%)"
+/// back into a number.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct RemoteCharInfo {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -820,6 +954,86 @@ pub struct RemoteCharInfo {
     pub bounty: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub society: Vec<String>,
+    /// Numeric mirrors of the above, for bar-drawing clients.
+    #[serde(skip_serializing_if = "RemoteGauges::is_empty")]
+    pub gauges: RemoteGauges,
+}
+
+/// Numeric character gauges: percent plus the label the game gave it.
+/// Every field is optional because a session may not have reported one yet,
+/// and a display should show "unknown" rather than a confident zero.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RemoteGauges {
+    /// Mind state 0-100 with its text ("clear", "muddled", ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mind: Option<RemoteGauge>,
+    /// Encumbrance 0-100 with its level text ("None", "Light", ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encumbrance: Option<RemoteGauge>,
+    /// Stance 0-100 (percent contributing to defense) with its name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stance: Option<RemoteGauge>,
+    /// Unabsorbed field experience, as current/max rather than a percent --
+    /// "how close to capped" is the number that matters, and the cap varies
+    /// by character.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field_exp: Option<RemoteFieldExp>,
+}
+
+/// Unabsorbed field experience and the character's own cap.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteFieldExp {
+    pub value: u64,
+    pub max: u64,
+}
+
+impl RemoteGauges {
+    fn is_empty(&self) -> bool {
+        self.mind.is_none()
+            && self.encumbrance.is_none()
+            && self.stance.is_none()
+            && self.field_exp.is_none()
+    }
+}
+
+/// One vital with its absolute numbers. Percentages already ride `vitals`;
+/// this is the "226/226" a card shows when the ratio alone is not enough.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteVital {
+    /// "health", "mana", "stamina", "spirit" (DR concentration maps to mana).
+    pub id: String,
+    pub value: u32,
+    pub max: u32,
+}
+
+impl RemoteVital {
+    /// Build the wire list, skipping vitals the session has not reported --
+    /// `max == 0` means "never seen", and shipping 0/0 would render as a dead
+    /// character.
+    pub fn from_state(state: &crate::core::state::MiniVitalsState) -> Vec<Self> {
+        [
+            ("health", &state.health),
+            ("mana", &state.mana),
+            ("stamina", &state.stamina),
+            ("spirit", &state.spirit),
+        ]
+        .into_iter()
+        .filter(|(_, entry)| entry.max > 0)
+        .map(|(id, entry)| Self {
+            id: id.to_string(),
+            value: entry.value,
+            max: entry.max,
+        })
+        .collect()
+    }
+}
+
+/// One numeric gauge: a percent and the game's own word for it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RemoteGauge {
+    pub value: u32,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 /// One drawable room on the phone map. Short field names on purpose — a
@@ -973,6 +1187,9 @@ impl RemoteStateSnapshot {
             left_hand: game_state.left_hand.clone(),
             right_hand: game_state.right_hand.clone(),
             indicators: game_state.status.clone(),
+            minivitals: RemoteVital::from_state(&game_state.minivitals),
+            prepared_spell: game_state.spell.clone(),
+            group: game_state.group.clone(),
             roundtime_end: game_state.roundtime_end,
             casttime_end: game_state.casttime_end,
             server_time: game_state.game_time,
@@ -982,6 +1199,7 @@ impl RemoteStateSnapshot {
                 .cloned()
                 .collect(),
             spellbook: game_state.spellbook.clone(),
+            objectives: game_state.objectives.clone(),
             injuries: game_state.injuries.clone(),
             targets: {
                 // Lich Creature.targets, matching the TUI/GUI widgets: a room
@@ -1056,11 +1274,13 @@ impl RemoteStateSnapshot {
                 if !exp.next_level_text.is_empty() {
                     // nextLvlPB's value is raw experience, not a percent, and
                     // the text already carries it ("63667 until next level").
-                    info.experience.push(format!("Next level: {}", exp.next_level_text));
+                    info.experience
+                        .push(format!("Next level: {}", exp.next_level_text));
                 }
                 let enc = &game_state.encumbrance;
                 if !enc.text.is_empty() {
-                    info.encumbrance.push(format!("{} ({}%)", enc.text, enc.value));
+                    info.encumbrance
+                        .push(format!("{} ({}%)", enc.text, enc.value));
                     if !enc.blurb.is_empty() {
                         info.encumbrance.push(enc.blurb.clone());
                     }
@@ -1071,6 +1291,42 @@ impl RemoteStateSnapshot {
                     info.bounty.push(game_state.bounty.raw_text.clone());
                 }
                 info.society = game_state.society.lines.clone();
+
+                // Numeric mirrors for bar-drawing clients. Gated on the same
+                // "have we seen it" checks as the text above, so an
+                // unreported gauge is absent rather than a misleading zero.
+                // Gate on generation, not on text. A dialog can report a
+                // value with an empty label (and stance routinely does), and
+                // gating on text meant such a gauge never shipped at all --
+                // the peer card showed a dash while the character's own
+                // window showed a bar. generation bumps on the first update
+                // either way, which is the honest "has this ever arrived".
+                if exp.generation > 0 {
+                    info.gauges.mind = Some(RemoteGauge {
+                        value: exp.mind_state_value,
+                        text: exp.mind_state_text.clone(),
+                    });
+                }
+                if enc.generation > 0 {
+                    info.gauges.encumbrance = Some(RemoteGauge {
+                        value: enc.value,
+                        text: enc.text.clone(),
+                    });
+                }
+                // Both halves must be known: a value with no cap cannot be
+                // drawn as a bar, and a cap alone says nothing.
+                if let (Some(value), Some(max)) = (exp.field_exp, exp.max_field_exp) {
+                    if max > 0 {
+                        info.gauges.field_exp = Some(RemoteFieldExp { value, max });
+                    }
+                }
+                let stance = &game_state.stance;
+                if stance.generation > 0 {
+                    info.gauges.stance = Some(RemoteGauge {
+                        value: stance.value,
+                        text: stance.text.clone(),
+                    });
+                }
                 info
             },
             session: RemoteSessionInfo::default(),
@@ -1080,6 +1336,12 @@ impl RemoteStateSnapshot {
             portals: Vec::new(),
             map_scene: RemoteMapSceneRef::default(),
             map_state: RemoteMapState::default(),
+            // Overlaid by AppCore::flush_remote_state (skin rules live on
+            // AppCore's doll_rules cache, not GameState).
+            doll_variant: None,
+            doll_hidden: Vec::new(),
+            // Overlaid from AppCore.creature_field.
+            field: Vec::new(),
         }
     }
 }
@@ -1247,7 +1509,9 @@ impl RemoteSink {
         seq: u64,
         tree: crate::data::webui::WebUiNode,
     ) {
-        let _ = self.delta_tx.send(RemoteDelta::WebUiRender { page, seq, tree });
+        let _ = self
+            .delta_tx
+            .send(RemoteDelta::WebUiRender { page, seq, tree });
     }
 
     /// Broadcast the WebUI registered-page list to phone clients, and store
@@ -1269,7 +1533,9 @@ impl RemoteSink {
 
     /// Broadcast the WebUI bridge's connected state to phone clients.
     pub fn push_webui_connected(&mut self, connected: bool) {
-        let _ = self.delta_tx.send(RemoteDelta::WebUiConnected { connected });
+        let _ = self
+            .delta_tx
+            .send(RemoteDelta::WebUiConnected { connected });
     }
 
     /// Reply to one client's map-locations request.
@@ -1340,6 +1606,27 @@ impl RemoteSink {
             request_id,
             file,
             content,
+            error,
+            saved,
+        });
+    }
+
+    /// Route an SSH-launcher settings reply to the requesting client.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_launcher_ssh(
+        &mut self,
+        client_id: u64,
+        request_id: u64,
+        settings: serde_json::Value,
+        public_key: Option<String>,
+        error: Option<String>,
+        saved: bool,
+    ) {
+        let _ = self.delta_tx.send(RemoteDelta::LauncherSsh {
+            client_id,
+            request_id,
+            settings,
+            public_key,
             error,
             saved,
         });
@@ -1476,7 +1763,7 @@ impl RemoteSink {
         // The sink owns session status; AppCore builds snapshots from
         // GameState which knows nothing about it.
         snap.session = self.session.clone();
-            snap.webui_pages = self.webui_pages.clone();
+        snap.webui_pages = self.webui_pages.clone();
         if snap == self.last {
             return;
         }
@@ -1507,10 +1794,28 @@ impl RemoteSink {
                 .delta_tx
                 .send(RemoteDelta::Indicators(snap.indicators.clone()));
         }
+        if snap.minivitals != self.last.minivitals {
+            let _ = self
+                .delta_tx
+                .send(RemoteDelta::MiniVitals(snap.minivitals.clone()));
+        }
+        if snap.prepared_spell != self.last.prepared_spell {
+            let _ = self
+                .delta_tx
+                .send(RemoteDelta::PreparedSpell(snap.prepared_spell.clone()));
+        }
+        if snap.group != self.last.group {
+            let _ = self.delta_tx.send(RemoteDelta::Group(snap.group.clone()));
+        }
         if snap.effects != self.last.effects {
             let _ = self
                 .delta_tx
                 .send(RemoteDelta::Effects(snap.effects.clone()));
+        }
+        if snap.objectives != self.last.objectives {
+            let _ = self
+                .delta_tx
+                .send(RemoteDelta::Objectives(snap.objectives.clone()));
         }
         if snap.spellbook != self.last.spellbook {
             let _ = self
@@ -1521,6 +1826,16 @@ impl RemoteSink {
             let _ = self
                 .delta_tx
                 .send(RemoteDelta::Injuries(snap.injuries.clone()));
+        }
+        if snap.doll_variant != self.last.doll_variant || snap.doll_hidden != self.last.doll_hidden
+        {
+            let _ = self.delta_tx.send(RemoteDelta::Doll {
+                variant: snap.doll_variant.clone(),
+                hidden: snap.doll_hidden.clone(),
+            });
+        }
+        if snap.field != self.last.field {
+            let _ = self.delta_tx.send(RemoteDelta::Field(snap.field.clone()));
         }
         if snap.targets != self.last.targets {
             let _ = self
@@ -1591,6 +1906,63 @@ mod tests {
     }
 
     #[test]
+    fn gauges_carry_numeric_mind_encumbrance_and_stance() {
+        let mut gs = GameState::new();
+        gs.gs4_experience
+            .update_mind_state(42, "muddled".to_string());
+        gs.encumbrance.update_level(17, "Light".to_string());
+        gs.stance.update(80, "defensive (80%)");
+
+        let snap = RemoteStateSnapshot::from_game_state(&gs, &[]);
+        let g = &snap.char_info.gauges;
+
+        let mind = g.mind.as_ref().expect("mind gauge");
+        assert_eq!(mind.value, 42);
+        assert_eq!(mind.text, "muddled");
+
+        let enc = g.encumbrance.as_ref().expect("encumbrance gauge");
+        assert_eq!(enc.value, 17);
+        assert_eq!(enc.text, "Light");
+
+        let stance = g.stance.as_ref().expect("stance gauge");
+        assert_eq!(stance.value, 80);
+        assert_eq!(stance.text, "defensive");
+
+        // The pre-formatted display lines the phone reads are unchanged --
+        // gauges are additive, not a replacement.
+        assert!(snap
+            .char_info
+            .experience
+            .iter()
+            .any(|l| l == "Mind: muddled (42%)"));
+        assert!(snap
+            .char_info
+            .encumbrance
+            .iter()
+            .any(|l| l == "Light (17%)"));
+    }
+
+    /// An unreported gauge must be absent from the wire rather than a zero.
+    /// A multi-account card showing "stance 0%" for a character that never
+    /// reported stance would read as "fully offensive", which is a lie.
+    #[test]
+    fn unreported_gauges_are_absent_not_zero() {
+        let gs = GameState::new();
+        let snap = RemoteStateSnapshot::from_game_state(&gs, &[]);
+
+        assert!(snap.char_info.gauges.mind.is_none());
+        assert!(snap.char_info.gauges.encumbrance.is_none());
+        assert!(snap.char_info.gauges.stance.is_none());
+
+        // ...and the whole gauges object drops out of the JSON entirely.
+        let json = serde_json::to_string(&snap.char_info).expect("serialize");
+        assert!(
+            !json.contains("gauges"),
+            "empty gauges must not ship: {json}"
+        );
+    }
+
+    #[test]
     fn touch_wheel_rides_the_wheels_message_as_named_touch() {
         use crate::config::{Config, WheelSlice};
         let mut config = Config::default();
@@ -1598,14 +1970,29 @@ mod tests {
         // slice; the wheels message must expose it as named["touch"], with
         // the client action shipped (game commands never ship).
         config.touch_wheel = vec![
-            WheelSlice { label: "Room".into(), client: Some("open:room".into()), ..Default::default() },
-            WheelSlice { label: "Look".into(), command: "look".into(), ..Default::default() },
+            WheelSlice {
+                label: "Room".into(),
+                client: Some("open:room".into()),
+                ..Default::default()
+            },
+            WheelSlice {
+                label: "Look".into(),
+                command: "look".into(),
+                ..Default::default()
+            },
         ];
         let wheels = RemoteWheels::from_config(&config);
-        let touch = wheels.named.get("touch").expect("touch wheel must be named 'touch'");
+        let touch = wheels
+            .named
+            .get("touch")
+            .expect("touch wheel must be named 'touch'");
         assert_eq!(touch.len(), 2);
         assert_eq!(touch[0].label, "Room");
-        assert_eq!(touch[0].client.as_deref(), Some("open:room"), "client action must ship");
+        assert_eq!(
+            touch[0].client.as_deref(),
+            Some("open:room"),
+            "client action must ship"
+        );
         // The command slice ships its label but never its command (resolves
         // server-side by index, like every wheel slice).
         assert_eq!(touch[1].label, "Look");
@@ -1615,7 +2002,9 @@ mod tests {
         // built-in default ring.
         let empty = Config::default();
         assert!(
-            !RemoteWheels::from_config(&empty).named.contains_key("touch"),
+            !RemoteWheels::from_config(&empty)
+                .named
+                .contains_key("touch"),
             "unset touch_wheel must not create a named 'touch' wheel"
         );
     }
@@ -1673,7 +2062,10 @@ mod tests {
             name: name.to_string(),
             noun: Some(noun.to_string()),
             status: None,
-            flags: Some(CreatureFlags { hostile: true, ..Default::default() }),
+            flags: Some(CreatureFlags {
+                hostile: true,
+                ..Default::default()
+            }),
         };
 
         let mut gs = GameState::new();
@@ -1682,7 +2074,10 @@ mod tests {
             // Hostile but its noun is configured as excluded.
             hostile("#2", "practice dummy", "dummy"),
             // Not hostile (no flags) — must be excluded regardless.
-            Creature { flags: None, ..hostile("#3", "town crier", "crier") },
+            Creature {
+                flags: None,
+                ..hostile("#3", "town crier", "crier")
+            },
         ];
 
         let excluded = vec!["dummy".to_string()];
@@ -1700,7 +2095,12 @@ mod tests {
         let scene = Arc::new(RemoteMapScene {
             location: "Town".into(),
             sheet: "outdoor".into(),
-            rooms: vec![RemoteMapRoom { i: 1, x: 0, y: 0, e: false }],
+            rooms: vec![RemoteMapRoom {
+                i: 1,
+                x: 0,
+                y: 0,
+                e: false,
+            }],
             edges: vec![],
             labels: vec![],
         });

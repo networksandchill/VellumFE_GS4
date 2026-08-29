@@ -27,8 +27,7 @@ const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 /// A shared HTTPS agent on the same native-tls stack as eAccess login and the
 /// mapdb downloader — no second TLS stack, no rustls.
 pub fn agent() -> Result<ureq::Agent, String> {
-    let connector =
-        native_tls::TlsConnector::new().map_err(|e| format!("TLS init failed: {e}"))?;
+    let connector = native_tls::TlsConnector::new().map_err(|e| format!("TLS init failed: {e}"))?;
     Ok(ureq::AgentBuilder::new()
         .tls_connector(std::sync::Arc::new(connector))
         .timeout_connect(Duration::from_secs(15))
@@ -106,7 +105,7 @@ pub fn install_asset(
     db: &mut InstalledDb,
     overwrite: bool,
 ) -> Result<InstallOutcome, String> {
-    let name = asset.basename().to_string();
+    let name = tracking_key(asset);
     let kind = asset.kind();
 
     // Refuse code assets up front — no execution path exists or should.
@@ -165,6 +164,9 @@ pub fn install_asset(
                 tracing::warn!("installed {name} but couldn't write its sidecar: {e}");
             }
             record(db, &name, repo, asset);
+            // New pool file: flush the category-listing cache so pickers
+            // see it this frame, not after the TTL.
+            crate::config::pool::invalidate_cache();
             Ok(InstallOutcome::Installed { path: dest })
         }
         // Composed bundles are extracted from the verified zip, not written
@@ -172,6 +174,7 @@ pub fn install_asset(
         None => {
             let path = install_bundle(kind, &name, &bytes)?;
             record(db, &name, repo, asset);
+            crate::config::pool::invalidate_cache();
             Ok(InstallOutcome::Installed { path })
         }
     }
@@ -184,6 +187,27 @@ fn install_bundle(kind: &str, name: &str, zip_bytes: &[u8]) -> Result<PathBuf, S
     let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
     match kind {
         "skin" => {
+            // New-format packs (top-level `format` key in skin.toml): art
+            // goes into the shared pool, the manifest becomes an inert
+            // preset under skins/<name>/ — applied later by .setskin,
+            // never automatically (accessibility-first: no auto-restyle).
+            if crate::config::skin_pack::is_pack_format(zip_bytes) {
+                let pack = crate::config::skin_pack::read_pack_bytes(zip_bytes)?;
+                let report =
+                    crate::config::skin_pack::install_files(&pack).map_err(|e| format!("{e:#}"))?;
+                for warning in &report.warnings {
+                    tracing::warn!("skin pack '{stem}': {warning}");
+                }
+                let mut manifest = pack.manifest.clone();
+                // Collision renames re-pointed the assignments; the preset
+                // must apply what actually landed in the pool.
+                manifest.assignments = report.assignments;
+                crate::config::skin_pack::write_preset(stem, &manifest)
+                    .map_err(|e| format!("{e:#}"))?;
+                return Config::skins_dir()
+                    .map(|d| d.join(stem))
+                    .map_err(|e| format!("cannot resolve skins dir: {e}"));
+            }
             let skin_name = super::bundle::install_skin(stem, zip_bytes)?;
             Config::skins_dir()
                 .map(|d| d.join(skin_name))
@@ -207,6 +231,21 @@ fn install_bundle(kind: &str, name: &str, zip_bytes: &[u8]) -> Result<PathBuf, S
     }
 }
 
+/// The key an asset is tracked under in `jinx-installed.toml`.
+///
+/// Set pieces are named for their role, so every hand set ships a bare
+/// `lefthand.png` and every compass a bare `ne.png`. Keying on the basename
+/// alone would collapse every set into one entry — installing one set would
+/// report all the others as already-current, and auto-update would chase the
+/// wrong file. Set members are keyed `<set>/<file>`; everything else keeps
+/// its plain basename, so existing tracking entries stay valid.
+pub fn tracking_key(asset: &Asset) -> String {
+    match asset.set_name() {
+        Some(set) => format!("{set}/{}", asset.basename()),
+        None => asset.basename().to_string(),
+    }
+}
+
 /// Destination path for a plain single-file asset, or `None` for a kind that is
 /// a composed bundle needing extraction (`skin`, `layout`, `uipack`).
 fn plain_file_dest(asset: &Asset) -> Result<Option<PathBuf>, String> {
@@ -222,6 +261,16 @@ fn plain_file_dest(asset: &Asset) -> Result<Option<PathBuf>, String> {
             crate::core::mapdb_update::download_dir(&base).join(name),
         ));
     }
+    // Set members land in a folder named for their set
+    // (`compass/stormfront/ne.png`) so a set is one unit on disk: installable
+    // and removable together, with no cross-set filename collisions. Only the
+    // pooled image categories participate — `set_name` is directory-sanitized,
+    // and kinds with their own homes (dolls, icon sheets, sounds) ignore it.
+    let set = match kind {
+        "frame" | "background" | "compass" | "statusicon" | "hand" => asset.set_name(),
+        _ if asset.pool_category().is_some() => asset.set_name(),
+        _ => None,
+    };
     let dir = match kind {
         // Game data resolves through the data-pack local-store tier.
         "data" => Config::global_data_dir(),
@@ -240,6 +289,9 @@ fn plain_file_dest(asset: &Asset) -> Result<Option<PathBuf>, String> {
         "statusicon" => Config::global_image_category_dir("statusicons"),
         // Hand-widget icons (static picker + status-driven states).
         "hand" => Config::global_image_category_dir("hands"),
+        // Creature-card base sprites; the [creature_card] cascade finds
+        // them via the shared image pool ("creatures/{noun}.png").
+        "creature" => Config::global_image_category_dir("creatures"),
         // Sound packs land in the shared sounds dir (highlight sounds, music).
         "sound" => Config::sounds_dir(),
         // Composed bundles: extracted elsewhere, not a plain write.
@@ -253,6 +305,10 @@ fn plain_file_dest(asset: &Asset) -> Result<Option<PathBuf>, String> {
         },
     };
     let dir = dir.map_err(|e| format!("cannot resolve install dir: {e}"))?;
+    let dir = match set {
+        Some(set) => dir.join(set),
+        None => dir,
+    };
     Ok(Some(dir.join(name)))
 }
 
@@ -446,7 +502,10 @@ mod tests {
     use crate::core::jinx::repo::RepoSource;
 
     fn repo(url: &str) -> RepoSource {
-        RepoSource { name: "test-repo".into(), url: url.into() }
+        RepoSource {
+            name: "test-repo".into(),
+            url: url.into(),
+        }
     }
 
     #[test]
@@ -475,8 +534,10 @@ mod tests {
             other => panic!("expected Installed, got {other:?}"),
         };
         assert_eq!(std::fs::read(&dest).unwrap(), body_v1);
-        assert!(dest.ends_with("global/data/gameobj-data.xml") ||
-                dest.ends_with("global\\data\\gameobj-data.xml"));
+        assert!(
+            dest.ends_with("global/data/gameobj-data.xml")
+                || dest.ends_with("global\\data\\gameobj-data.xml")
+        );
         // Metadata recorded with the delivered digest.
         assert_eq!(db.get("gameobj-data.xml").unwrap().digest, a1.md5);
         assert_eq!(db.get("gameobj-data.xml").unwrap().kind, "data");
@@ -491,7 +552,10 @@ mod tests {
         let a2 = asset("/data/gameobj-data.xml", &digest_b64(&body_v2));
         let base = spawn_stub(body_v2.clone());
         let err = install_asset(&ag, &repo(&base), &a2, &mut db, false).unwrap_err();
-        assert!(err.contains("already exists") && err.contains("--force"), "{err}");
+        assert!(
+            err.contains("already exists") && err.contains("--force"),
+            "{err}"
+        );
 
         // ...and applied with overwrite.
         let base = spawn_stub(body_v2.clone());
@@ -521,8 +585,12 @@ mod tests {
             InstallOutcome::Installed { path } => path,
             other => panic!("expected Installed, got {other:?}"),
         };
-        assert!(dest.ends_with("global/images/icons/runes.png") ||
-                dest.ends_with("global\\images\\icons\\runes.png"), "{}", dest.display());
+        assert!(
+            dest.ends_with("global/images/icons/runes.png")
+                || dest.ends_with("global\\images\\icons\\runes.png"),
+            "{}",
+            dest.display()
+        );
         assert_eq!(db.get("runes.png").unwrap().kind, "iconmap");
 
         std::env::remove_var("VELLUM_FE_DIR");
@@ -546,8 +614,12 @@ mod tests {
             InstallOutcome::Installed { path } => path,
             other => panic!("expected Installed, got {other:?}"),
         };
-        assert!(dest.ends_with("global/images/dolls/soldier.png") ||
-                dest.ends_with("global\\images\\dolls\\soldier.png"), "{}", dest.display());
+        assert!(
+            dest.ends_with("global/images/dolls/soldier.png")
+                || dest.ends_with("global\\images\\dolls\\soldier.png"),
+            "{}",
+            dest.display()
+        );
         assert_eq!(db.get("soldier.png").unwrap().kind, "doll");
 
         std::env::remove_var("VELLUM_FE_DIR");
@@ -566,6 +638,7 @@ mod tests {
             ("compass", "compass"),
             ("statusicon", "statusicons"),
             ("hand", "hands"),
+            ("creature", "creatures"),
         ] {
             let mut db = InstalledDb::default();
             let body = format!("PNG-{kind}").into_bytes();
@@ -587,6 +660,119 @@ mod tests {
             );
             assert_eq!(db.get(&format!("asset-{kind}.png")).unwrap().kind, kind);
         }
+
+        std::env::remove_var("VELLUM_FE_DIR");
+    }
+
+    /// A set member installs into a folder named for its set, so the set is
+    /// one unit on disk and pieces of different sets never collide.
+    #[test]
+    fn install_set_member_lands_in_set_subfolder() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = tempfile::tempdir().unwrap();
+        std::env::set_var("VELLUM_FE_DIR", cfg.path());
+
+        let ag = agent().unwrap();
+        let mut db = InstalledDb::default();
+        let body = b"COMPASSPNG".to_vec();
+        let base = spawn_stub(body.clone());
+        let mut a = asset("/compass/ne.png", &digest_b64(&body));
+        a.kind = Some("compass".into());
+        a.vellum = Some(crate::core::jinx::protocol::VellumMeta {
+            set: Some("stormfront".into()),
+            ..Default::default()
+        });
+
+        let out = install_asset(&ag, &repo(&base), &a, &mut db, false).unwrap();
+        let dest = match out {
+            InstallOutcome::Installed { path } => path,
+            other => panic!("expected Installed, got {other:?}"),
+        };
+        let unix = "global/images/compass/stormfront/ne.png";
+        assert!(
+            dest.ends_with(unix) || dest.ends_with(&unix.replace('/', "\\")),
+            "{}",
+            dest.display()
+        );
+
+        std::env::remove_var("VELLUM_FE_DIR");
+    }
+
+    /// Set pieces are bare role names, so two sets both ship "lefthand.png".
+    /// They must track separately or installing one set would report every
+    /// other as already-current.
+    #[test]
+    fn set_members_track_under_distinct_keys() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = tempfile::tempdir().unwrap();
+        std::env::set_var("VELLUM_FE_DIR", cfg.path());
+
+        let ag = agent().unwrap();
+        let mut db = InstalledDb::default();
+
+        for set in ["bone", "meteor"] {
+            let body = format!("HAND-{set}").into_bytes();
+            let base = spawn_stub(body.clone());
+            let mut a = asset("/lefthand.png", &digest_b64(&body));
+            a.kind = Some("hand".into());
+            a.vellum = Some(crate::core::jinx::protocol::VellumMeta {
+                set: Some(set.into()),
+                ..Default::default()
+            });
+            let out = install_asset(&ag, &repo(&base), &a, &mut db, false).unwrap();
+            assert!(
+                matches!(out, InstallOutcome::Installed { .. }),
+                "{set} must install, not read as already-current"
+            );
+        }
+
+        // Both tracked, under set-qualified keys; the bare name is not a key.
+        assert!(db.get("bone/lefthand.png").is_some());
+        assert!(db.get("meteor/lefthand.png").is_some());
+        assert!(db.get("lefthand.png").is_none());
+        // And the files themselves didn't collide on disk.
+        let hands = cfg.path().join("global/images/hands");
+        assert!(hands.join("bone/lefthand.png").is_file());
+        assert!(hands.join("meteor/lefthand.png").is_file());
+
+        std::env::remove_var("VELLUM_FE_DIR");
+    }
+
+    /// A `set` that isn't directory-safe is ignored rather than obeyed: the
+    /// manifest must never be able to steer bytes out of the pool.
+    #[test]
+    fn install_rejects_path_escaping_set_name() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = tempfile::tempdir().unwrap();
+        std::env::set_var("VELLUM_FE_DIR", cfg.path());
+
+        let ag = agent().unwrap();
+        let mut db = InstalledDb::default();
+        let body = b"EVIL".to_vec();
+        let base = spawn_stub(body.clone());
+        let mut a = asset("/compass/ne.png", &digest_b64(&body));
+        a.kind = Some("compass".into());
+        a.vellum = Some(crate::core::jinx::protocol::VellumMeta {
+            set: Some("../../../escaped".into()),
+            ..Default::default()
+        });
+
+        let out = install_asset(&ag, &repo(&base), &a, &mut db, false).unwrap();
+        let dest = match out {
+            InstallOutcome::Installed { path } => path,
+            other => panic!("expected Installed, got {other:?}"),
+        };
+        // Falls back to the category root; nothing escapes the pool.
+        let unix = "global/images/compass/ne.png";
+        assert!(
+            dest.ends_with(unix) || dest.ends_with(&unix.replace('/', "\\")),
+            "{}",
+            dest.display()
+        );
+        assert!(
+            dest.starts_with(cfg.path()),
+            "must stay under the config dir"
+        );
 
         std::env::remove_var("VELLUM_FE_DIR");
     }
@@ -665,6 +851,63 @@ mod tests {
             .join("parchment/skin.toml")
             .is_file());
         assert_eq!(db.get("parchment.vellumpack").unwrap().kind, "skin");
+
+        std::env::remove_var("VELLUM_FE_DIR");
+    }
+
+    #[test]
+    fn pack_format_skin_installs_to_pool_as_preset() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = tempfile::tempdir().unwrap();
+        std::env::set_var("VELLUM_FE_DIR", cfg.path());
+        let ag = agent().unwrap();
+        let mut db = InstalledDb::default();
+
+        // A new-format pack: format key + an assigned background.
+        let zip = {
+            use std::io::Write as _;
+            let mut buf = Vec::new();
+            {
+                let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+                let opts = zip::write::SimpleFileOptions::default();
+                w.start_file("skin.toml", opts).unwrap();
+                w.write_all(
+                    b"format = 1\n[meta]\nname = \"paper\"\n\
+                      [assignments]\ndefault_background = \"backgrounds/paper.png\"\n",
+                )
+                .unwrap();
+                w.start_file("backgrounds/paper.png", opts).unwrap();
+                w.write_all(b"PNGBYTES").unwrap();
+                w.finish().unwrap();
+            }
+            buf
+        };
+        let base = spawn_stub(zip.clone());
+        let mut skin = asset("/skins/paper.vellumpack", &digest_b64(&zip));
+        skin.kind = Some("skin".into());
+        let out = install_asset(&ag, &repo(&base), &skin, &mut db, false).unwrap();
+        assert!(matches!(out, InstallOutcome::Installed { .. }));
+
+        // Art landed in the POOL, not under skins/.
+        let images = crate::config::Config::global_images_dir().unwrap();
+        assert_eq!(
+            std::fs::read(images.join("backgrounds/paper.png")).unwrap(),
+            b"PNGBYTES"
+        );
+        // The manifest became an inert preset — no art copied beside it.
+        let preset_dir = crate::config::Config::skins_dir().unwrap().join("paper");
+        assert!(preset_dir.join("skin.toml").is_file());
+        assert!(!preset_dir.join("backgrounds").exists());
+        let preset = crate::config::skin_pack::load_preset("paper").unwrap();
+        assert_eq!(
+            preset.assignments.default_background.as_deref(),
+            Some("backgrounds/paper.png")
+        );
+        // Install never touched the appearance store (no auto-restyle).
+        assert_eq!(
+            crate::config::appearance::AppearanceSettings::load_or_migrate(None),
+            crate::config::appearance::AppearanceSettings::default()
+        );
 
         std::env::remove_var("VELLUM_FE_DIR");
     }

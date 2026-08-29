@@ -8,11 +8,13 @@ mod config;
 mod core;
 mod data;
 mod frontend;
+mod launcher;
 mod migrate;
 mod network;
 mod parser;
 mod performance;
 mod platform;
+mod process_probe;
 mod selection;
 mod session_cache;
 mod sound;
@@ -109,6 +111,10 @@ struct Cli {
     #[arg(long, value_name = "PORT", help = config::profiles::help::WEB_PORT)]
     web_port: Option<u16>,
 
+    /// Address the web server binds to (overrides [web] bind in config.toml)
+    #[arg(long, value_name = "ADDR", help = config::profiles::help::WEB_BIND)]
+    web_bind: Option<String>,
+
     /// Setup terminal palette on startup using .setpalette (use with --color-mode slot)
     #[arg(long, help = config::profiles::help::SETUP_PALETTE)]
     setup_palette: bool,
@@ -159,6 +165,10 @@ impl DirectGameArg {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Vellum Studio: standalone art authoring — calibrate pool frames and
+    /// creature sprites without launching the game
+    Studio,
+
     /// Validate layout configuration
     ValidateLayout {
         /// Layout file to validate
@@ -183,6 +193,72 @@ enum Commands {
         /// Print detailed progress information
         #[arg(short, long)]
         verbose: bool,
+    },
+
+    /// Maintainer tool: extract curated base-map membership (uid rosters
+    /// only, no coordinates) from a local Saga install. Use --out
+    /// defaults/curated_maps.toml to refresh the file shipped with the app;
+    /// the no --out form writes a user-side override instead. End users
+    /// never need this — the shipped rosters are built in.
+    ExtractCuratedMaps {
+        /// Saga resources directory (default: auto-detect the stock install)
+        #[arg(long, value_name = "DIR")]
+        saga_dir: Option<PathBuf>,
+
+        /// Output TOML file (default: ~/.vellum-fe/global/data/curated_maps.toml)
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+
+        /// Show what would be extracted without writing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Maintainer tool: bake defaults/bestiary.json from the lich-5
+    /// creature templates plus Saga's spawn tables (joined by creature
+    /// name, spawn uids resolved through the curated maps). End users
+    /// never need this — the shipped bestiary is built in.
+    ExtractBestiary {
+        /// lich-5 creatures directory (the schema-v3 .rb templates)
+        #[arg(long, value_name = "DIR")]
+        creatures_dir: PathBuf,
+
+        /// Saga resources directory holding map-data/prime/creatures.json
+        /// (omit to skip the spawn join)
+        #[arg(long, value_name = "DIR")]
+        saga_dir: Option<PathBuf>,
+
+        /// Output file (default: defaults/bestiary.json)
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+
+        /// Show what would be extracted without writing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Validate a skin pack (a zip or an unzipped pack directory): every
+    /// assignment must resolve to art inside the pack, embedded/sidecar
+    /// metadata must parse per its category's schema. Exit 1 on errors.
+    /// Used by vellum-assets CI on submissions.
+    ValidateSkin {
+        /// Skin pack zip file, or a directory laid out like one
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
+    },
+
+    /// Convert a legacy live-manifest skin (global/skins/<NAME>/) into a
+    /// shareable skin pack zip. Maps doll + calibration, compass, frames,
+    /// default background/border, status icons, edges and control faces;
+    /// prints what has no pack equivalent. The legacy skin is not touched.
+    MigrateSkin {
+        /// Installed skin name (a directory under global/skins/)
+        #[arg(value_name = "NAME")]
+        skin: String,
+
+        /// Output zip (default: <config>/exports/<NAME>-skin.zip)
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
     },
 
     /// Import highlights from a Wrayth/StormFront settings XML file
@@ -244,9 +320,33 @@ fn main() -> Result<()> {
     // Parse CLI arguments
     let mut cli = Cli::parse();
 
+    // Custom data directory FIRST — subcommands (studio, validate-skin,
+    // migrate-skin, …) read the pool/config through the same resolver, so
+    // --data-dir must land in the env var before any of them dispatch.
+    if let Some(data_dir) = &cli.data_dir {
+        std::env::set_var("VELLUM_FE_DIR", data_dir);
+        tracing::info!("Using custom data directory: {:?}", data_dir);
+    } else if let Ok(env_dir) = std::env::var("VELLUM_FE_DIR") {
+        tracing::info!("Using data directory from VELLUM_FE_DIR: {}", env_dir);
+    }
+
     // Handle subcommands
     if let Some(command) = cli.command {
         match command {
+            Commands::Studio => {
+                #[cfg(feature = "gui")]
+                {
+                    #[cfg(windows)]
+                    detach_exclusive_console();
+                    return frontend::gui::studio::run_studio();
+                }
+                #[cfg(not(feature = "gui"))]
+                {
+                    eprintln!("✗ This build has no GUI support; Vellum Studio needs the gui feature");
+                    std::process::exit(1);
+                }
+            }
+
             Commands::ValidateLayout { layout } => {
                 // Load the layout file
                 let layout_result = if let Some(path) = layout {
@@ -339,6 +439,229 @@ fn main() -> Result<()> {
                 return Ok(());
             }
 
+            Commands::ValidateSkin { path } => {
+                println!("Validating skin pack: {}", path.display());
+                let pack = if path.is_dir() {
+                    config::skin_pack::read_pack_dir(&path)
+                } else {
+                    match std::fs::read(&path) {
+                        Ok(bytes) => config::skin_pack::read_pack_bytes(&bytes),
+                        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+                    }
+                };
+                let pack = match pack {
+                    Ok(pack) => pack,
+                    Err(e) => {
+                        eprintln!("✗ {e}");
+                        std::process::exit(1);
+                    }
+                };
+                let findings = config::skin_pack::validate(&pack);
+                for warning in &findings.warnings {
+                    println!("! {warning}");
+                }
+                for error in &findings.errors {
+                    eprintln!("✗ {error}");
+                }
+                if findings.ok() {
+                    println!(
+                        "✓ '{}' is valid: {} file(s), format {}",
+                        pack.manifest.meta.name,
+                        pack.files.len(),
+                        pack.manifest.format
+                    );
+                } else {
+                    eprintln!(
+                        "✗ {} error(s), {} warning(s)",
+                        findings.errors.len(),
+                        findings.warnings.len()
+                    );
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+
+            Commands::MigrateSkin { skin, out } => {
+                println!("Migrating legacy skin '{skin}' to a skin pack");
+                let (pack, warnings) = match config::skin_pack::migrate_legacy(&skin) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        eprintln!("✗ {e:#}");
+                        std::process::exit(1);
+                    }
+                };
+                for warning in &warnings {
+                    println!("! {warning}");
+                }
+                let findings = config::skin_pack::validate(&pack);
+                for warning in &findings.warnings {
+                    println!("! {warning}");
+                }
+                if !findings.ok() {
+                    for error in &findings.errors {
+                        eprintln!("✗ {error}");
+                    }
+                    std::process::exit(1);
+                }
+                let dest = match out {
+                    Some(path) => path,
+                    None => {
+                        let dir = config::Config::base_dir()?.join("exports");
+                        std::fs::create_dir_all(&dir)?;
+                        dir.join(format!("{skin}-skin.zip"))
+                    }
+                };
+                if let Err(e) = config::skin_pack::write_pack_zip(&pack, &dest) {
+                    eprintln!("✗ {e:#}");
+                    std::process::exit(1);
+                }
+                println!(
+                    "✓ wrote {} ({} file(s)) — install with .importskin, or share it",
+                    dest.display(),
+                    pack.files.len()
+                );
+                return Ok(());
+            }
+
+            Commands::ExtractCuratedMaps {
+                saga_dir,
+                out,
+                dry_run,
+            } => {
+                use crate::core::curated_maps;
+
+                println!("Curated Map Membership Extraction");
+                println!("=================================");
+                let layouts_json = curated_maps::find_saga_layouts(saga_dir.as_deref()).context(
+                    "No Saga install found. Pass --saga-dir <resources dir> \
+                         or set SAGA_RESOURCES_DIR",
+                )?;
+                println!("Source: {}", layouts_json.display());
+
+                let extracted = curated_maps::extract_from_saga(&layouts_json)?;
+                println!(
+                    "Extracted {} maps covering {} rooms (Saga layoutVersion {})",
+                    extracted.maps.len(),
+                    extracted.coverage_len(),
+                    extracted
+                        .source_layout_version
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                );
+
+                let out_path = match out {
+                    Some(path) => path,
+                    None => config::Config::global_data_dir()?.join("curated_maps.toml"),
+                };
+
+                // Merge over any existing snapshot so maps Saga has since
+                // retired aren't dropped.
+                let mut snapshot = match std::fs::read_to_string(&out_path) {
+                    Ok(text) => {
+                        let existing =
+                            curated_maps::CuratedMaps::from_toml(&text).with_context(|| {
+                                format!(
+                                    "existing {} is corrupt; move it aside or pass --out",
+                                    out_path.display()
+                                )
+                            })?;
+                        println!(
+                            "Merging over existing snapshot ({} maps)",
+                            existing.maps.len()
+                        );
+                        existing
+                    }
+                    Err(_) => curated_maps::CuratedMaps::default(),
+                };
+                snapshot.merge_from(extracted);
+                snapshot.version = curated_maps::SNAPSHOT_VERSION;
+
+                if dry_run {
+                    println!(
+                        "DRY RUN — would write {} maps to {}",
+                        snapshot.maps.len(),
+                        out_path.display()
+                    );
+                    for (slug, map) in &snapshot.maps {
+                        println!("  {:<44} {:>5} rooms  ({})", slug, map.uids.len(), map.name);
+                    }
+                } else {
+                    config::write_atomic(&out_path, snapshot.to_toml()?)
+                        .with_context(|| format!("Failed to write {}", out_path.display()))?;
+                    println!(
+                        "Wrote {} maps to {}",
+                        snapshot.maps.len(),
+                        out_path.display()
+                    );
+                }
+                return Ok(());
+            }
+
+            Commands::ExtractBestiary {
+                creatures_dir,
+                saga_dir,
+                out,
+                dry_run,
+            } => {
+                use crate::core::bestiary;
+
+                println!("Bestiary Extraction");
+                println!("===================");
+                let (mut entries, failed) = bestiary::extract_from_lich(&creatures_dir)?;
+                println!(
+                    "Parsed {} templates from {}",
+                    entries.len(),
+                    creatures_dir.display()
+                );
+                if !failed.is_empty() {
+                    println!("FAILED to parse {} templates:", failed.len());
+                    for f in &failed {
+                        println!("  {f}");
+                    }
+                }
+
+                if let Some(saga) = saga_dir {
+                    let creatures_json = saga.join("map-data").join("prime").join("creatures.json");
+                    let text = std::fs::read_to_string(&creatures_json)
+                        .with_context(|| format!("reading {}", creatures_json.display()))?;
+                    let curated = core::curated_maps::CuratedMaps::embedded().unwrap_or_default();
+                    let unmatched = bestiary::join_spawns(&mut entries, &text, &curated)?;
+                    let with_spawns = entries.iter().filter(|e| !e.spawns.is_empty()).count();
+                    println!(
+                        "Spawn join: {} entries located, {} spawn names had no template",
+                        with_spawns,
+                        unmatched.len()
+                    );
+                    if dry_run {
+                        for name in &unmatched {
+                            println!("  no template: {name}");
+                        }
+                    }
+                }
+
+                let out_path = out.unwrap_or_else(|| PathBuf::from("defaults/bestiary.json"));
+                if dry_run {
+                    println!(
+                        "DRY RUN — would write {} entries to {}",
+                        entries.len(),
+                        out_path.display()
+                    );
+                } else {
+                    let file = bestiary::BestiaryFile {
+                        version: bestiary::FILE_VERSION,
+                        entries,
+                    };
+                    config::write_atomic(&out_path, serde_json::to_string_pretty(&file)?)
+                        .with_context(|| format!("Failed to write {}", out_path.display()))?;
+                    println!(
+                        "Wrote {} entries to {}",
+                        file.entries.len(),
+                        out_path.display()
+                    );
+                }
+                return Ok(());
+            }
+
             Commands::ImportHighlights { src, out, dry_run } => {
                 let xml = std::fs::read_to_string(&src)
                     .with_context(|| format!("Failed to read {}", src.display()))?;
@@ -382,10 +705,7 @@ fn main() -> Result<()> {
                 }
 
                 let out_path = out.unwrap_or_else(|| {
-                    let stem = src
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("wrayth");
+                    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("wrayth");
                     src.with_file_name(format!("{}-highlights.toml", stem))
                 });
                 let toml_str = config::wrayth_import::to_toml_string(&result.highlights)?;
@@ -393,7 +713,11 @@ fn main() -> Result<()> {
                     .with_context(|| format!("Failed to write {}", out_path.display()))?;
 
                 println!();
-                println!("Wrote {} highlights to {}", result.highlights.len(), out_path.display());
+                println!(
+                    "Wrote {} highlights to {}",
+                    result.highlights.len(),
+                    out_path.display()
+                );
                 if let Ok(global) = config::Config::common_highlights_path() {
                     println!(
                         "To activate for all characters, merge or copy it to {}",
@@ -406,13 +730,7 @@ fn main() -> Result<()> {
         }
     }
 
-    // Set custom data directory if specified (via CLI or environment variable)
-    if let Some(data_dir) = &cli.data_dir {
-        std::env::set_var("VELLUM_FE_DIR", data_dir);
-        tracing::info!("Using custom data directory: {:?}", data_dir);
-    } else if let Ok(env_dir) = std::env::var("VELLUM_FE_DIR") {
-        tracing::info!("Using data directory from VELLUM_FE_DIR: {}", env_dir);
-    }
+    // (custom data directory was applied before subcommand dispatch)
 
     // Launcher mode: explicit --launcher, or a bare double-click/no-args
     // start. Sessions are spawned from there as separate processes.
@@ -439,6 +757,13 @@ fn main() -> Result<()> {
         config::Config::load_with_options(profile, cli.port)?
     };
 
+    // Fold legacy `<set>_<role>` pool art into set folders, once, before any
+    // frontend reads the pool. Set art (compass, statusicons) installs and
+    // lists as one unit now; this brings art installed under the old flat
+    // layout along. Returns the pool-path rewrites so saved per-image
+    // references can be fixed up to match.
+    let pool_rewrites = config::pool::migrate_sets();
+
     // Apply CLI flag overrides (CLI takes precedence over config.toml)
     if let Some(port) = cli.port {
         config.connection.port = port;
@@ -456,15 +781,19 @@ fn main() -> Result<()> {
         config.web.enabled = true;
         config.web.port = web_port;
     }
+    if let Some(web_bind) = cli.web_bind.as_deref() {
+        // Setting a bind address implies wanting the web server, same as
+        // --web-port. Without this, a profile that set only web_bind="0.0.0.0"
+        // (default port) would apply the address but never start the server.
+        config.web.enabled = true;
+        config.web.bind = web_bind.to_string();
+    }
     // Store setup_palette flag for frontend to use after initialization
     let setup_palette = cli.setup_palette;
 
     // Build direct connection config if enabled
     // Uses --character for login (not --profile, which is only for config directory)
-    let game_code_arg = cli
-        .game
-        .map(|g| g.code().to_string())
-        .or(profile_game_code);
+    let game_code_arg = cli.game.map(|g| g.code().to_string()).or(profile_game_code);
     let direct_config = network::DirectConnectConfig::from_cli(
         cli.direct,
         cli.account.clone(),
@@ -601,6 +930,9 @@ fn apply_launch_profile(cli: &mut Cli, name: &str) -> Result<Option<String>> {
     }
     if cli.web_port.is_none() {
         cli.web_port = profile.web_port;
+    }
+    if cli.web_bind.is_none() {
+        cli.web_bind = profile.web_bind.clone();
     }
     cli.nosound |= profile.nosound;
     cli.setup_palette |= profile.setup_palette;

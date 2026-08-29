@@ -73,11 +73,7 @@ fn core_and_data_do_not_reference_egui() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut violations = Vec::new();
     for layer in ["core", "data", "config"] {
-        scan_dir(
-            &src.join(layer),
-            &["egui", "eframe"],
-            &mut violations,
-        );
+        scan_dir(&src.join(layer), &["egui", "eframe"], &mut violations);
     }
     assert!(
         violations.is_empty(),
@@ -119,6 +115,9 @@ fn core_is_android_safe() {
             violations.push(format!("src/parser.rs:{}: {}", idx + 1, line.trim()));
         }
     }
+    // The parser was split into src/parser/ submodules; they carry the same
+    // Android-safety obligation as the facade file.
+    scan_dir(&src.join("parser"), needles, &mut violations);
     assert!(
         violations.is_empty(),
         "core/, data/, and parser.rs must not use desktop-only crates directly \
@@ -147,5 +146,80 @@ fn config_root_stays_a_facade() {
         lines <= MAX_CONFIG_ROOT_LINES,
         "src/config.rs has {lines} lines (limit {MAX_CONFIG_ROOT_LINES}). \
          Move new types/impls into the appropriate src/config/ submodule."
+    );
+}
+
+#[test]
+fn split_parents_stay_facades() {
+    // The 2026-08 monolith splits moved impl blocks into submodules
+    // (frontend/gui/app/, core/app_core/state/, frontend/tui/window_editor/,
+    // core/messages/, frontend/gui/app/widgets/, parser/). The residual
+    // parents hold the type definitions, dispatchers, and (for now) the test
+    // modules — new methods belong in the matching submodule. Limits are the
+    // current size rounded up a little; if one trips, move code down into a
+    // submodule instead of raising the cap.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let caps: &[(&str, usize)] = &[
+        ("src/frontend/gui/app.rs", 3600),
+        ("src/core/app_core/state.rs", 2100),
+        ("src/frontend/tui/window_editor.rs", 1700),
+        ("src/core/messages.rs", 800),
+        ("src/frontend/gui/app/widgets.rs", 700),
+        ("src/parser.rs", 1100),
+    ];
+    let mut violations = Vec::new();
+    for (rel, cap) in caps {
+        let path = root.join(rel);
+        let lines = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {}", path.display(), e))
+            .lines()
+            .count();
+        if lines > *cap {
+            violations.push(format!("{rel}: {lines} lines (limit {cap})"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "split parent files must stay facades — move new code into their submodules:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn catalog_access_goes_through_the_seams() {
+    // Window-system redesign Phase 6: the template catalog's enumeration,
+    // gating and id-mapping surface is reachable ONLY through the seams
+    // (core::local_catalog, core::view_resolver) and inside config itself.
+    // The three id-maps are deleted outright; referencing them anywhere is
+    // an error. The rest are Config methods production code must reach via
+    // the seam so catalog swaps stay provable.
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let needles = [
+        "dialog_id_to_template",
+        "stream_id_to_template",
+        "id_has_widget_template",
+        "Config::list_window_templates",
+        "Config::template_game_type",
+        "Config::get_templates_by_category",
+        "Config::get_addable_templates_by_category",
+        "Config::get_visible_templates_by_category",
+        "Config::get_layout_templates_by_category",
+        "Config::get_window_template",
+    ];
+    let mut violations = Vec::new();
+    scan_dir(&src, &needles, &mut violations);
+    violations.retain(|v| {
+        let path = v.split(".rs:").next().unwrap_or("").replace('\\', "/");
+        let in_allowed = path.contains("/src/config")
+            || path.ends_with("/src/core/local_catalog")
+            || path.ends_with("/src/core/view_resolver");
+        let line = v.rsplit(": ").next().unwrap_or("");
+        let comment_only = line.trim_start().starts_with("//");
+        !in_allowed && !comment_only
+    });
+    assert!(
+        violations.is_empty(),
+        "catalog access outside the seams (route through core::local_catalog / core::view_resolver):\n{}",
+        violations.join("\n")
     );
 }

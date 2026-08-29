@@ -123,6 +123,90 @@ pub struct WindowTemplateStore {
     pub templates: Vec<WindowTemplateEntry>,
 }
 
+/// THE ordered catalog: every built-in window key with its game gating
+/// (redesign Phase 6 — one source of truth; formerly a 67-entry parallel
+/// name list plus a separate `template_game_type` match). Order is the
+/// catalog order the Phase 0 golden fixture pins. User presets from the
+/// template stores layer on top in `list_window_templates`.
+pub const CATALOG: &[(&str, Option<GameType>)] = &[
+    ("health", None),
+    ("mana", None),
+    ("stamina", None),
+    ("spirit", None),
+    ("concentration", Some(GameType::DR)),
+    ("stance", None),
+    ("progress_custom", None),
+    ("dashboard", None),
+    ("poisoned", None),
+    ("bleeding", None),
+    ("diseased", None),
+    ("stunned", None),
+    ("webbed", None),
+    ("standing", None),
+    ("kneeling", None),
+    ("sitting", None),
+    ("prone", None),
+    ("hidden", None),
+    ("invisible", None),
+    ("joined", None),
+    ("dead", None),
+    ("main", None),
+    ("thoughts", None),
+    ("speech", None),
+    ("bestiary", None),
+    ("announcements", None),
+    ("loot", None),
+    ("death", None),
+    ("logons", None),
+    ("familiar", None),
+    ("ambients", None),
+    ("bounty", None),
+    ("society", None),
+    ("text_custom", None),
+    ("chat", None),
+    ("tabbedtext_custom", None),
+    ("targets", None),
+    ("creaturefield", Some(GameType::GS4)),
+    ("players", None),
+    ("items", None),
+    ("entity_custom", None),
+    ("roundtime", None),
+    ("casttime", None),
+    ("stuntime", None),
+    ("aimtime", Some(GameType::GS4)),
+    ("pulse", Some(GameType::GS4)),
+    ("countdown_custom", None),
+    ("left", None),
+    ("right", None),
+    ("spell", None),
+    ("buffs", None),
+    ("debuffs", None),
+    ("cooldowns", None),
+    ("active_spells", None),
+    ("alert_timers", None),
+    ("active_effects_custom", None),
+    ("inventory", None),
+    ("reserve", Some(GameType::GS4)),
+    ("room", None),
+    ("spells", None),
+    ("missingspells", None),
+    ("containers", Some(GameType::GS4)),
+    ("bestiaryview", Some(GameType::GS4)),
+    ("compass", None),
+    ("map", None),
+    ("injuries", None),
+    ("quickbar", None),
+    ("hotkeybar", None),
+    ("spacer", None),
+    ("perception", Some(GameType::DR)),
+    ("experience", Some(GameType::DR)),
+    ("gs4_experience", Some(GameType::GS4)),
+    ("encum", None),
+    ("minivitals", Some(GameType::GS4)),
+    ("betrayer", Some(GameType::GS4)),
+    ("multiaccount", None),
+    ("quests", Some(GameType::GS4)),
+];
 
 impl Config {
     /// Get a window template by name
@@ -383,6 +467,19 @@ impl Config {
                     current_only: false,
                 },
             }),
+            "quests" => Some(WindowDef::Quests {
+                base: WindowBase {
+                    name: "quests".to_string(),
+                    title: Some("Quests".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(14),
+                    cols: Width::new(45),
+                    min_rows: Some(4),
+                    min_cols: Some(20),
+                    ..base_defaults.clone()
+                },
+            }),
             "targets" => Some(WindowDef::Targets {
                 base: WindowBase {
                     name: "targets".to_string(),
@@ -400,6 +497,20 @@ impl Config {
                     show_body_part_count: false,
                     status_position: None,
                 },
+            }),
+            "creaturefield" => Some(WindowDef::CreatureField {
+                base: WindowBase {
+                    name: "creaturefield".to_string(),
+                    title: Some("Creature Field".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(16),
+                    cols: Width::new(60),
+                    min_rows: Some(8),
+                    min_cols: Some(30),
+                    ..base_defaults.clone()
+                },
+                data: CreatureFieldWidgetData::default(),
             }),
             "players" => Some(WindowDef::Players {
                 base: WindowBase {
@@ -468,10 +579,9 @@ impl Config {
                 data: DashboardWidgetData {
                     layout: default_dashboard_layout(),
                     spacing: default_dashboard_spacing(),
-                    // New dashboards hide inactive statuses by default so the
-                    // grid isn't a wall of dim icons; users can uncheck it in
-                    // the dashboard editor. (The serde LOAD default stays
-                    // false so existing saved layouts keep what they had.)
+                    // Hide inactive statuses by default so the grid isn't a
+                    // wall of dim icons; users can uncheck it in the dashboard
+                    // editor. Matches the serde load default (config.rs).
                     hide_inactive: true,
                     indicators: Vec::new(),
                 },
@@ -599,6 +709,208 @@ impl Config {
                 },
             }),
 
+            // Posture + presence indicators. The game reports these as
+            // Icon{STANDING,KNEELING,SITTING,PRONE,HIDDEN,INVISIBLE,JOINED,DEAD}
+            // (see core::state::StatusInfo). Shipping them as first-class
+            // templates makes their art user-customizable (like the afflictions
+            // above) and lets a single combined "posture" indicator drive all
+            // four postures via `states` conditions. The GUI already carries a
+            // vector pictogram for every one of these ids (status_icons.rs), so
+            // they render as art regardless of the text `icon` glyph; the glyph
+            // is a TUI-side fallback chosen to be present in the bundled fonts.
+            "standing" => Some(WindowDef::Indicator {
+                base: WindowBase {
+                    name: "standing".to_string(),
+                    title: Some("Standing".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(2),
+                    cols: Width::new(1),
+                    min_rows: Some(2),
+                    max_rows: Some(2),
+                    min_cols: Some(1),
+                    max_cols: Some(1),
+                    show_border: false,
+                    ..base_defaults.clone()
+                },
+                data: IndicatorWidgetData {
+                    icon: Some("St".to_string()),
+                    indicator_id: Some("STANDING".to_string()),
+                    inactive_color: None,
+                    active_color: Some("#55b86c".to_string()),
+                    default_status: None,
+                    default_color: Some("#55b86c".to_string()),
+                },
+            }),
+            "kneeling" => Some(WindowDef::Indicator {
+                base: WindowBase {
+                    name: "kneeling".to_string(),
+                    title: Some("Kneeling".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(2),
+                    cols: Width::new(1),
+                    min_rows: Some(2),
+                    max_rows: Some(2),
+                    min_cols: Some(1),
+                    max_cols: Some(1),
+                    show_border: false,
+                    ..base_defaults.clone()
+                },
+                data: IndicatorWidgetData {
+                    icon: Some("Kn".to_string()),
+                    indicator_id: Some("KNEELING".to_string()),
+                    inactive_color: None,
+                    active_color: Some("#c9a54d".to_string()),
+                    default_status: None,
+                    default_color: Some("#c9a54d".to_string()),
+                },
+            }),
+            "sitting" => Some(WindowDef::Indicator {
+                base: WindowBase {
+                    name: "sitting".to_string(),
+                    title: Some("Sitting".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(2),
+                    cols: Width::new(1),
+                    min_rows: Some(2),
+                    max_rows: Some(2),
+                    min_cols: Some(1),
+                    max_cols: Some(1),
+                    show_border: false,
+                    ..base_defaults.clone()
+                },
+                data: IndicatorWidgetData {
+                    icon: Some("Si".to_string()),
+                    indicator_id: Some("SITTING".to_string()),
+                    inactive_color: None,
+                    active_color: Some("#c9a54d".to_string()),
+                    default_status: None,
+                    default_color: Some("#c9a54d".to_string()),
+                },
+            }),
+            "prone" => Some(WindowDef::Indicator {
+                base: WindowBase {
+                    name: "prone".to_string(),
+                    title: Some("Prone".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(2),
+                    cols: Width::new(1),
+                    min_rows: Some(2),
+                    max_rows: Some(2),
+                    min_cols: Some(1),
+                    max_cols: Some(1),
+                    show_border: false,
+                    ..base_defaults.clone()
+                },
+                data: IndicatorWidgetData {
+                    icon: Some("Pr".to_string()),
+                    indicator_id: Some("PRONE".to_string()),
+                    inactive_color: None,
+                    active_color: Some("#d67d3e".to_string()),
+                    default_status: None,
+                    default_color: Some("#d67d3e".to_string()),
+                },
+            }),
+            "hidden" => Some(WindowDef::Indicator {
+                base: WindowBase {
+                    name: "hidden".to_string(),
+                    title: Some("Hidden".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(2),
+                    cols: Width::new(1),
+                    min_rows: Some(2),
+                    max_rows: Some(2),
+                    min_cols: Some(1),
+                    max_cols: Some(1),
+                    show_border: false,
+                    ..base_defaults.clone()
+                },
+                data: IndicatorWidgetData {
+                    icon: Some("".to_string()), // Nerdfont eye-slash
+                    indicator_id: Some("HIDDEN".to_string()),
+                    inactive_color: None,
+                    active_color: Some("#7a7aa8".to_string()),
+                    default_status: None,
+                    default_color: Some("#7a7aa8".to_string()),
+                },
+            }),
+            "invisible" => Some(WindowDef::Indicator {
+                base: WindowBase {
+                    name: "invisible".to_string(),
+                    title: Some("Invisible".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(2),
+                    cols: Width::new(1),
+                    min_rows: Some(2),
+                    max_rows: Some(2),
+                    min_cols: Some(1),
+                    max_cols: Some(1),
+                    show_border: false,
+                    ..base_defaults.clone()
+                },
+                data: IndicatorWidgetData {
+                    icon: Some("".to_string()), // Nerdfont ghost
+                    indicator_id: Some("INVISIBLE".to_string()),
+                    inactive_color: None,
+                    active_color: Some("#9a9ac0".to_string()),
+                    default_status: None,
+                    default_color: Some("#9a9ac0".to_string()),
+                },
+            }),
+            "joined" => Some(WindowDef::Indicator {
+                base: WindowBase {
+                    name: "joined".to_string(),
+                    title: Some("Joined".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(2),
+                    cols: Width::new(1),
+                    min_rows: Some(2),
+                    max_rows: Some(2),
+                    min_cols: Some(1),
+                    max_cols: Some(1),
+                    show_border: false,
+                    ..base_defaults.clone()
+                },
+                data: IndicatorWidgetData {
+                    icon: Some("".to_string()), // Nerdfont users/group
+                    indicator_id: Some("JOINED".to_string()),
+                    inactive_color: None,
+                    active_color: Some("#5aa0d0".to_string()),
+                    default_status: None,
+                    default_color: Some("#5aa0d0".to_string()),
+                },
+            }),
+            "dead" => Some(WindowDef::Indicator {
+                base: WindowBase {
+                    name: "dead".to_string(),
+                    title: Some("Dead".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(2),
+                    cols: Width::new(1),
+                    min_rows: Some(2),
+                    max_rows: Some(2),
+                    min_cols: Some(1),
+                    max_cols: Some(1),
+                    show_border: false,
+                    ..base_defaults.clone()
+                },
+                data: IndicatorWidgetData {
+                    icon: Some("".to_string()), // Nerdfont skull
+                    indicator_id: Some("DEAD".to_string()),
+                    inactive_color: None,
+                    active_color: Some("#cd4d4d".to_string()),
+                    default_status: None,
+                    default_color: Some("#cd4d4d".to_string()),
+                },
+            }),
+
             "spirit" => Some(WindowDef::Progress {
                 base: WindowBase {
                     name: "spirit".to_string(),
@@ -666,7 +978,7 @@ impl Config {
                 },
             }),
 
-"progress_custom" => Some(WindowDef::Progress {
+            "progress_custom" => Some(WindowDef::Progress {
                 base: WindowBase {
                     name: String::new(), // Auto-generated by WindowEditor
                     title: Some("Custom".to_string()),
@@ -680,7 +992,7 @@ impl Config {
                     ..base_defaults.clone()
                 },
                 data: ProgressWidgetData {
-                id: None,
+                    id: None,
                     label: None,
                     color: None,
                     numbers_only: false,
@@ -706,8 +1018,9 @@ impl Config {
                     icon: Some(default_countdown_icon().chars().next().unwrap_or('█')),
                     color: None,
                     cast_color: None,
-                    background_color: None,
-                },
+                    countdown_background_color: None,
+                    show_when_zero: None,
+                    count_past_zero: None,                },
             }),
 
             "casttime" => Some(WindowDef::Countdown {
@@ -728,8 +1041,39 @@ impl Config {
                     icon: Some(default_countdown_icon().chars().next().unwrap_or('█')),
                     color: None,
                     cast_color: None,
-                    background_color: None,
+                    countdown_background_color: None,
+                    show_when_zero: None,
+                    count_past_zero: None,
                 },
+            }),
+
+            // Extended-feed pulse clock (<pulse min max mana>): counts down
+            // to the earliest arrival of the next game pulse. show_when_zero
+            // defaults on so "Pulse 0" reads as "armed - pulse imminent"
+            // during the min..max window instead of the widget blanking.
+            "pulse" => Some(WindowDef::Countdown {
+                base: WindowBase {
+                    name: "pulse".to_string(),
+                    title: Some("Pulse".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(3),
+                    cols: Width::new(20),
+                    show_border: true,
+                    text_color: Some("#9370DB".to_string()), // Medium purple
+                    ..base_defaults.clone()
+                },
+                data: CountdownWidgetData {
+                    id: Some("pulse".to_string()),
+                    label: None,
+                    icon: Some(default_countdown_icon().chars().next().unwrap_or('█')),
+                    color: None,
+                    cast_color: None,
+                    countdown_background_color: None,
+                    show_when_zero: Some(true),
+                    // 0 = earliest possible arrival; negative = seconds deep
+                    // into the min..max window (bottoms out ~-29).
+                    count_past_zero: Some(true),                },
             }),
 
             "stuntime" => Some(WindowDef::Countdown {
@@ -750,8 +1094,34 @@ impl Config {
                     icon: Some(default_countdown_icon().chars().next().unwrap_or('█')),
                     color: None,
                     cast_color: None,
-                    background_color: None,
+                    countdown_background_color: None,
+                    show_when_zero: None,
+                    count_past_zero: None,
                 },
+            }),
+
+            // Aimed-shot timer (AimTimerDialog on the wire); GS4-only.
+            "aimtime" => Some(WindowDef::Countdown {
+                base: WindowBase {
+                    name: "aimtime".to_string(),
+                    title: Some("Aim".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(3),
+                    cols: Width::new(20),
+                    show_border: true,
+                    text_color: Some("#FFA500".to_string()), // Orange
+                    ..base_defaults.clone()
+                },
+                data: CountdownWidgetData {
+                    id: Some("aimtime".to_string()),
+                    label: None,
+                    icon: Some(default_countdown_icon().chars().next().unwrap_or('█')),
+                    color: None,
+                    cast_color: None,
+                    countdown_background_color: None,
+                    show_when_zero: None,
+                    count_past_zero: None,                },
             }),
 
             "countdown_custom" => Some(WindowDef::Countdown {
@@ -771,8 +1141,9 @@ impl Config {
                     icon: Some(default_countdown_icon().chars().next().unwrap_or('█')),
                     color: None,
                     cast_color: None,
-                    background_color: None,
-                },
+                    countdown_background_color: None,
+                    show_when_zero: None,
+                    count_past_zero: None,                },
             }),
 
             "map" => Some(WindowDef::Map {
@@ -798,7 +1169,7 @@ impl Config {
                     row: Row::new(0),
                     col: Col::new(0),
                     rows: Height::new(5), // 3 for compass grid + 2 for border
-                    cols: Width::new(9), // 7 for compass grid + 2 for border
+                    cols: Width::new(9),  // 7 for compass grid + 2 for border
                     show_border: true,
                     min_rows: Some(3),
                     min_cols: Some(7),
@@ -817,7 +1188,7 @@ impl Config {
                     title: Some("Injuries".to_string()),
                     row: Row::new(0),
                     col: Col::new(0),
-                    rows: Height::new(8),  // 6 for injury doll + 2 for border
+                    rows: Height::new(8), // 6 for injury doll + 2 for border
                     cols: Width::new(10), // 8 for injury doll (5+3 for labels) + 2 for border
                     show_border: true,
                     min_rows: Some(6),
@@ -833,6 +1204,7 @@ impl Config {
                     scar1_color: Some("#999999".to_string()),   // Light gray
                     scar2_color: Some("#777777".to_string()),   // Medium gray
                     scar3_color: Some("#555555".to_string()),   // Darker gray
+                    doll_set: None,
                 },
             }),
 
@@ -896,6 +1268,24 @@ impl Config {
                 },
             }),
 
+            // Client-authored countdown bars started by alerts. An ordinary
+            // effects window on a client-owned category: same bars, same
+            // ticking, no new renderer.
+            "alert_timers" => Some(WindowDef::ActiveEffects {
+                base: WindowBase {
+                    name: "alert_timers".to_string(),
+                    title: Some("Timers".to_string()),
+                    rows: Height::new(10),
+                    cols: Width::new(30),
+                    show_border: true,
+                    ..base_defaults.clone()
+                },
+                data: ActiveEffectsWidgetData {
+                    bar_color: None,
+                    category: crate::core::alert_timers::TIMERS_CATEGORY.to_string(),
+                },
+            }),
+
             "active_effects_custom" => Some(WindowDef::ActiveEffects {
                 base: WindowBase {
                     name: String::new(), // Auto-generated by WindowEditor
@@ -927,7 +1317,7 @@ impl Config {
                 data: HandWidgetData {
                     icon: Some("L:".to_string()),
                     icon_color: None,
-                    text_color: None,
+                    hand_text_color: None,
                     states: Vec::new(),
                 },
             }),
@@ -948,7 +1338,7 @@ impl Config {
                 data: HandWidgetData {
                     icon: Some("R:".to_string()),
                     icon_color: None,
-                    text_color: None,
+                    hand_text_color: None,
                     states: Vec::new(),
                 },
             }),
@@ -969,7 +1359,7 @@ impl Config {
                 data: HandWidgetData {
                     icon: Some("S:".to_string()),
                     icon_color: None,
-                    text_color: None,
+                    hand_text_color: None,
                     states: Vec::new(),
                 },
             }),
@@ -1007,6 +1397,28 @@ impl Config {
                     streams: vec!["speech".to_string()],
                     buffer_size: 10000,
                     wordwrap: true,
+                    show_timestamps: false,
+                    timestamp_position: None,
+                    compact: false,
+                },
+            }),
+
+            "bestiary" => Some(WindowDef::Text {
+                base: WindowBase {
+                    name: "bestiary".to_string(),
+                    title: Some("Bestiary".to_string()),
+                    rows: Height::new(24),
+                    cols: Width::new(69),
+                    show_border: true,
+                    ..base_defaults.clone()
+                },
+                data: TextWidgetData {
+                    // .bestiary output; wordwrap off keeps the 65-col boxes
+                    // and tables aligned (the window scrolls horizontally
+                    // when narrower).
+                    streams: vec!["bestiary".to_string()],
+                    buffer_size: 10000,
+                    wordwrap: false,
                     show_timestamps: false,
                     timestamp_position: None,
                     compact: false,
@@ -1165,7 +1577,7 @@ impl Config {
                 },
             }),
 
-"text_custom" => Some(WindowDef::Text {
+            "text_custom" => Some(WindowDef::Text {
                 base: WindowBase {
                     name: String::new(),
                     title: None,
@@ -1298,14 +1710,72 @@ impl Config {
                     name: String::new(), // Will be set by caller with auto-generated name
                     rows: Height::new(2),
                     cols: Width::new(2),
-                    show_border: false, // Spacers never show borders
-                    show_title: false, // Spacers never show titles
+                    show_border: false,            // Spacers never show borders
+                    show_title: false,             // Spacers never show titles
                     transparent_background: false, // Respects theme background color
                     ..base_defaults
                 },
                 data: SpacerWidgetData {},
             }),
 
+            "multiaccount" => Some(WindowDef::MultiAccount {
+                base: WindowBase {
+                    name: "multiaccount".to_string(),
+                    title: Some("Characters".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(12),
+                    cols: Width::new(46),
+                    min_rows: Some(6),
+                    min_cols: Some(24),
+                    ..base_defaults.clone()
+                },
+                data: MultiAccountWidgetData::default(),
+            }),
+            "missingspells" => Some(WindowDef::MissingSpells {
+                base: WindowBase {
+                    name: "missingspells".to_string(),
+                    title: Some("Missing Spells".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(8),
+                    cols: Width::new(28),
+                    min_rows: Some(3),
+                    min_cols: Some(14),
+                    ..base_defaults.clone()
+                },
+                data: MissingSpellsWidgetData {},
+            }),
+            // Managed-inventory container tree (extended feed, .invsync)
+            "containers" => Some(WindowDef::Containers {
+                base: WindowBase {
+                    name: "containers".to_string(),
+                    title: Some("Containers".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(20),
+                    cols: Width::new(40),
+                    min_rows: Some(5),
+                    min_cols: Some(20),
+                    ..base_defaults.clone()
+                },
+                data: ContainersWidgetData {},
+            }),
+            // Bestiary browser (GUI app-style pages over the bundled codex)
+            "bestiaryview" => Some(WindowDef::BestiaryView {
+                base: WindowBase {
+                    name: "bestiaryview".to_string(),
+                    title: Some("Bestiary Browser".to_string()),
+                    row: Row::new(0),
+                    col: Col::new(0),
+                    rows: Height::new(24),
+                    cols: Width::new(60),
+                    min_rows: Some(8),
+                    min_cols: Some(30),
+                    ..base_defaults.clone()
+                },
+                data: BestiaryViewWidgetData {},
+            }),
             "perception" => Some(WindowDef::Perception {
                 base: WindowBase {
                     name: "perception".to_string(),
@@ -1352,7 +1822,7 @@ impl Config {
                     title: Some("Experience".to_string()),
                     row: Row::new(0),
                     col: Col::new(0),
-                    rows: Height::new(5),           // 3 default content rows (level, mind, exp) + 2 borders
+                    rows: Height::new(5), // 3 default content rows (level, mind, exp) + 2 borders
                     cols: Width::new(30),
                     min_rows: Some(3), // 1 content row + borders (fields are toggleable)
                     max_rows: Some(7), // 5 content rows (level, mind, exp, total, ascension) + borders
@@ -1378,7 +1848,7 @@ impl Config {
                     title: Some("Encumbrance".to_string()),
                     row: Row::new(0),
                     col: Col::new(0),
-                    rows: Height::new(4),           // 1 bar + 1 label + 2 borders = 4 total
+                    rows: Height::new(4), // 1 bar + 1 label + 2 borders = 4 total
                     cols: Width::new(25),
                     min_rows: Some(3), // 1 content row + borders (bar/label are toggleable)
                     max_rows: Some(4), // Maximum with borders + label
@@ -1432,7 +1902,7 @@ impl Config {
                     col: Col::new(0),
                     rows: Height::new(4), // 1 bar + 1 item + 2 borders
                     cols: Width::new(30),
-                    min_rows: Some(3), // bar + borders (when show_items=false)
+                    min_rows: Some(3),  // bar + borders (when show_items=false)
                     max_rows: Some(12), // Allow growth for more items
                     min_cols: Some(20),
                     show_border: true,
@@ -1498,79 +1968,10 @@ impl Config {
     /// Get list of all available window templates
     /// Returns all windows that can be added via .menu
     pub fn list_window_templates() -> Vec<String> {
-        let mut templates = vec![
-            // Progress bars
-            "health".to_string(),
-            "mana".to_string(),
-            "stamina".to_string(),
-            "spirit".to_string(),
-            "concentration".to_string(), // DR-specific
-            "stance".to_string(),
-            "progress_custom".to_string(),
-            "dashboard".to_string(),
-            "poisoned".to_string(),
-            "bleeding".to_string(),
-            "diseased".to_string(),
-            "stunned".to_string(),
-            "webbed".to_string(),
-            // Text windows
-            "main".to_string(),
-            "thoughts".to_string(),
-            "speech".to_string(),
-            "announcements".to_string(),
-            "loot".to_string(),
-            "death".to_string(),
-            "logons".to_string(),
-            "familiar".to_string(),
-            "ambients".to_string(),
-            "bounty".to_string(),
-            "society".to_string(),
-            "text_custom".to_string(),
-            // Tabbed text windows
-            "chat".to_string(),
-            "tabbedtext_custom".to_string(),
-            // Entity
-            "targets".to_string(),
-            "players".to_string(),
-            "items".to_string(),
-            "entity_custom".to_string(),
-            // Countdowns
-            "roundtime".to_string(),
-            "casttime".to_string(),
-            "stuntime".to_string(),
-            "countdown_custom".to_string(),
-            // Hands
-            "left".to_string(),
-            "right".to_string(),
-            "spell".to_string(),
-            // Active Effects
-            "buffs".to_string(),
-            "debuffs".to_string(),
-            "cooldowns".to_string(),
-            "active_spells".to_string(),
-            "active_effects_custom".to_string(),
-            // Other
-            "inventory".to_string(),
-            "reserve".to_string(),
-            "room".to_string(),
-            "spells".to_string(),
-            "compass".to_string(),
-            "map".to_string(),
-            "injuries".to_string(),
-            "quickbar".to_string(),
-            "hotkeybar".to_string(),
-            "spacer".to_string(),
-            // "performance" removed - now overlay-only via F12
-            "perception".to_string(),
-            "experience".to_string(),     // DR-specific
-            "gs4_experience".to_string(), // GS4-specific
-            "encum".to_string(),          // Available for both games
-            "minivitals".to_string(),     // GS4-specific
-            "betrayer".to_string(),       // GS4-specific
-            // command_input is NOT in this list - it's always present and can't be added/removed
-        ];
+        // Built-ins from THE catalog table, then the user preset stores
+        // (the never-die layer) appended with case-insensitive dedup.
+        let mut templates: Vec<String> = CATALOG.iter().map(|(name, _)| name.to_string()).collect();
 
-        // Add enabled global window templates
         if let Ok(store) = Self::load_window_template_store() {
             for tpl in store.templates {
                 if !tpl.enabled {
@@ -1601,26 +2002,17 @@ impl Config {
     /// Get the game type requirement for a template
     /// Returns None if template is available for all games
     pub fn template_game_type(name: &str) -> Option<GameType> {
-        match name {
-            // DR-specific templates
-            "experience" | "concentration" | "perception" => Some(GameType::DR),
-            // GS4-specific templates
-            "gs4_experience" | "betrayer" | "minivitals" | "reserve" => Some(GameType::GS4),
-            // All others (including encum) available for both games
-            _ => None,
-        }
+        // Phase 6: gating lives in THE catalog table (user presets and
+        // unknown names gate to None, available for both games).
+        CATALOG
+            .iter()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, game)| *game)
     }
 
-    /// Map dialog ID to template name when they differ.
-    /// Most dialogs use the same ID as the template, but some have special mappings.
-    pub fn dialog_id_to_template(dialog_id: &str) -> &str {
-        match dialog_id {
-            // GS4 expr dialog -> gs4_experience template
-            "expr" => "gs4_experience",
-            // Most dialogs use the same ID as template
-            _ => dialog_id,
-        }
-    }
+    // Phase 6: the dialog/stream id-maps (dialog_id_to_template,
+    // id_has_widget_template, stream_id_to_template) moved into
+    // core::view_resolver as the dedicated-view tables.
 
     /// List window templates filtered by game type
     pub fn list_window_templates_for_game(game: Option<GameType>) -> Vec<String> {
@@ -1683,8 +2075,8 @@ impl Config {
             return Ok(IndicatorTemplateStore::default());
         }
 
-        let contents =
-            fs::read_to_string(&path).context(format!("Failed to read indicator templates at {:?}", path))?;
+        let contents = fs::read_to_string(&path)
+            .context(format!("Failed to read indicator templates at {:?}", path))?;
         let mut store: IndicatorTemplateStore = toml::from_str(&contents)
             .context(format!("Failed to parse indicator templates at {:?}", path))?;
 
@@ -1734,8 +2126,8 @@ impl Config {
             return Ok(WindowTemplateStore::default());
         }
 
-        let contents =
-            fs::read_to_string(&path).context(format!("Failed to read window templates at {:?}", path))?;
+        let contents = fs::read_to_string(&path)
+            .context(format!("Failed to read window templates at {:?}", path))?;
         let mut store: WindowTemplateStore = toml::from_str(&contents)
             .context(format!("Failed to parse window templates at {:?}", path))?;
 
@@ -1784,9 +2176,7 @@ impl Config {
         let mut store = Self::load_window_template_store().unwrap_or_default();
         let key = window.name().to_lowercase();
 
-        store
-            .templates
-            .retain(|tpl| tpl.name.to_lowercase() != key);
+        store.templates.retain(|tpl| tpl.name.to_lowercase() != key);
 
         store.templates.push(WindowTemplateEntry {
             name: window.name().to_string(),
@@ -1816,10 +2206,7 @@ impl Config {
         for template_name in Self::list_window_templates() {
             if let Some(template) = Self::get_window_template(&template_name) {
                 let category = WidgetCategory::from_widget_type(template.widget_type());
-                categories
-                    .entry(category)
-                    .or_default()
-                    .push(template_name);
+                categories.entry(category).or_default().push(template_name);
             }
         }
 
@@ -1879,7 +2266,8 @@ impl Config {
         include_hidden: bool,
     ) -> HashMap<WidgetCategory, Vec<String>> {
         let all_by_category = Self::get_templates_by_category();
-        let included = |w: &crate::config::WindowDef| include_hidden || w.base().visibility.is_shown();
+        let included =
+            |w: &crate::config::WindowDef| include_hidden || w.base().visibility.is_shown();
 
         let mut visible_by_category: HashMap<WidgetCategory, Vec<String>> = all_by_category
             .into_iter()
@@ -1969,5 +2357,50 @@ impl Config {
             .filter(|w| w.base().visibility.is_shown())
             .map(|w| w.name().to_string())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod dialog_template_mapping_tests {
+    use super::*;
+
+    // effect_dialog_ids_resolve_to_their_widget_templates moved to
+    // core::view_resolver (Phase 6: the mapping lives there now).
+
+    #[test]
+    fn standard_status_indicators_all_have_templates() {
+        // Every self-status the game reports (core::state::StatusInfo) must be a
+        // first-class indicator template so its icon is user-customizable and a
+        // combined indicator can drive it. Postures were previously absent,
+        // leaving them as uncustomizable runtime-only dashboard cells.
+        for name in [
+            "poisoned",
+            "bleeding",
+            "diseased",
+            "stunned",
+            "webbed", // afflictions
+            "standing",
+            "kneeling",
+            "sitting",
+            "prone", // postures
+            "hidden",
+            "invisible",
+            "joined",
+            "dead", // presence
+        ] {
+            assert!(
+                Config::get_window_template(name).is_some(),
+                "indicator template '{name}' must exist"
+            );
+        }
+
+        // And they surface in the customizable indicator-template list.
+        let ids: std::collections::HashSet<String> = Config::list_indicator_templates()
+            .into_iter()
+            .map(|t| t.id.to_ascii_uppercase())
+            .collect();
+        for id in ["STANDING", "KNEELING", "SITTING", "PRONE", "DEAD", "HIDDEN"] {
+            assert!(ids.contains(id), "indicator template list missing '{id}'");
+        }
     }
 }

@@ -54,6 +54,7 @@ enum BandCell {
     Button { index: usize, text: String },
     DropDown { index: usize, text: String },
     Progress { index: usize },
+    Label { text: String },
 }
 
 /// Group the anchor-grid resolution into horizontal bands for the TUI:
@@ -74,12 +75,12 @@ fn positioned_band_cells(dialog: &DialogState) -> Option<Vec<Vec<BandCell>>> {
     for control in controls {
         use crate::data::ui_state::PositionedControlKind;
         let cell = match control.kind {
-            PositionedControlKind::Button(index) => dialog.buttons.get(index).map(|b| {
-                BandCell::Button {
+            PositionedControlKind::Button(index) => {
+                dialog.buttons.get(index).map(|b| BandCell::Button {
                     index,
                     text: display_label(b),
-                }
-            }),
+                })
+            }
             PositionedControlKind::DropDown(index) => dialog.dropdowns.get(index).map(|d| {
                 let shown = d
                     .options
@@ -92,9 +93,30 @@ fn positioned_band_cells(dialog: &DialogState) -> Option<Vec<Vec<BandCell>>> {
                     text: format!("[{} ▼]", shown),
                 }
             }),
-            PositionedControlKind::ProgressBar(index) => {
-                dialog.progress_bars.get(index).map(|_| BandCell::Progress { index })
+            PositionedControlKind::ProgressBar(index) => dialog
+                .progress_bars
+                .get(index)
+                .map(|_| BandCell::Progress { index }),
+            PositionedControlKind::Label(index) => {
+                dialog.display_labels.get(index).map(|l| BandCell::Label {
+                    text: l.value.clone(),
+                })
             }
+            // Links/spinboxes surface read-only in the banded TUI view
+            // (activation stays with the GUI panel; the TUI popup path
+            // keeps its own focus flow).
+            PositionedControlKind::Link(index) => {
+                dialog.links.get(index).map(|l| BandCell::Label {
+                    text: format!("[{}]", l.label),
+                })
+            }
+            PositionedControlKind::SpinBox(index) => {
+                dialog.spinboxes.get(index).map(|s| BandCell::Label {
+                    text: format!("<{}>", s.value),
+                })
+            }
+            // Skins + anchor-only images have no TUI representation.
+            PositionedControlKind::Skin(_) | PositionedControlKind::Image(_) => None,
         };
         let Some(cell) = cell else { continue };
         if (control.rect.1 - band_y).abs() > 12.0 || bands.is_empty() {
@@ -108,9 +130,9 @@ fn positioned_band_cells(dialog: &DialogState) -> Option<Vec<Vec<BandCell>>> {
 
 fn band_cell_text_len(cell: &BandCell, dialog: &DialogState) -> usize {
     match cell {
-        BandCell::Button { text, .. } | BandCell::DropDown { text, .. } => {
-            text.chars().count()
-        }
+        BandCell::Button { text, .. }
+        | BandCell::DropDown { text, .. }
+        | BandCell::Label { text } => text.chars().count(),
         BandCell::Progress { index } => dialog
             .progress_bars
             .get(*index)
@@ -478,7 +500,8 @@ pub fn compute_dialog_layout(screen: Rect, dialog: &DialogState) -> DialogLayout
                         },
                         BandHit::DropDown(*index),
                     )),
-                    BandCell::Progress { .. } => {}
+                    // Progress bars and plain labels aren't clickable.
+                    BandCell::Progress { .. } | BandCell::Label { .. } => {}
                 }
                 cell_x = cell_x.saturating_add(cell_width + 2);
             }
@@ -1128,6 +1151,9 @@ pub fn render_dialog(
                             spans.push(Span::styled(pb.text.clone(), normal_style_banded));
                         }
                     }
+                    BandCell::Label { text } => {
+                        spans.push(Span::styled(text.clone(), normal_style_banded));
+                    }
                 }
             }
             lines.push(Line::from(spans));
@@ -1154,9 +1180,7 @@ pub fn render_dialog(
             .border_style(
                 Style::default().fg(crossterm_bridge::to_ratatui_color(theme.menu_border)),
             )
-            .style(
-                Style::default().bg(crossterm_bridge::to_ratatui_color(theme.menu_background)),
-            );
+            .style(Style::default().bg(crossterm_bridge::to_ratatui_color(theme.menu_background)));
         Paragraph::new(lines).block(block).render(layout.area, buf);
         return;
     }
@@ -1376,7 +1400,11 @@ pub fn render_dialog_panel(
                 }
                 match cell {
                     BandCell::Button { index, text } => {
-                        let style = if *index == dialog.selected { selected } else { normal };
+                        let style = if *index == dialog.selected {
+                            selected
+                        } else {
+                            normal
+                        };
                         spans.push(Span::styled(text.clone(), style));
                     }
                     BandCell::DropDown { text, .. } => {
@@ -1386,6 +1414,9 @@ pub fn render_dialog_panel(
                         if let Some(pb) = dialog.progress_bars.get(*index) {
                             spans.push(Span::styled(pb.text.clone(), normal));
                         }
+                    }
+                    BandCell::Label { text } => {
+                        spans.push(Span::styled(text.clone(), normal));
                     }
                 }
             }

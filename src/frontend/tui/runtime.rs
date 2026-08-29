@@ -263,11 +263,13 @@ async fn async_run(
     // The TUI has no fallback input bar (the GUI does), so the command
     // input window renders even when the layout marks it hidden.
     app_core.force_show_command_input = true;
+    // This runtime drains disconnect_requested, so keep-open `.quit` works.
+    app_core.detach_quit_supported = true;
 
     // Start the web frontend sidecar if enabled (off by default). The
     // server runs as a tokio task; core feeds it via the attached sink,
     // and remote client commands arrive on remote_rx.
-    let mut remote_rx = if app_core.config.web.enabled {
+    let mut remote_rx = if app_core.config.web.should_serve() {
         let session_label = character
             .clone()
             .or_else(|| app_core.config.connection.character.clone())
@@ -343,6 +345,10 @@ async fn async_run(
     let (width, height) = frontend.size();
     app_core.init_windows(width, height);
 
+    // Connection mode for anything that sends `;` commands (travel's `;go2`
+    // fallback). A direct eAccess session has no Lich to hand off to.
+    app_core.set_lich_connected(direct.is_none());
+
     // Initial render to create widgets (needed before loading history)
     frontend.render(&mut app_core)?;
 
@@ -376,10 +382,13 @@ async fn async_run(
     }
 
     // Spawn network connection task. `direct`/`host`/`login_key` are kept
-    // around so `.connect` can re-dial after a disconnect. On a `.connect`
-    // (reconnect=true, Lich mode) with nothing listening — Lich exits with
-    // the game — the configured relaunch_command restarts it and we wait
-    // for the port before attaching.
+    // around so `.reconnect` can re-dial after a disconnect; `server_tx` is
+    // cloned so a fresh task feeds the same `server_rx` the loop reads.
+    // `raw_logger` owns a thread and can't be cloned, so each spawn takes
+    // its own (a reconnect rebuilds it from `app_core.config`). On a
+    // reconnect in Lich mode with nothing listening — Lich exits with the
+    // game — the configured relaunch_command restarts it and we wait for
+    // the port before attaching.
     let spawn_network = |direct: Option<crate::network::DirectConnectConfig>,
                          host: String,
                          login_key: Option<String>,
@@ -428,7 +437,7 @@ async fn async_run(
                                 }
                             }
                             if !up {
-                                say(&server_tx, "Lich did not come up within 2 minutes; giving up. Try .connect again.").await;
+                                say(&server_tx, "Lich did not come up within 2 minutes; giving up. Try .reconnect again.").await;
                                 let _ = server_tx.send(ServerMessage::Disconnected).await;
                                 return;
                             }
@@ -481,31 +490,6 @@ async fn async_run(
 
     // Main event loop
     while app_core.running {
-        // `.connect`: re-dial the game with fresh channels. The old network
-        // task has normally already exited with the dropped connection.
-        if app_core.reconnect_requested {
-            app_core.reconnect_requested = false;
-            network_handle.abort();
-            let (new_tx, new_rx) = mpsc::unbounded_channel::<String>();
-            command_tx = new_tx;
-            let raw_logger = match crate::network::RawLogger::new(&app_core.config) {
-                Ok(logger) => logger,
-                Err(e) => {
-                    tracing::error!("Failed to initialize raw logger: {}", e);
-                    None
-                }
-            };
-            network_handle = spawn_network(
-                direct.clone(),
-                host.clone(),
-                login_key.clone(),
-                server_tx.clone(),
-                new_rx,
-                raw_logger,
-                app_core.config.connection.relaunch_command.clone(),
-                true,
-            );
-        }
         // Fire delayed startup music once its deadline passes
         if startup_music_at.is_some_and(|t| Instant::now() >= t) {
             startup_music_at = None;
@@ -529,8 +513,7 @@ async fn async_run(
                                 window: rect.clone(),
                                 monitors: screens,
                             };
-                            if crate::window_position::save(character.as_deref(), &config).is_ok()
-                            {
+                            if crate::window_position::save(character.as_deref(), &config).is_ok() {
                                 last_saved_window = Some(rect);
                             }
                         }
@@ -599,6 +582,53 @@ async fn async_run(
             }
         }
 
+        // `.reconnect` (via UiAction::Reconnect) sets a flag core can't act on
+        // itself — the network channels live here. Rebuild the session with a
+        // fresh command channel and a task pointed at the existing server_rx.
+        if app_core.take_reconnect_request() {
+            if app_core.game_state.connected {
+                app_core.add_system_message("Already connected — nothing to reconnect.");
+            } else {
+                network_handle.abort();
+
+                let (new_command_tx, new_command_rx) = mpsc::unbounded_channel::<String>();
+                command_tx = new_command_tx;
+
+                // Fresh raw logger (owns a writer thread); the old one flushes
+                // and drops with the aborted task.
+                let raw_logger = match crate::network::RawLogger::new(&app_core.config) {
+                    Ok(logger) => logger,
+                    Err(e) => {
+                        tracing::error!("Reconnect: failed to init raw logger: {e}");
+                        None
+                    }
+                };
+
+                network_handle = spawn_network(
+                    direct.clone(),
+                    host.clone(),
+                    login_key.clone(),
+                    server_tx.clone(),
+                    new_command_rx,
+                    raw_logger,
+                    app_core.config.connection.relaunch_command.clone(),
+                    true,
+                );
+                app_core.add_system_message("Reconnecting…");
+            }
+            app_core.needs_render = true;
+        }
+
+        // Keep-open `.quit`: core asked us to drop the connection but keep
+        // the app (and scrollback) alive. Aborting the task closes the socket
+        // — that IS the Lich detach — and no ServerMessage::Disconnected will
+        // arrive from a killed task, so flip the flag ourselves.
+        if app_core.take_disconnect_request() {
+            network_handle.abort();
+            app_core.game_state.connected = false;
+            app_core.needs_render = true;
+        }
+
         // Poll for frontend events (keyboard, mouse, resize)
         let events = frontend.poll_events()?;
         app_core
@@ -622,10 +652,20 @@ async fn async_run(
                     )?;
 
                     if let Some(cmd) = command {
-                        app_core
-                            .perf_stats
-                            .record_bytes_sent((cmd.len() + 1) as u64);
-                        let _ = command_tx.send(cmd);
+                        if cmd.trim_start().starts_with('.') {
+                            // Synthetic client links (bestiary tables, etc.)
+                            // carry dot-commands; those re-enter dot dispatch
+                            // instead of going to the game.
+                            app_core
+                                .message_processor
+                                .pending_client_commands
+                                .push(cmd.trim().to_string());
+                        } else {
+                            app_core
+                                .perf_stats
+                                .record_bytes_sent((cmd.len() + 1) as u64);
+                            let _ = command_tx.send(cmd);
+                        }
                     }
 
                     if handled {
@@ -667,7 +707,9 @@ async fn async_run(
                     crate::core::remote::RemoteEvent::Command(text) => {
                         tracing::debug!("remote command: '{}'", text);
                         frontend.command_input_record_external("command_input", &text);
-                        if let Some(cmd) = frontend.handle_command_submission(text, &mut app_core)? {
+                        if let Some(cmd) =
+                            frontend.handle_command_submission(text, &mut app_core)?
+                        {
                             app_core
                                 .perf_stats
                                 .record_bytes_sent((cmd.len() + 1) as u64);
@@ -730,6 +772,31 @@ async fn async_run(
                     }
                     crate::core::remote::RemoteEvent::Notice(message) => {
                         app_core.add_system_message(&message);
+                    }
+                    crate::core::remote::RemoteEvent::LauncherSshGet {
+                        client_id,
+                        request_id,
+                    } => {
+                        app_core.handle_remote_launcher_ssh_get(client_id, request_id);
+                    }
+                    crate::core::remote::RemoteEvent::LauncherSshPut {
+                        client_id,
+                        request_id,
+                        user,
+                        host,
+                        port,
+                        remote_os,
+                        generate_key,
+                    } => {
+                        app_core.handle_remote_launcher_ssh_put(
+                            client_id,
+                            request_id,
+                            user,
+                            host,
+                            port,
+                            remote_os,
+                            generate_key,
+                        );
                     }
                     crate::core::remote::RemoteEvent::ConfigGet {
                         client_id,
@@ -823,7 +890,8 @@ async fn async_run(
                         scope,
                         slices,
                     } => {
-                        app_core.handle_remote_touch_wheel_put(client_id, request_id, scope, slices);
+                        app_core
+                            .handle_remote_touch_wheel_put(client_id, request_id, scope, slices);
                     }
                     crate::core::remote::RemoteEvent::WebUiSubscribe { page } => {
                         app_core.webui_subscribe(&page);
@@ -853,8 +921,7 @@ async fn async_run(
                         scope,
                         name,
                     } => {
-                        app_core
-                            .handle_remote_highlight_delete(client_id, request_id, scope, name);
+                        app_core.handle_remote_highlight_delete(client_id, request_id, scope, name);
                     }
                     crate::core::remote::RemoteEvent::SessionConnect { .. }
                     | crate::core::remote::RemoteEvent::SessionDisconnect => {
@@ -872,11 +939,16 @@ async fn async_run(
                         // shouldn't bury real typed commands.
                         let Some(command) = app_core.config.macros.resolve(&id).map(String::from)
                         else {
-                            tracing::warn!("remote macro id '{}' did not resolve (stale client?)", id);
+                            tracing::warn!(
+                                "remote macro id '{}' did not resolve (stale client?)",
+                                id
+                            );
                             continue;
                         };
                         tracing::debug!("remote macro '{}': '{}'", id, command);
-                        if let Some(cmd) = frontend.handle_command_submission(command, &mut app_core)? {
+                        if let Some(cmd) =
+                            frontend.handle_command_submission(command, &mut app_core)?
+                        {
                             app_core
                                 .perf_stats
                                 .record_bytes_sent((cmd.len() + 1) as u64);
@@ -886,8 +958,7 @@ async fn async_run(
                     crate::core::remote::RemoteEvent::WheelPick { key, path } => {
                         // Resolved against config like macros; same dispatch
                         // as typed input, skipping history.
-                        let Some(command) = app_core.wheel_pick_command(&key, &path)
-                        else {
+                        let Some(command) = app_core.wheel_pick_command(&key, &path) else {
                             tracing::warn!(
                                 "remote wheel pick '{}' {:?} did not resolve (stale client?)",
                                 key,
@@ -896,7 +967,9 @@ async fn async_run(
                             continue;
                         };
                         tracing::debug!("remote wheel pick '{}' {:?}: '{}'", key, path, command);
-                        if let Some(cmd) = frontend.handle_command_submission(command, &mut app_core)? {
+                        if let Some(cmd) =
+                            frontend.handle_command_submission(command, &mut app_core)?
+                        {
                             app_core
                                 .perf_stats
                                 .record_bytes_sent((cmd.len() + 1) as u64);

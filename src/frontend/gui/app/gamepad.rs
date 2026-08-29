@@ -44,8 +44,23 @@ pub(super) fn gamepad_button_name(button: gilrs::Button) -> Option<&'static str>
 
 /// All bindable button names, for the editor's dropdown.
 pub(super) const GAMEPAD_BUTTON_NAMES: [&str; 17] = [
-    "south", "east", "north", "west", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "l1",
-    "r1", "l2", "r2", "l3", "r3", "select", "start", "guide",
+    "south",
+    "east",
+    "north",
+    "west",
+    "dpad_up",
+    "dpad_down",
+    "dpad_left",
+    "dpad_right",
+    "l1",
+    "r1",
+    "l2",
+    "r2",
+    "l3",
+    "r3",
+    "select",
+    "start",
+    "guide",
 ];
 
 /// Compass commands by left-stick sector, clockwise from north.
@@ -79,6 +94,19 @@ impl FireMode {
             "retract" => Self::Retract,
             _ => Self::Release,
         }
+    }
+}
+
+/// A slice's effective fire mode: its own `fire_type` when set, else the
+/// global default (F3a migration — old configs behave exactly as before).
+/// `None` = a dead-zone slice (`fire_type = "none"`), which can never fire.
+/// The mixed-sweep rule (F3b) follows from calling this per event for the
+/// slice under the aim at that moment.
+fn effective_fire_mode(slice: &WheelSlice, default: FireMode) -> Option<FireMode> {
+    match slice.fire_type.as_deref() {
+        Some("none") => None,
+        Some(s) => Some(FireMode::from_str(s)),
+        None => Some(default),
     }
 }
 
@@ -140,6 +168,10 @@ impl VellumGuiApp {
         let any_connected = gilrs.gamepads().next().is_some();
         for (id, connected) in connections {
             let name = gilrs.gamepad(id).name().to_string();
+            // A (re)connect starts from unproven axes: no aim-stick scroll
+            // until the stick is seen centered once (phantom stale-axis
+            // readings arrive deflected from the very first frame).
+            self.gp_aim_seen_center = false;
             self.app_core.add_system_message(&if connected {
                 format!("Controller connected: {}", name)
             } else {
@@ -185,6 +217,32 @@ impl VellumGuiApp {
         // True when the in-effect aim stick is also the movement stick, so
         // movement must be silenced while that wheel is open.
         let aim_is_move_stick = aim_on_right == move_on_right;
+        // Remember the OPEN wheel's aiming stick: once the wheel closes,
+        // aim_x/aim_y revert to the default stick, but the spent latch and
+        // the release grace must keep judging the stick that actually
+        // aimed (a wheel whose `stick` override is the movement stick
+        // leaves THAT stick deflected, not the default one).
+        if self.gp_wheel.is_some() || self.gp_wheel_fired {
+            self.gp_wheel_aim_on_right = aim_on_right;
+            self.gp_wheel_aim_was_move = aim_is_move_stick;
+        }
+
+        // Stale-axis guard: a live analog stick jitters every few frames,
+        // so a deflected value that stays BIT-IDENTICAL for seconds is a
+        // frozen driver cache, not the user (seen live: aim_y=0.808 for
+        // 2,546 straight frames pinning the story window at the top).
+        // Only the level-triggered scroll below consults this — movement
+        // and interact cycling are edge-triggered and self-limiting. A
+        // pegged full-tilt hold clamps to a constant too, so a long max-
+        // speed scroll pauses after this window; wiggling resumes it.
+        if (aim_x, aim_y) != self.gp_aim_prev {
+            self.gp_aim_prev = (aim_x, aim_y);
+            self.gp_aim_last_change = Some(std::time::Instant::now());
+            self.gp_aim_stale_logged = false;
+        }
+        let aim_stale = self
+            .gp_aim_last_change
+            .is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(2));
 
         for button in pressed {
             // The controller editor's "press a button" capture wins over
@@ -214,6 +272,12 @@ impl VellumGuiApp {
             self.gp_stick_sector =
                 stick.and_then(|(x, y_up)| stick_sector(x, y_up, self.gp_stick_sector));
         }
+        // Once opened, the overlay stays up at least this long: a noisy
+        // contact's release+repress inside the window reads as one
+        // continuous hold instead of an open/close strobe. Nothing can
+        // dwell-commit this fast, so delaying the close never delays a
+        // real fire.
+        let wheel_min_open_ms = self.app_core.config.controller_tuning.wheel_min_open_ms as u128;
         match (self.gp_wheel.is_some(), held_key) {
             (false, Some(key)) => {
                 // A fired leaf keeps the wheel closed for the rest of this
@@ -226,32 +290,46 @@ impl VellumGuiApp {
                         aimed: None,
                         candidate: None,
                         candidate_since: None,
-                        rearm_until_center: false,
+                        // Spent latch: after a fire, no new dwell may start
+                        // until the stick has returned to center once — a
+                        // still-deflected stick can't instantly re-aim and
+                        // re-fire on a fresh hold.
+                        rearm_until_center: self.gp_wheel_spent,
                         peak_magnitude: 0.0,
                     });
+                    self.gp_wheel_opened_at = Some(std::time::Instant::now());
                     self.app_core.needs_render = true;
                 }
             }
             (true, None) => {
-                // Release: fire the committed leaf, if any and if the
-                // debounce window has elapsed. `wheel_release_command` is
-                // the machine-side decision (display-indexed, Back/folder/
-                // empty-guarded via `leaf_command_at`).
-                let ui = self.gp_wheel.take().expect("just matched Some");
-                if let Some(view) = self.wheel_view(&ui.key, &ui.path) {
-                    if let Some(command) = wheel_release_command(&ui, &view) {
-                        self.wheel_fire(command);
+                // Inside the minimum-open window, treat the release as
+                // bounce: keep the overlay up and wait. A re-press lands in
+                // (true, Some) and the hold simply continues.
+                let bounce = self
+                    .gp_wheel_opened_at
+                    .is_some_and(|at| at.elapsed().as_millis() < wheel_min_open_ms);
+                if !bounce {
+                    // Release: fire the committed leaf, if any and if the
+                    // debounce window has elapsed. `wheel_release_command` is
+                    // the machine-side decision (display-indexed, Back/folder/
+                    // empty-guarded via `leaf_command_at`).
+                    let ui = self.gp_wheel.take().expect("just matched Some");
+                    if let Some(view) = self.wheel_view(&ui.key, &ui.path) {
+                        if let Some(command) = wheel_release_command(&ui, &view) {
+                            self.wheel_fire(command);
+                        }
                     }
+                    // The aim stick is usually still deflected on release; if it
+                    // is also the movement stick, seed the hysteresis so firing
+                    // doesn't also walk. And require the aim stick to return to
+                    // center before its scroll / interact-cycle function resumes,
+                    // so the leftover deflection can't scroll or cycle.
+                    self.gp_stick_sector =
+                        stick.and_then(|(x, y_up)| stick_sector(x, y_up, self.gp_stick_sector));
+                    self.gp_aim_recenter_needed = true;
+                    self.gp_wheel_closed_at = Some(std::time::Instant::now());
+                    self.app_core.needs_render = true;
                 }
-                // The aim stick is usually still deflected on release; if it
-                // is also the movement stick, seed the hysteresis so firing
-                // doesn't also walk. And require the aim stick to return to
-                // center before its scroll / interact-cycle function resumes,
-                // so the leftover deflection can't scroll or cycle.
-                self.gp_stick_sector =
-                    stick.and_then(|(x, y_up)| stick_sector(x, y_up, self.gp_stick_sector));
-                self.gp_aim_recenter_needed = true;
-                self.app_core.needs_render = true;
             }
             (true, Some(_)) => {
                 self.wheel_aim(aim_x, aim_y);
@@ -266,7 +344,27 @@ impl VellumGuiApp {
         // Niffy's "movement stays on the left" case (e.g. an exits wheel
         // that aims with the right stick).
         let wheel_up = self.gp_wheel.is_some() || self.gp_wheel_fired;
-        let wheel_owns_move = wheel_up && aim_is_move_stick;
+        // Release grace: after the wheel closes, movement stays hushed for
+        // release_grace_ms so releasing the wheel (stick still deflected)
+        // doesn't also walk a direction.
+        let release_grace_ms = self.app_core.config.controller_tuning.release_grace_ms as u128;
+        // The grace exists to keep wheel-aim residue on the MOVEMENT
+        // stick from walking a direction. A wheel that aimed with the
+        // other stick never touched the movement stick — movement was
+        // live the whole time — so hushing it would swallow a genuine
+        // direction change made during the window.
+        let in_release_grace = self.gp_wheel_aim_was_move
+            && self
+                .gp_wheel_closed_at
+                .is_some_and(|at| at.elapsed().as_millis() < release_grace_ms);
+        let wheel_owns_move = (wheel_up && aim_is_move_stick) || in_release_grace;
+        if wheel_owns_move {
+            // Track the sector silently while hushed so the hysteresis is
+            // already in sync when movement resumes — a still-deflected
+            // stick can't fire a stale step the moment the hush lifts.
+            self.gp_stick_sector =
+                stick.and_then(|(x, y_up)| stick_sector(x, y_up, self.gp_stick_sector));
+        }
         if let Some((x, y_up)) = stick.filter(|_| !wheel_owns_move) {
             let sector = stick_sector(x, y_up, self.gp_stick_sector);
             if sector != self.gp_stick_sector {
@@ -294,12 +392,35 @@ impl VellumGuiApp {
         // wheel so aiming never also scrolls or cycles.
         // A wheel that just closed leaves the stick deflected; hold the
         // aim stick's normal function until it returns to center once.
-        if self.gp_aim_recenter_needed && aim_stick_centered(aim_x, aim_y) {
-            self.gp_aim_recenter_needed = false;
+        if aim_stick_centered(aim_x, aim_y) {
+            // A real center reading proves the axis is live, not a stale
+            // phantom value cached from connect/wake.
+            self.gp_aim_seen_center = true;
+            if self.gp_aim_recenter_needed {
+                self.gp_aim_recenter_needed = false;
+            }
+        }
+        // Recentre-to-rearm: only a centered stick clears the spent latch,
+        // so the next wheel hold starts from neutral. Judged against the
+        // stick that aimed the LAST wheel — after close the default aim
+        // stick may be a different (already centered) stick, and clearing
+        // on that one would let a still-deflected override stick instantly
+        // re-aim and re-fire on a fresh hold.
+        let (latch_x, latch_y) = if self.gp_wheel_aim_on_right {
+            right_xy
+        } else {
+            left_xy
+        };
+        if aim_stick_centered(latch_x, latch_y) {
+            self.gp_wheel_spent = false;
         }
         let aim_owned_by_wheel =
             self.gp_wheel.is_some() || self.gp_wheel_fired || self.gp_aim_recenter_needed;
-        if aim_owned_by_wheel {
+        // F16: the opposing stick's idle (non-wheel) actions — story scroll
+        // and interact-focus cycling — can be disabled outright so a stray
+        // nudge does nothing. Wheel aiming is unaffected.
+        let idle_disabled = self.app_core.config.controller_tuning.opposing_stick == "none";
+        if aim_owned_by_wheel || idle_disabled {
             // Keep the interact hysteresis in sync with the deflected stick
             // so resuming doesn't fire a stale cycle step.
             self.gp_right_dir = four_way(aim_x, aim_y, self.gp_right_dir);
@@ -315,14 +436,41 @@ impl VellumGuiApp {
                 }
                 self.gp_right_dir = dir;
             }
-        } else if aim_y.abs() > 0.25 && self.app_core.ui_state.input_mode != InputMode::Menu {
-            let delta = -aim_y.signum() * aim_y * aim_y * 40.0;
-            ctx.data_mut(|d| {
-                d.insert_temp(
-                    egui::Id::new(("text_scroll_pending", "main")),
-                    (0u8, delta),
-                )
+        } else if aim_y.abs() > 0.25
+            && self.gp_aim_seen_center
+            && self.app_core.ui_state.input_mode != InputMode::Menu
+        {
+            // Mouse wins over the pad: while a mouse button is down (a
+            // scrollbar drag) or the wheel turned this frame, the aim stick
+            // must not fight the user's hand — the per-frame scroll request
+            // rebuilt the hold faster than the mouse could clear it (the
+            // live "slider moves but the text doesn't" report).
+            let mouse_busy = ctx.input(|i| {
+                i.pointer.any_down()
+                    || i.raw
+                        .events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
             });
+            if mouse_busy {
+                // Skip this frame's scroll; the stick resumes when the mouse
+                // rests.
+            } else if aim_stale {
+                if !self.gp_aim_stale_logged {
+                    self.gp_aim_stale_logged = true;
+                    tracing::warn!(
+                        "gamepad aim stick frozen at {aim_y:.3} for >2s — ignoring until it moves"
+                    );
+                }
+            } else {
+                let delta = -aim_y.signum() * aim_y * aim_y * 40.0;
+                // Diagnostic (scroll-to-top hunt): a drifting/deflected right
+                // stick shows up as a stream of these lines.
+                tracing::info!("scrollreq gamepad aim_y={aim_y:.3} delta={delta:.1}");
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::new(("text_scroll_pending", "main")), (0u8, delta))
+                });
+            }
         }
 
         // Haptics: core detects the transitions (RT end, stun, death);
@@ -372,7 +520,10 @@ impl VellumGuiApp {
 
     /// Play already-resolved rumble parameters. Split from `play_rumble`
     /// so the editor's Test button can preview unsaved pattern edits.
-    pub(super) fn play_rumble_resolved(&mut self, (magnitude, ms, pulses, gap): (f32, u32, u32, u32)) {
+    pub(super) fn play_rumble_resolved(
+        &mut self,
+        (magnitude, ms, pulses, gap): (f32, u32, u32, u32),
+    ) {
         use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Replay, Ticks};
         let Some(gilrs) = self.gamepad.as_mut() else {
             return;
@@ -389,7 +540,9 @@ impl VellumGuiApp {
         let mut builder = EffectBuilder::new();
         for pulse in 0..pulses {
             builder.add_effect(BaseEffect {
-                kind: BaseEffectType::Strong { magnitude: strength },
+                kind: BaseEffectType::Strong {
+                    magnitude: strength,
+                },
                 scheduling: Replay {
                     after: Ticks::from_ms(pulse * (ms + gap)),
                     play_for: Ticks::from_ms(ms),
@@ -447,7 +600,11 @@ impl VellumGuiApp {
             return;
         }
 
-        let shift_held = self.gamepad_shift_held();
+        // The set of modifier buttons currently held (canonical order).
+        // Empty when no modifier is down, in which case a press resolves
+        // against its bare binding and menu/interact nav stays drivable.
+        let held_mods = self.held_modifier_set();
+        let modified = !held_mods.is_empty();
         let button_name = gamepad_button_name(button);
         // The action this button resolves to in [controller] (base layer),
         // if any — used to drive the configurable menu/interact nav below.
@@ -459,9 +616,9 @@ impl VellumGuiApp {
         // to their historical roles, so menus are drivable out of the box
         // even though those buttons carry movement/look macros elsewhere.
         // East ALWAYS cancels as a hard fallback so a menu can never be
-        // undrivable no matter how things are rebound. Shift always means
-        // "the other bank", so it bypasses this.
-        if self.app_core.ui_state.input_mode == InputMode::Menu && !shift_held {
+        // undrivable no matter how things are rebound. Holding a modifier
+        // means "resolve a composite bind", so it bypasses menu nav.
+        if self.app_core.ui_state.input_mode == InputMode::Menu && !modified {
             let code = match bound_action.as_deref() {
                 Some("menu_up") => Some(KeyCode::Up),
                 Some("menu_down") => Some(KeyCode::Down),
@@ -474,11 +631,21 @@ impl VellumGuiApp {
                 // some OTHER button (so an explicit rebind wins and frees
                 // the physical button). East is a hard cancel regardless.
                 _ => match button {
-                    Button::DPadUp if !self.controller_action_bound_anywhere("menu_up") => Some(KeyCode::Up),
-                    Button::DPadDown if !self.controller_action_bound_anywhere("menu_down") => Some(KeyCode::Down),
-                    Button::DPadLeft if !self.controller_action_bound_anywhere("menu_left") => Some(KeyCode::Left),
-                    Button::DPadRight if !self.controller_action_bound_anywhere("menu_right") => Some(KeyCode::Right),
-                    Button::South if !self.controller_action_bound_anywhere("interact_select") => Some(KeyCode::Enter),
+                    Button::DPadUp if !self.controller_action_bound_anywhere("menu_up") => {
+                        Some(KeyCode::Up)
+                    }
+                    Button::DPadDown if !self.controller_action_bound_anywhere("menu_down") => {
+                        Some(KeyCode::Down)
+                    }
+                    Button::DPadLeft if !self.controller_action_bound_anywhere("menu_left") => {
+                        Some(KeyCode::Left)
+                    }
+                    Button::DPadRight if !self.controller_action_bound_anywhere("menu_right") => {
+                        Some(KeyCode::Right)
+                    }
+                    Button::South if !self.controller_action_bound_anywhere("interact_select") => {
+                        Some(KeyCode::Enter)
+                    }
                     Button::East => Some(KeyCode::Esc), // hard fallback, always
                     _ => None,
                 },
@@ -502,9 +669,7 @@ impl VellumGuiApp {
         let interact_select = bound_action.as_deref() == Some("interact_select")
             || (button == Button::South
                 && !self.controller_action_bound_anywhere("interact_select"));
-        if self.app_core.ui_state.input_mode == InputMode::Interact
-            && !shift_held
-            && interact_select
+        if self.app_core.ui_state.input_mode == InputMode::Interact && !modified && interact_select
         {
             let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
             self.handle_modal_nav_key(&key, ctx);
@@ -514,29 +679,30 @@ impl VellumGuiApp {
         let Some(name) = button_name else {
             return;
         };
-        if shift_held {
-            // Shift layer: strictly the [controller_shift] table (no
-            // fall-through — holding shift means "the other bank").
-            if let Some(binding) = self
-                .app_core
-                .config
-                .controller_shift_binds
-                .get(name)
-                .cloned()
-            {
-                self.execute_macro_keybind(&binding, ctx);
-            }
+        // A button that is itself a modifier has no press action — holding it
+        // only contributes to the modifier set. Never dispatch it (and never
+        // let it match a composite key as the pressed button).
+        if self.controller_button_is_modifier(name) {
             return;
         }
-        if let Some(binding) = self.app_core.config.controller_binds.get(name).cloned() {
+        // Resolve by exact match on the full held-modifier set: the key is
+        // the canonical `mods+button` string. Because we always look up the
+        // FULL set, longer combos win automatically — holding l1+r1 and
+        // pressing x resolves `l1+r1+x`, while holding only l1 resolves
+        // `l1+x`. There is intentionally no fall-through to fewer modifiers:
+        // resolution is exact-match on the modifier set at press time.
+        let key = crate::config::ControllerBindKey::new(name, held_mods).canonical();
+        if let Some(binding) = self.app_core.config.controller_binds.get(&key).cloned() {
             self.execute_macro_keybind(&binding, ctx);
         }
     }
 
-    /// The base-layer `[controller]` action-name bound to a button, if it
-    /// is a plain action (not a macro). Lets the menu/interact handlers
-    /// resolve configurable nav (`menu_up`, `interact_select`, …) from the
-    /// user's binds instead of hardwired buttons.
+    /// The bare-binding `[controller]` action-name bound to a button, if it
+    /// is a plain action (not a macro). Only unmodified bindings count — a
+    /// composite key like `l2+dpad_up` is not a nav binding on `dpad_up`.
+    /// Lets the menu/interact handlers resolve configurable nav (`menu_up`,
+    /// `interact_select`, …) from the user's binds instead of hardwired
+    /// buttons.
     fn controller_base_action(&self, button_name: &str) -> Option<String> {
         match self.app_core.config.controller_binds.get(button_name) {
             Some(crate::config::KeyBindAction::Action(name)) => Some(name.clone()),
@@ -544,26 +710,86 @@ impl VellumGuiApp {
         }
     }
 
-    /// True if any base-layer `[controller]` button is bound to the named
+    /// True if any bare-binding `[controller]` button is bound to the named
     /// action. Used to decide whether a physical fallback (e.g. South =
     /// select) applies: it does not once the user has assigned that action
-    /// to some button explicitly.
+    /// to some button explicitly. Composite (modified) keys are ignored — a
+    /// nav action only counts when bound with no modifiers held.
     fn controller_action_bound_anywhere(&self, action: &str) -> bool {
-        self.app_core.config.controller_binds.values().any(|b| {
-            matches!(b, crate::config::KeyBindAction::Action(name) if name == action)
-        })
+        self.app_core
+            .config
+            .controller_binds
+            .iter()
+            .any(|(key, b)| {
+                !key.contains('+')
+                    && matches!(b, crate::config::KeyBindAction::Action(name) if name == action)
+            })
     }
 
-    /// True while any button bound to `controller_shift` is held.
-    fn gamepad_shift_held(&self) -> bool {
-        self.gamepad_action_button_held("controller_shift")
+    /// True when a button is declared as a modifier (`controller_modifier`),
+    /// meaning it has no press action of its own and only contributes to the
+    /// held-modifier set.
+    fn controller_button_is_modifier(&self, button_name: &str) -> bool {
+        matches!(
+            self.app_core.config.controller_binds.get(button_name),
+            Some(crate::config::KeyBindAction::Action(name)) if name == "controller_modifier"
+        )
+    }
+
+    /// The set of modifier buttons currently held, in canonical order. A
+    /// button counts when it is declared `controller_modifier` in
+    /// `[controller]` and is physically pressed. Read from live pad state —
+    /// no held/released bookkeeping to desync.
+    fn held_modifier_set(&self) -> Vec<String> {
+        let Some(gilrs) = self.gamepad.as_ref() else {
+            return Vec::new();
+        };
+        let mut held: Vec<String> = self
+            .app_core
+            .config
+            .controller_binds
+            .iter()
+            .filter(|(_, action)| {
+                matches!(action, crate::config::KeyBindAction::Action(name) if name == "controller_modifier")
+            })
+            .filter_map(|(name, _)| {
+                let button = gamepad_button_from_name(name)?;
+                gilrs
+                    .gamepads()
+                    .any(|(_, pad)| pad.is_pressed(button))
+                    .then(|| name.clone())
+            })
+            .collect();
+        held.sort_by_key(|n| {
+            crate::config::CONTROLLER_BUTTON_ORDER
+                .iter()
+                .position(|b| b == n)
+                .unwrap_or(usize::MAX)
+        });
+        held
     }
 
     /// The wheel key of the wheel button currently held, if any:
     /// "" for `controller_wheel` (the default wheel), "<name>" for
     /// `controller_wheel:<name>`.
+    ///
+    /// Analog triggers (l2/r2) get hysteresis instead of the raw digital
+    /// press: a wheel opens only past a high threshold and stays held
+    /// until the trigger falls below a lower one. A trigger resting near
+    /// the press point otherwise chatters and strobes the overlay.
     fn held_wheel_key(&self) -> Option<String> {
+        // User-tunable ([controller_tuning]): worn pads that never reach
+        // the stock open threshold, or hair triggers idling above close,
+        // adjust here instead of rebuilding. close is clamped below open
+        // so the hysteresis band can't invert.
+        let tuning = &self.app_core.config.controller_tuning;
+        let trigger_open = (tuning.trigger_open_pct as f32 / 100.0).clamp(0.05, 1.0);
+        let trigger_close =
+            (tuning.trigger_close_pct as f32 / 100.0).clamp(0.0, trigger_open - 0.01);
         let gilrs = self.gamepad.as_ref()?;
+        // The wheel currently up (or in its fired-hold tail): its trigger
+        // uses the low release threshold; everything else the high open one.
+        let open_key = self.gp_wheel.as_ref().map(|ui| ui.key.as_str());
         for (button_name, action) in &self.app_core.config.controller_binds {
             let crate::config::KeyBindAction::Action(name) = action else {
                 continue;
@@ -578,7 +804,31 @@ impl VellumGuiApp {
             let Some(button) = gamepad_button_from_name(button_name) else {
                 continue;
             };
-            if gilrs.gamepads().any(|(_, pad)| pad.is_pressed(button)) {
+            let analog = matches!(
+                button,
+                gilrs::Button::LeftTrigger2 | gilrs::Button::RightTrigger2
+            );
+            let held = gilrs.gamepads().any(|(_, pad)| {
+                if analog {
+                    // A pad that reports the trigger digitally has value
+                    // 0.0/1.0, which clears both thresholds cleanly.
+                    let value = pad
+                        .button_data(button)
+                        .map(|d| d.value())
+                        .unwrap_or(if pad.is_pressed(button) { 1.0 } else { 0.0 });
+                    // The fired-hold tail keeps the low threshold too, so a
+                    // trigger drifting in the hysteresis band can't end the
+                    // hold and instantly reopen the wheel.
+                    if open_key == Some(key) || self.gp_wheel_fired {
+                        value > trigger_close
+                    } else {
+                        value >= trigger_open
+                    }
+                } else {
+                    pad.is_pressed(button)
+                }
+            });
+            if held {
                 return Some(key.to_string());
             }
         }
@@ -621,7 +871,12 @@ impl VellumGuiApp {
     pub(super) fn wheel_view(&self, key: &str, path: &[usize]) -> Option<WheelView> {
         let real = self.wheel_level_slices(key, path)?;
         let anchor = &self.app_core.config.controller_tuning.back_slice;
-        Some(WheelView::build(&real, !path.is_empty(), anchor, self.wheel_start(key)))
+        Some(WheelView::build(
+            &real,
+            !path.is_empty(),
+            anchor,
+            self.wheel_start(key),
+        ))
     }
 
     /// The ring rotation in degrees for wheel `key` (0 = up), from
@@ -684,8 +939,12 @@ impl VellumGuiApp {
     /// the same fire; the configured value extends it further.
     fn wheel_fire(&mut self, command: String) {
         const DEBOUNCE_FLOOR_MS: u128 = 50;
-        let debounce =
-            (self.app_core.config.controller_tuning.fire_debounce_ms as u128).max(DEBOUNCE_FLOOR_MS);
+        // Spent latch: whatever happens below (fired, debounced, dropped
+        // for a missing target), this hold's aim is used up — the stick
+        // must recentre before a new dwell can start.
+        self.gp_wheel_spent = true;
+        let debounce = (self.app_core.config.controller_tuning.fire_debounce_ms as u128)
+            .max(DEBOUNCE_FLOOR_MS);
         if let Some(last) = self.gp_wheel_last_fire {
             if last.elapsed().as_millis() < debounce {
                 return;
@@ -698,8 +957,9 @@ impl VellumGuiApp {
         // (rather than sending the literal text) — same contract as bound
         // interact macros.
         let Some(command) = self.app_core.substitute_interact_placeholders(command) else {
-            self.app_core
-                .add_system_message("Wheel slice needs an interact-mode target (focus something first)");
+            self.app_core.add_system_message(
+                "Wheel slice needs an interact-mode target (focus something first)",
+            );
             return;
         };
         self.gp_wheel_last_fire = Some(std::time::Instant::now());
@@ -733,6 +993,7 @@ impl VellumGuiApp {
         self.gp_wheel = None;
         self.gp_wheel_fired = true;
         self.gp_aim_recenter_needed = true;
+        self.gp_wheel_closed_at = Some(std::time::Instant::now());
         self.wheel_fire(command);
         self.app_core.needs_render = true;
     }
@@ -765,30 +1026,6 @@ impl VellumGuiApp {
         if let Some(display) = outcome.fire {
             self.wheel_close_and_fire(&view, display);
         }
-    }
-
-    /// True while any button base-bound to the named action is held. Read
-    /// from live pad state — no held/released bookkeeping to desync.
-    fn gamepad_action_button_held(&self, action_name: &str) -> bool {
-        let Some(gilrs) = self.gamepad.as_ref() else {
-            return false;
-        };
-        let buttons: Vec<gilrs::Button> = self
-            .app_core
-            .config
-            .controller_binds
-            .iter()
-            .filter(|(_, action)| {
-                matches!(action, crate::config::KeyBindAction::Action(name) if name == action_name)
-            })
-            .filter_map(|(name, _)| gamepad_button_from_name(name))
-            .collect();
-        if buttons.is_empty() {
-            return false;
-        }
-        gilrs
-            .gamepads()
-            .any(|(_, pad)| buttons.iter().any(|b| pad.is_pressed(*b)))
     }
 }
 
@@ -877,18 +1114,26 @@ impl VellumGuiApp {
                 // committed slice (post-dwell); until a dwell lands it is
                 // None and the prompt explains the gesture.
                 painter.circle_filled(center, hub, bg);
-                let stick_word = if self.app_core.config.controller_tuning.movement_stick == "right"
-                {
-                    "left stick"
-                } else {
+                // The stick that actually aims THIS wheel: its own meta
+                // `stick` override when set, else the non-movement stick —
+                // the same resolution `poll_gamepad` uses, so the hint can
+                // never name the wrong stick.
+                let move_on_right =
+                    self.app_core.config.controller_tuning.movement_stick == "right";
+                let aim_on_right = resolve_aim_stick(move_on_right, self.wheel_aim_stick(&key));
+                let stick_word = if aim_on_right {
                     "right stick"
+                } else {
+                    "left stick"
                 };
                 let hint = match selected.and_then(|i| slices.get(i)) {
                     Some(slice) if is_back_slice(slice) => "dwell to go back".to_string(),
                     Some(slice) if slice.is_folder() => format!("{}: dwell to open", slice.label),
                     Some(slice) => format!("release to fire: {}", slice.command),
-                    None if in_folder => "dwell a slice · release fires · center to cancel".to_string(),
-                    None => format!("aim with the {stick_word}, dwell, release to fire"),
+                    None if in_folder => {
+                        "dwell a slice · release fires · center to cancel".to_string()
+                    }
+                    None => format!("aim with the {stick_word}"),
                 };
                 painter.text(
                     center,
@@ -930,7 +1175,11 @@ pub(super) fn paint_wheel_ring(
     // Small rings (the designer in a cramped editor; the live wheel never
     // drops below ~124) shrink the labels so an enlarged selected label
     // can't collide with its neighbors or the hub.
-    let (selected_size, normal_size) = if outer < 120.0 { (15.0, 12.0) } else { (18.0, 14.0) };
+    let (selected_size, normal_size) = if outer < 120.0 {
+        (15.0, 12.0)
+    } else {
+        (18.0, 14.0)
+    };
 
     // Wedge fills: the colored area is the ACTIVATION zone — it runs
     // from the slice's floor radius (its own `inner`, else the global
@@ -942,14 +1191,11 @@ pub(super) fn paint_wheel_ring(
         let center_angle = seat_center_screen(i);
         let step = seat_span_rad(i);
         let is_selected = selected == Some(i);
-        let tint = slice
-            .color
-            .as_deref()
-            .and_then(super::theme::resolve_color);
+        let tint = slice.color.as_deref().and_then(super::theme::resolve_color);
         let fill = match (tint, is_selected) {
             (Some(c), true) => c.gamma_multiply(0.85),
             (Some(c), false) => c.gamma_multiply(0.22),
-            (None, true) => visuals.selection.bg_fill,
+            (None, true) => super::widgets::widget_accent(painter.ctx(), visuals),
             (None, false) => egui::Color32::TRANSPARENT,
         };
         if fill != egui::Color32::TRANSPARENT {
@@ -995,13 +1241,18 @@ pub(super) fn paint_wheel_ring(
         }
         let pos = center + egui::vec2(center_angle.cos(), center_angle.sin()) * label_radius;
         let is_selected = selected == Some(i);
-        let (color, size) = if is_selected {
+        let (color, size) = if slice.is_none_type() && !is_selected {
+            // Dead-zone slice: reads as deliberate empty space.
+            (visuals.weak_text_color(), normal_size)
+        } else if is_selected {
             (visuals.strong_text_color(), selected_size)
         } else {
             (visuals.text_color(), normal_size)
         };
         let label = if slice.is_folder() {
             format!("{} ▸", slice.label)
+        } else if slice.is_none_type() && slice.label.is_empty() {
+            "·".to_string()
         } else {
             slice.label.clone()
         };
@@ -1019,12 +1270,11 @@ pub(super) fn paint_wheel_ring(
     // arc across its wedge at that floor radius — the deflection
     // you must cross before it registers. Slices on the default
     // floor get no extra line (keeps the common case clean).
-    let floor_stroke = egui::Stroke::new(
-        1.5,
-        visuals.warn_fg_color.gamma_multiply(0.8),
-    );
+    let floor_stroke = egui::Stroke::new(1.5, visuals.warn_fg_color.gamma_multiply(0.8));
     for (i, slice) in slices.iter().enumerate() {
-        let Some(inner_pct) = slice.inner else { continue };
+        let Some(inner_pct) = slice.inner else {
+            continue;
+        };
         let frac = (inner_pct as f32 / 100.0).clamp(0.0, 1.0);
         if frac <= global_deadzone + 1e-3 {
             continue; // not harder than the default reach
@@ -1153,10 +1403,7 @@ pub(super) fn resolve_spans(spans: &[Option<f32>], start_deg: f32) -> ResolvedLa
     } else {
         0.0
     };
-    let mut widths: Vec<f32> = explicit
-        .iter()
-        .map(|s| s.unwrap_or(free_each))
-        .collect();
+    let mut widths: Vec<f32> = explicit.iter().map(|s| s.unwrap_or(free_each)).collect();
 
     // Close the ring exactly: scale to 360 whenever the provisional widths
     // don't already sum there (explicit overflow, or no free seats to take
@@ -1177,7 +1424,10 @@ pub(super) fn resolve_spans(spans: &[Option<f32>], start_deg: f32) -> ResolvedLa
     let mut seats = Vec::with_capacity(n);
     let mut edge = start_deg - widths[0] / 2.0;
     for w in widths {
-        seats.push(Seat { start_deg: edge, span_deg: w });
+        seats.push(Seat {
+            start_deg: edge,
+            span_deg: w,
+        });
         edge += w;
     }
     ResolvedLayout { seats }
@@ -1220,16 +1470,15 @@ pub(super) fn seat_index_at_angle(x: f32, y_up: f32, layout: &ResolvedLayout) ->
 /// deflection) if set, else the global `deadzone`. Below the floor the seat
 /// isn't aimable, so this returns None (the stick reads as centered). This
 /// gates aiming/commit only; firing stays with the active fire mode.
-fn seat_at_with_inner(
-    x: f32,
-    y_up: f32,
-    view: &WheelView,
-    deadzone: f32,
-) -> Option<usize> {
+fn seat_at_with_inner(x: f32, y_up: f32, view: &WheelView, deadzone: f32) -> Option<usize> {
     let seat = seat_index_at_angle(x, y_up, &view.layout)?;
-    let floor = view
-        .slices
-        .get(seat)
+    let slice = view.slices.get(seat);
+    // A dead-zone slice (`fire_type = none`) is never a candidate: aiming
+    // into it reads as centered, exactly like resting below the floor.
+    if slice.is_some_and(|s| s.is_none_type()) {
+        return None;
+    }
+    let floor = slice
         .and_then(|s| s.inner)
         .map(|pct| pct as f32 / 100.0)
         .unwrap_or(deadzone);
@@ -1316,7 +1565,8 @@ fn leaf_command_at(view: &WheelView, display: usize) -> Option<String> {
         _ => return None,
     }
     let slice = view.slices.get(display)?;
-    if slice.is_folder() || is_back_slice(slice) || slice.command.is_empty() {
+    if slice.is_folder() || is_back_slice(slice) || slice.is_none_type() || slice.command.is_empty()
+    {
         return None;
     }
     Some(slice.command.clone())
@@ -1430,9 +1680,18 @@ fn wheel_aim_step(
                 return WheelStepOutcome { fire: None, render };
             }
 
-            // Leaf, by fire mode.
-            match timing.fire_mode {
-                FireMode::Edge => {
+            // Leaf, by its own fire type (F3b: evaluated per event for the
+            // slice under the aim — a sweep through an edge slice below
+            // threshold, or a crossing while aimed elsewhere, fires
+            // nothing). None-type slices never reach here — they read as
+            // no-candidate in seat_at_with_inner.
+            let mode = view
+                .slices
+                .get(display)
+                .and_then(|s| effective_fire_mode(s, timing.fire_mode));
+            match mode {
+                None => {}
+                Some(FireMode::Edge) => {
                     // Fire the moment deflection crosses the threshold —
                     // no dwell. `may_dwell` gated us here, so the rearm
                     // latch already blocks a still-deflected stick from
@@ -1444,7 +1703,7 @@ fn wheel_aim_step(
                         };
                     }
                 }
-                FireMode::Retract => {
+                Some(FireMode::Retract) => {
                     // Dwell to commit, then track the deflection peak and
                     // fire once it falls retract_delta below that peak.
                     if dwelt >= timing.aim_ms {
@@ -1454,8 +1713,7 @@ fn wheel_aim_step(
                             render = true;
                         }
                         ui.peak_magnitude = ui.peak_magnitude.max(magnitude);
-                        if retract_should_fire(magnitude, ui.peak_magnitude, timing.retract_delta)
-                        {
+                        if retract_should_fire(magnitude, ui.peak_magnitude, timing.retract_delta) {
                             return WheelStepOutcome {
                                 fire: Some(display),
                                 render,
@@ -1463,7 +1721,7 @@ fn wheel_aim_step(
                         }
                     }
                 }
-                FireMode::Release => {
+                Some(FireMode::Release) => {
                     // Commit (arm release-fire); the release arm in
                     // poll_gamepad does the firing.
                     if dwelt >= timing.aim_ms && ui.aimed != Some(display) {
@@ -1520,7 +1778,7 @@ fn wheel_south_step(ui: &mut WheelUi, view: &WheelView) -> WheelStepOutcome {
                     fire: None,
                     render: true,
                 }
-            } else if !slice.command.is_empty() {
+            } else if !slice.is_none_type() && !slice.command.is_empty() {
                 WheelStepOutcome {
                     fire: Some(display),
                     render: false,
@@ -1584,7 +1842,12 @@ impl WheelView {
     /// with uneven seats too. `back_anchor == "none"` skips Back entirely —
     /// the folder ring is just the real slices (rotated by `start`), and
     /// you ascend with the East/B accelerator.
-    pub(super) fn build(real: &[WheelSlice], in_folder: bool, back_anchor: &str, start: f32) -> Self {
+    pub(super) fn build(
+        real: &[WheelSlice],
+        in_folder: bool,
+        back_anchor: &str,
+        start: f32,
+    ) -> Self {
         let real_spans = || -> Vec<Option<f32>> { real.iter().map(|s| s.span).collect() };
 
         // An explicit `back = true` slice replaces the synthesized seat:
@@ -1622,7 +1885,11 @@ impl WheelView {
         let at_zero = resolve_spans(&spans, 0.0);
         let rotation = anchor_angle_deg(back_anchor) - at_zero.seats[back_idx].center_deg();
         let layout = resolve_spans(&spans, rotation);
-        Self { slices, real_index, layout }
+        Self {
+            slices,
+            real_index,
+            layout,
+        }
     }
 
     #[cfg(test)]
@@ -1712,14 +1979,29 @@ mod tests {
     fn button_names_round_trip_the_editor_list() {
         use gilrs::Button;
         for button in [
-            Button::South, Button::East, Button::North, Button::West,
-            Button::DPadUp, Button::DPadDown, Button::DPadLeft, Button::DPadRight,
-            Button::LeftTrigger, Button::LeftTrigger2, Button::RightTrigger,
-            Button::RightTrigger2, Button::LeftThumb, Button::RightThumb,
-            Button::Select, Button::Start, Button::Mode,
+            Button::South,
+            Button::East,
+            Button::North,
+            Button::West,
+            Button::DPadUp,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::DPadRight,
+            Button::LeftTrigger,
+            Button::LeftTrigger2,
+            Button::RightTrigger,
+            Button::RightTrigger2,
+            Button::LeftThumb,
+            Button::RightThumb,
+            Button::Select,
+            Button::Start,
+            Button::Mode,
         ] {
             let name = gamepad_button_name(button).expect("named button");
-            assert!(GAMEPAD_BUTTON_NAMES.contains(&name), "{name} missing from editor list");
+            assert!(
+                GAMEPAD_BUTTON_NAMES.contains(&name),
+                "{name} missing from editor list"
+            );
         }
     }
 }
@@ -1752,7 +2034,11 @@ mod wheel_tests {
     }
 
     fn spans(v: &[Option<f32>]) -> Vec<f32> {
-        resolve_spans(v, 0.0).seats.iter().map(|s| s.span_deg).collect()
+        resolve_spans(v, 0.0)
+            .seats
+            .iter()
+            .map(|s| s.span_deg)
+            .collect()
     }
 
     #[test]
@@ -1763,7 +2049,10 @@ mod wheel_tests {
         for s in &layout.seats {
             assert!((s.span_deg - 90.0).abs() < 1e-3, "even 90 each");
         }
-        assert!((layout.seats[0].start_deg - -45.0).abs() < 1e-3, "seat 0 centered at up");
+        assert!(
+            (layout.seats[0].start_deg - -45.0).abs() < 1e-3,
+            "seat 0 centered at up"
+        );
         assert!((layout.seats[0].center_deg() - 0.0).abs() < 1e-3);
         // And the seat lookup matches the compass exactly (up/right/down/left).
         assert_eq!(seat_at(0.0, 1.0, &layout, 0.5), Some(0));
@@ -1775,9 +2064,15 @@ mod wheel_tests {
     #[test]
     fn resolve_explicit_spans_take_value_remainder_splits_evenly() {
         // One 120° slice; the other three share the remaining 240° = 80 each.
-        assert_eq!(spans(&[Some(120.0), None, None, None]), vec![120.0, 80.0, 80.0, 80.0]);
+        assert_eq!(
+            spans(&[Some(120.0), None, None, None]),
+            vec![120.0, 80.0, 80.0, 80.0]
+        );
         // Two explicit; two free share what's left.
-        assert_eq!(spans(&[Some(100.0), Some(60.0), None, None]), vec![100.0, 60.0, 100.0, 100.0]);
+        assert_eq!(
+            spans(&[Some(100.0), Some(60.0), None, None]),
+            vec![100.0, 60.0, 100.0, 100.0]
+        );
     }
 
     #[test]
@@ -1810,8 +2105,16 @@ mod wheel_tests {
         // start = 90 puts seat 0's center on the right; the lookup follows.
         let layout = resolve_spans(&[None, None, None, None], 90.0);
         assert!((layout.seats[0].center_deg() - 90.0).abs() < 1e-3);
-        assert_eq!(seat_at(1.0, 0.0, &layout, 0.5), Some(0), "seat 0 now points right");
-        assert_eq!(seat_at(0.0, -1.0, &layout, 0.5), Some(1), "seat 1 points down");
+        assert_eq!(
+            seat_at(1.0, 0.0, &layout, 0.5),
+            Some(0),
+            "seat 0 now points right"
+        );
+        assert_eq!(
+            seat_at(0.0, -1.0, &layout, 0.5),
+            Some(1),
+            "seat 1 points down"
+        );
     }
 
     #[test]
@@ -1821,9 +2124,21 @@ mod wheel_tests {
         // while straight down falls to one of the narrow slices.
         let layout = resolve_spans(&[Some(180.0), None, None], 0.0);
         assert_eq!(seat_at(0.0, 1.0, &layout, 0.5), Some(0), "up");
-        assert_eq!(seat_at(0.7, 0.7, &layout, 0.5), Some(0), "up-right still seat 0");
-        assert_eq!(seat_at(-0.7, 0.7, &layout, 0.5), Some(0), "up-left still seat 0");
-        assert_ne!(seat_at(0.0, -1.0, &layout, 0.5), Some(0), "down is a narrow slice");
+        assert_eq!(
+            seat_at(0.7, 0.7, &layout, 0.5),
+            Some(0),
+            "up-right still seat 0"
+        );
+        assert_eq!(
+            seat_at(-0.7, 0.7, &layout, 0.5),
+            Some(0),
+            "up-left still seat 0"
+        );
+        assert_ne!(
+            seat_at(0.0, -1.0, &layout, 0.5),
+            Some(0),
+            "down is a narrow slice"
+        );
     }
 
     fn leaf(label: &str) -> WheelSlice {
@@ -1900,7 +2215,12 @@ mod wheel_tests {
         // anchor direction (up=0, right=90, down=180, left=270 in the aim
         // convention), whatever the seat count or spans.
         let real = vec![leaf("a"), leaf("b"), leaf("c")];
-        for (anchor, want) in [("up", 0.0), ("right", 90.0), ("down", 180.0), ("left", 270.0)] {
+        for (anchor, want) in [
+            ("up", 0.0),
+            ("right", 90.0),
+            ("down", 180.0),
+            ("left", 270.0),
+        ] {
             let view = WheelView::build(&real, true, anchor, 0.0);
             let back = *view.layout.seats.last().unwrap();
             assert!(
@@ -1928,7 +2248,11 @@ mod wheel_tests {
         let view = WheelView::build(&real, true, "down", 0.0);
         assert_eq!(view.len(), 3, "no extra synthesized seat");
         for i in 0..3 {
-            assert_eq!(view.real(i), Some(Some(i)), "all seats are real config slices");
+            assert_eq!(
+                view.real(i),
+                Some(Some(i)),
+                "all seats are real config slices"
+            );
         }
         // Verbatim layout at start 0: seat 0 centered up, not rotated so
         // Back hits the "down" anchor.
@@ -1956,6 +2280,67 @@ mod wheel_tests {
         assert_eq!(out.fire, None, "Back never fires");
         assert!(ui.path.is_empty(), "nav dwell on explicit Back ascends");
         assert!(ui.rearm_until_center, "ascend arms the recenter latch");
+    }
+
+    fn typed(label: &str, fire_type: &str) -> WheelSlice {
+        WheelSlice {
+            fire_type: Some(fire_type.to_string()),
+            ..leaf(label)
+        }
+    }
+
+    #[test]
+    fn none_type_slice_is_never_a_candidate() {
+        // Even 3-ring, seat 0 centered up; seat 0 is a dead zone.
+        let real = vec![typed("dead", "none"), leaf("b"), leaf("c")];
+        let view = WheelView::build(&real, false, "down", 0.0);
+        // Full deflection straight up lands in seat 0 — but a none-type
+        // slice reads as centered.
+        assert_eq!(seat_at_with_inner(0.0, 1.0, &view, 0.5), None);
+        // Its neighbours still aim fine.
+        assert_eq!(seat_at_with_inner(1.0, -0.4, &view, 0.5), Some(1));
+        // And every fire guard skips it, command or not.
+        assert_eq!(leaf_command_at(&view, 0), None);
+
+        // South on a none-type seat does nothing.
+        let mut ui = fresh_ui();
+        ui.candidate = Some(0);
+        let out = wheel_south_step(&mut ui, &view);
+        assert_eq!(out, WheelStepOutcome::default());
+    }
+
+    #[test]
+    fn per_slice_fire_type_overrides_the_global_mode() {
+        // Global mode release; seat 0 is a per-slice edge leaf. Full
+        // deflection into it must fire immediately, no dwell.
+        let real = vec![typed("quick", "edge"), leaf("b"), leaf("c")];
+        let view = WheelView::build(&real, false, "down", 0.0);
+        let t = feel(FireMode::Release);
+        let mut ui = fresh_ui();
+        let out = wheel_aim_step(&mut ui, &view, &t, 0.0, 0.95, Instant::now());
+        assert_eq!(out.fire, Some(0), "edge fire_type fires without dwell");
+    }
+
+    #[test]
+    fn slice_without_fire_type_follows_the_global_mode() {
+        // F3a migration: an untyped slice under a global edge mode edge-fires.
+        let real = vec![leaf("a"), leaf("b"), leaf("c")];
+        let view = WheelView::build(&real, false, "down", 0.0);
+        let t = feel(FireMode::Edge);
+        let mut ui = fresh_ui();
+        let out = wheel_aim_step(&mut ui, &view, &t, 0.0, 0.95, Instant::now());
+        assert_eq!(out.fire, Some(0), "untyped slice inherits global edge");
+
+        // And the reverse: global edge, but this slice is explicitly
+        // release — crossing the threshold must NOT fire it.
+        let real = vec![typed("slow", "release"), leaf("b"), leaf("c")];
+        let view = WheelView::build(&real, false, "down", 0.0);
+        let mut ui = fresh_ui();
+        let out = wheel_aim_step(&mut ui, &view, &t, 0.0, 0.95, Instant::now());
+        assert_eq!(
+            out.fire, None,
+            "release fire_type ignores the edge crossing"
+        );
     }
 
     #[test]
@@ -2010,9 +2395,17 @@ mod wheel_tests {
 
         // Aiming up at 0.55: past the global dead zone but under seat 0's
         // 65% floor, so it does NOT register.
-        assert_eq!(seat_at_with_inner(0.0, 0.55, &view, dz), None, "under hard floor");
+        assert_eq!(
+            seat_at_with_inner(0.0, 0.55, &view, dz),
+            None,
+            "under hard floor"
+        );
         // At 0.70 it clears the floor.
-        assert_eq!(seat_at_with_inner(0.0, 0.70, &view, dz), Some(0), "over hard floor");
+        assert_eq!(
+            seat_at_with_inner(0.0, 0.70, &view, dz),
+            Some(0),
+            "over hard floor"
+        );
 
         // Seat 1 (right) registers at just 0.25 — below the global dead
         // zone — because its own inner (20%) is lower.
@@ -2025,8 +2418,16 @@ mod wheel_tests {
 
         // The plain slice (no inner) still uses the global dead zone: seat 2
         // is down (180). At 0.4 it's under 0.5 -> None; at 0.6 -> Some(2).
-        assert_eq!(seat_at_with_inner(0.0, -0.4, &view, dz), None, "plain under global dz");
-        assert_eq!(seat_at_with_inner(0.0, -0.6, &view, dz), Some(2), "plain over global dz");
+        assert_eq!(
+            seat_at_with_inner(0.0, -0.4, &view, dz),
+            None,
+            "plain under global dz"
+        );
+        assert_eq!(
+            seat_at_with_inner(0.0, -0.6, &view, dz),
+            Some(2),
+            "plain over global dz"
+        );
     }
 
     #[test]
@@ -2060,8 +2461,8 @@ mod wheel_tests {
         // No override: aim stick is the one that isn't the movement stick.
         assert_eq!(resolve_aim_stick(false, None), true); // move left -> aim right
         assert_eq!(resolve_aim_stick(true, None), false); // move right -> aim left
-        // Per-wheel override wins regardless of movement stick — including
-        // Niffy's combat-on-the-movement-stick case (move left, aim left).
+                                                          // Per-wheel override wins regardless of movement stick — including
+                                                          // Niffy's combat-on-the-movement-stick case (move left, aim left).
         assert_eq!(resolve_aim_stick(false, Some(false)), false); // aim left
         assert_eq!(resolve_aim_stick(false, Some(true)), true); // aim right
         assert_eq!(resolve_aim_stick(true, Some(true)), true);
@@ -2121,8 +2522,8 @@ mod wheel_tests {
         assert!(!retract_should_fire(0.95, 1.00, 0.10)); // not far enough in
         assert!(retract_should_fire(0.90, 1.00, 0.10)); // exactly delta in
         assert!(retract_should_fire(0.50, 1.00, 0.10)); // well past
-        // A shallower peak needs a correspondingly shallow retraction. The
-        // exact boundary (0.70 - 0.10 = 0.60) must fire despite f32 rounding.
+                                                        // A shallower peak needs a correspondingly shallow retraction. The
+                                                        // exact boundary (0.70 - 0.10 = 0.60) must fire despite f32 rounding.
         assert!(!retract_should_fire(0.65, 0.70, 0.10));
         assert!(retract_should_fire(0.60, 0.70, 0.10));
         // A hair above the boundary still holds (the epsilon is far smaller
@@ -2401,7 +2802,11 @@ mod wheel_tests {
             let real: Vec<WheelSlice> = (0..n).map(|i| leaf(&format!("s{i}"))).collect();
             let view = WheelView::build(&real, true, case["anchor"].as_str().unwrap(), 0.0);
             let back = *view.layout.seats.last().unwrap();
-            assert_eq!(view.real(view.len() - 1), Some(None), "Back is last: {case}");
+            assert_eq!(
+                view.real(view.len() - 1),
+                Some(None),
+                "Back is last: {case}"
+            );
             let want = case["expectBackCenterDeg"].as_f64().unwrap() as f32;
             assert!(
                 angular_gap(back.center_deg(), want) < 1e-2,
@@ -2511,8 +2916,7 @@ mod wheel_tests {
                 // JS side's leafRealAt(view, aimed) (phone picks are
                 // real-index paths; commands resolve host-side).
                 let got = ui.aimed.and_then(|display| {
-                    leaf_command_at(&view, display)
-                        .and_then(|_| view.real(display).flatten())
+                    leaf_command_at(&view, display).and_then(|_| view.real(display).flatten())
                 });
                 assert_eq!(got.map(|v| v as u64), want.as_u64(), "{name}: releaseReal");
             }
@@ -2559,9 +2963,15 @@ mod wheel_tests {
 
 impl VellumGuiApp {
     /// Binding-legend overlay: a compact right-edge panel listing the
-    /// curated entries from [controller_overlay] (base and shift/
-    /// bindings), with the shift bank marked. Toggled by the
+    /// curated entries from [controller_overlay]. Each entry is a controller
+    /// bind key — bare (`south`) or composite (`l2+dpad_down`). An entry reads
+    /// strong while its full modifier set is currently held (so the relevant
+    /// chord lights up as you hold it), weak otherwise. Toggled by the
     /// controller_overlay action (Select by default).
+    ///
+    /// Legacy `shift/<button>` entries are normalized on read to whatever
+    /// button was the shift modifier, so pre-migration overlay lists still
+    /// resolve (see migrate_controller_shift_text for the config-side move).
     pub(super) fn render_controller_overlay(&mut self, ctx: &egui::Context) {
         if !self.gp_overlay {
             return;
@@ -2570,7 +2980,7 @@ impl VellumGuiApp {
         if entries.is_empty() {
             return;
         }
-        let shift_held = self.gamepad_shift_held();
+        let held = self.held_modifier_set();
         egui::Area::new(egui::Id::new("controller_overlay"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_CENTER, egui::vec2(-12.0, 0.0))
@@ -2579,16 +2989,12 @@ impl VellumGuiApp {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.strong("Controller");
                     for entry in &entries {
-                        let (is_shift, button) = match entry.strip_prefix("shift/") {
-                            Some(rest) => (true, rest),
-                            None => (false, entry.as_str()),
+                        let Some(key) = crate::config::ControllerBindKey::parse(entry) else {
+                            continue;
                         };
-                        let binds = if is_shift {
-                            &self.app_core.config.controller_shift_binds
-                        } else {
-                            &self.app_core.config.controller_binds
-                        };
-                        let Some(action) = binds.get(button) else {
+                        let canonical = key.canonical();
+                        let Some(action) = self.app_core.config.controller_binds.get(&canonical)
+                        else {
                             continue;
                         };
                         let what = match action {
@@ -2597,16 +3003,18 @@ impl VellumGuiApp {
                                 m.macro_text.replace(['\r', '\n'], " ").trim().to_string()
                             }
                         };
-                        let line = if is_shift {
-                            format!("[shift] {} - {}", button, what)
+                        let label = if key.mods.is_empty() {
+                            format!("{} - {}", key.button, what)
                         } else {
-                            format!("{} - {}", button, what)
+                            format!("[{}] {} - {}", key.mods.join("+"), key.button, what)
                         };
-                        // The active bank reads strong while shift is held.
-                        if is_shift == shift_held {
-                            ui.label(egui::RichText::new(line).strong());
+                        // Strong while exactly this entry's modifier set is
+                        // held (an empty set — a bare bind — reads strong only
+                        // when no modifier is down).
+                        if key.mods == held {
+                            ui.label(egui::RichText::new(label).strong());
                         } else {
-                            ui.weak(line);
+                            ui.weak(label);
                         }
                     }
                 });

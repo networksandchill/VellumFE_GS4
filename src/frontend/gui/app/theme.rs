@@ -37,7 +37,7 @@ pub(super) fn color_picker_swatch(ui: &mut egui::Ui, value: &mut String) -> bool
 }
 
 /// Build egui visuals from the shared application theme.
-pub(super) fn visuals_from_theme(theme: &AppTheme) -> egui::Visuals {
+pub(crate) fn visuals_from_theme(theme: &AppTheme) -> egui::Visuals {
     let mut visuals = egui::Visuals::dark();
 
     visuals.panel_fill = color32(theme.background_primary);
@@ -62,6 +62,29 @@ pub(super) fn visuals_from_theme(theme: &AppTheme) -> egui::Visuals {
     visuals.widgets.open.weak_bg_fill = color32(theme.menu_background);
 
     visuals
+}
+
+/// Linear-ish relative luminance of a color (0 = black, 1 = white).
+/// THE WCAG pair for the whole GUI app module — widget label contrast
+/// (widgets/text.rs readable_text_color) and menu-row readability both
+/// resolve through these, so a gamma or threshold fix lands everywhere.
+pub(super) fn relative_luminance(color: Color32) -> f32 {
+    let channel = |value: u8| {
+        let v = value as f32 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+}
+
+/// WCAG-style contrast ratio between two colors (1.0..=21.0).
+pub(super) fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 /// Lazily-loaded system font database, shared by name resolution and the
@@ -93,9 +116,7 @@ pub(super) fn system_font_families() -> &'static [String] {
 
 /// Load raw font data for a font reference. Named fonts resolve through the
 /// system font database; custom fonts read from the given file path.
-fn font_data_from_ref(
-    font: &crate::frontend::gui::persistence::FontRef,
-) -> Option<egui::FontData> {
+fn font_data_from_ref(font: &crate::frontend::gui::persistence::FontRef) -> Option<egui::FontData> {
     use crate::frontend::gui::persistence::FontRef;
 
     match font {
@@ -135,7 +156,11 @@ fn font_data_from_ref(
         FontRef::Custom(path) => match std::fs::read(path) {
             Ok(bytes) => {
                 if let Err(err) = validate_font_bytes(&bytes, 0) {
-                    tracing::warn!("Font file '{}' is not usable ({}); keeping default", path, err);
+                    tracing::warn!(
+                        "Font file '{}' is not usable ({}); keeping default",
+                        path,
+                        err
+                    );
                     return None;
                 }
                 Some(egui::FontData::from_owned(bytes))
@@ -206,7 +231,7 @@ pub(super) fn font_ref_key(font: &crate::frontend::gui::persistence::FontRef) ->
 /// (prepended to the default families), and every per-window font registered
 /// as its own named family (falling back to the proportional stack for
 /// missing glyphs).
-pub(super) fn build_font_definitions(
+pub(crate) fn build_font_definitions(
     ui_font: &crate::frontend::gui::persistence::FontRef,
     window_fonts: &[crate::frontend::gui::persistence::FontRef],
 ) -> egui::FontDefinitions {
@@ -256,16 +281,21 @@ impl VellumGuiApp {
     /// Re-apply visuals when `config.active_theme` changes (startup, .settheme,
     /// layout-driven theme switches).
     pub(super) fn apply_theme_if_changed(&mut self, ctx: &egui::Context) {
-        if self.applied_theme_id.as_deref() == Some(self.app_core.config.active_theme.as_str()) {
+        let theme_unchanged =
+            self.applied_theme_id.as_deref() == Some(self.app_core.config.active_theme.as_str());
+        if theme_unchanged {
             return;
         }
         let active = self.app_core.config.active_theme.clone();
 
-        let presets = crate::theme::ThemePresets::all_with_custom(
-            self.app_core.config.character.as_deref(),
-        );
+        let presets =
+            crate::theme::ThemePresets::all_with_custom(self.app_core.config.character.as_deref());
         if let Some(theme) = presets.get(&active) {
-            ctx.set_visuals(visuals_from_theme(theme));
+            let visuals = visuals_from_theme(theme);
+            // The raw accent widgets paint with (map, dialog progress fills,
+            // wheel highlight, focus rings).
+            super::widgets::set_widget_accent(ctx, visuals.selection.bg_fill);
+            ctx.set_visuals(visuals);
             // set_visuals rebuilds Visuals wholesale; force the ui_settings
             // window radius to re-apply over it next frame.
             self.applied_window_corner_radius = None;
@@ -278,9 +308,8 @@ impl VellumGuiApp {
 
     /// Handle `action:settheme:<name>` from dot-commands or menus.
     pub(super) fn apply_theme_by_name(&mut self, name: &str) {
-        let presets = crate::theme::ThemePresets::all_with_custom(
-            self.app_core.config.character.as_deref(),
-        );
+        let presets =
+            crate::theme::ThemePresets::all_with_custom(self.app_core.config.character.as_deref());
         if !presets.contains_key(name) {
             let mut names: Vec<&String> = presets.keys().collect();
             names.sort();

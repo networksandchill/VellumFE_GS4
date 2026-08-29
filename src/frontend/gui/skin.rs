@@ -1,26 +1,29 @@
-//! GUI skin rendering: user-supplied graphics layered on top of themes.
+//! GUI pool-art rendering: user-supplied graphics layered on top of themes.
 //!
-//! The manifest format, loading, and the canonical injury doll part table
-//! live in `crate::config::skins` (shared with the web frontend, which
-//! compiles without egui). This module owns everything egui: texture
-//! loading, the per-skin runtime state, widget sprite lookups, the paint
-//! helpers, and the calibrator's comment-preserving skin.toml save.
+//! The image-pool conventions and the canonical injury doll part table
+//! live in `crate::config::skins`/`crate::config::pool` (shared with the
+//! web frontend, which compiles without egui). This module owns everything
+//! egui: texture loading, the appearance-driven runtime state, widget
+//! sprite lookups, and the paint helpers. The legacy live-manifest skin
+//! runtime is gone — skins are inert presets applied to the appearance
+//! store (`config::skin_pack`); everything here resolves from the pool.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::config::skins::{
-    self, BackgroundFit, DollDotSpec, InjuryDollSkin, SheetSpec, SkinManifest,
-};
+use crate::config::skins::{self, BackgroundFit, DollDotSpec, SheetSpec};
 
 /// Everything a renderer needs to paint one window background. Resolved
-/// once per frame from the loaded skin, then handed to render paths (some
+/// once per frame from the appearance assignments, then handed to render paths (some
 /// of which run in detached viewports without access to the app).
 #[derive(Debug, Clone)]
 pub struct ResolvedBackground {
     pub texture: egui::TextureId,
     pub tex_size: egui::Vec2,
     pub fit: BackgroundFit,
+    /// Tile-mode multiplier over the image's native size (1.0 = native).
+    /// Fits other than Tile ignore it.
+    pub tile_scale: f32,
     /// Multiply tint with opacity premixed into alpha.
     pub tint: egui::Color32,
     /// Scrim opacity as 0..=255 alpha; the paint call supplies the color.
@@ -80,8 +83,151 @@ pub struct SkinWidgetArt {
     doll_anchors: HashMap<String, egui::Vec2>,
     /// Generated-dot styling resolved from the manifest.
     pub doll_dots: ResolvedDotStyle,
+    /// Per-part suppression conditions (lowercase part -> condition):
+    /// while one holds, that part draws nothing at all — no overlay, no
+    /// dot. Encodes anatomical dependencies (hand under a severed arm)
+    /// in the skin instead of a client-side anatomy tree.
+    doll_hidden_when: HashMap<String, crate::config::Condition>,
+    /// Conditional doll variants in declaration order; when one's
+    /// condition matches, its set replaces the default doll_* fields
+    /// wholesale (full replace). Empty when a doll override is active
+    /// (pool dolls carry no variants).
+    doll_variants: Vec<LoadedDollVariant>,
+    /// Named standalone doll sets (`[injury_doll.sets.<name>]`), bound by
+    /// name from a window's `doll_set`. Loaded even while a doll override
+    /// is active — the override replaces only the default doll.
+    doll_sets: HashMap<String, LoadedDollSet>,
     /// Hotbar icon sprite sheets keyed by lowercased sheet name.
     sheets: HashMap<String, SheetArt>,
+    /// Nine-slice art for interactive dialog-panel controls, keyed by
+    /// lowercase `"<control>"` or `"<control>.<state>"` (e.g. "button",
+    /// "button.hover", "dropdown").
+    controls: HashMap<String, ResolvedBorder>,
+    /// Decorative edge overlays keyed by edge ("top"/"right"/"bottom"/"left"),
+    /// painted over the nine-slice border along that window edge.
+    edges: HashMap<String, ResolvedEdge>,
+}
+
+/// A loaded edge overlay: an optional tiling/stretched strip along the edge
+/// plus an optional corner ornament, both as textures with their scale.
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedEdge {
+    pub strip: Option<SkinTexture>,
+    pub tile: bool,
+    pub ornament: Option<SkinTexture>,
+    /// true = anchor ornament to the END (bottom/right); false = START.
+    pub anchor_end: bool,
+    /// Inward reach from the edge in on-screen points (already scaled), or
+    /// None to use the strip's cross-axis size.
+    pub thickness: Option<f32>,
+    pub scale: f32,
+}
+
+/// One loaded conditional doll variant: the activation condition plus a
+/// complete doll set (textures resolved at skin load, so activation is
+/// just a lookup swap at render time).
+#[derive(Debug)]
+struct LoadedDollVariant {
+    name: String,
+    when: crate::config::Condition,
+    set: LoadedDollSet,
+}
+
+/// One fully loaded doll set's art and metadata — the shape shared by
+/// condition variants and named standalone sets.
+#[derive(Debug, Default)]
+struct LoadedDollSet {
+    base: Option<SkinTexture>,
+    base_gray: Option<SkinTexture>,
+    parts: HashMap<String, HashMap<u8, SkinTexture>>,
+    parts_gray: HashMap<String, HashMap<u8, SkinTexture>>,
+    anchors: HashMap<String, egui::Vec2>,
+    hidden_when: HashMap<String, crate::config::Condition>,
+    dots: ResolvedDotStyle,
+}
+
+impl LoadedDollSet {
+    fn view(&self) -> DollSetView<'_> {
+        DollSetView {
+            base: self.base,
+            base_gray: self.base_gray,
+            parts: &self.parts,
+            parts_gray: &self.parts_gray,
+            anchors: &self.anchors,
+            hidden_when: &self.hidden_when,
+            dots: self.dots,
+        }
+    }
+}
+
+/// Borrowed view of one doll set — the default `[injury_doll]` art or an
+/// active variant's — so the renderer draws either through one interface.
+#[derive(Clone, Copy)]
+pub struct DollSetView<'a> {
+    pub base: Option<SkinTexture>,
+    pub base_gray: Option<SkinTexture>,
+    parts: &'a HashMap<String, HashMap<u8, SkinTexture>>,
+    parts_gray: &'a HashMap<String, HashMap<u8, SkinTexture>>,
+    anchors: &'a HashMap<String, egui::Vec2>,
+    hidden_when: &'a HashMap<String, crate::config::Condition>,
+    pub dots: ResolvedDotStyle,
+}
+
+impl DollSetView<'_> {
+    /// Hand-drawn overlay for a part at a severity level (0 = healthy).
+    pub fn overlay(&self, part: &str, level: u8) -> Option<SkinTexture> {
+        self.parts
+            .get(&part.to_ascii_lowercase())
+            .and_then(|levels| levels.get(&level))
+            .copied()
+    }
+
+    /// Grayscale overlay twin; None unless "grayscale doll" is on.
+    pub fn overlay_gray(&self, part: &str, level: u8) -> Option<SkinTexture> {
+        self.parts_gray
+            .get(&part.to_ascii_lowercase())
+            .and_then(|levels| levels.get(&level))
+            .copied()
+    }
+
+    /// True when the part ships any overlay art (healthy or severity).
+    /// Such a part is fully hand-drawn: levels without art let the base
+    /// show through instead of falling back to a generated dot.
+    pub fn has_overlays(&self, part: &str) -> bool {
+        self.parts
+            .get(&part.to_ascii_lowercase())
+            .is_some_and(|levels| !levels.is_empty())
+    }
+
+    /// Dot anchor for a body part: this set's calibrated point, else the
+    /// built-in default, else dead center (unknown part).
+    pub fn anchor(&self, part: &str) -> egui::Vec2 {
+        let key = part.to_ascii_lowercase();
+        self.anchors
+            .get(&key)
+            .copied()
+            .or_else(|| skins::default_doll_anchor(&key).map(|[x, y]| egui::vec2(x, y)))
+            .unwrap_or_else(|| egui::vec2(0.5, 0.5))
+    }
+
+    /// Parts this set suppresses right now: each `hidden_when` condition
+    /// evaluated against the character's state. A hidden part draws
+    /// nothing — no overlay, no dot — at any severity. Lowercase part
+    /// keys, matching the set's internal maps.
+    pub fn hidden_parts(
+        &self,
+        gs: &crate::core::state::GameState,
+        now_server: i64,
+        gameobj: Option<&crate::core::gameobj_data::GameObjData>,
+    ) -> std::collections::HashSet<String> {
+        self.hidden_when
+            .iter()
+            .filter(|(_, condition)| {
+                crate::core::conditions::eval_condition(condition, gs, now_server, gameobj)
+            })
+            .map(|(part, _)| part.clone())
+            .collect()
+    }
 }
 
 /// One loaded hotbar sprite sheet: the texture, its lazy-built grayscale
@@ -134,10 +280,7 @@ impl SkinWidgetArt {
                 let (texture, uv) = self.sheet_cell(sheet, *cell, false)?;
                 Some(ResolvedIcon {
                     texture: texture.texture,
-                    size: egui::vec2(
-                        texture.size.x * uv.width(),
-                        texture.size.y * uv.height(),
-                    ),
+                    size: egui::vec2(texture.size.x * uv.width(), texture.size.y * uv.height()),
                     uv,
                 })
             }
@@ -165,14 +308,10 @@ impl SkinWidgetArt {
                     uv: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 }),
             crate::data::IconRef::SheetCell { sheet, cell } => {
-                let (texture, uv) =
-                    self.sheet_cell(&sheet.to_ascii_lowercase(), *cell, false)?;
+                let (texture, uv) = self.sheet_cell(&sheet.to_ascii_lowercase(), *cell, false)?;
                 Some(ResolvedIcon {
                     texture: texture.texture,
-                    size: egui::vec2(
-                        texture.size.x * uv.width(),
-                        texture.size.y * uv.height(),
-                    ),
+                    size: egui::vec2(texture.size.x * uv.width(), texture.size.y * uv.height()),
                     uv,
                 })
             }
@@ -209,6 +348,28 @@ impl SkinWidgetArt {
         self.compass_dirs.get(direction).copied()
     }
 
+    /// Nine-slice art for a dialog-panel control in the given state, falling
+    /// back to the control's normal art when the state isn't authored
+    /// (e.g. `control_border("button", "hover")` → "button.hover", else
+    /// "button"). None when the skin provides no art for this control.
+    pub fn control_border(&self, control: &str, state: &str) -> Option<&ResolvedBorder> {
+        let control = control.to_ascii_lowercase();
+        self.controls
+            .get(&format!("{control}.{state}"))
+            .or_else(|| self.controls.get(&control))
+    }
+
+    /// Decorative edge overlay for one window edge ("top"/"right"/"bottom"/
+    /// "left"), or None when the skin authored none for it.
+    pub fn edge(&self, edge: &str) -> Option<&ResolvedEdge> {
+        self.edges.get(&edge.to_ascii_lowercase())
+    }
+
+    /// Whether any edge overlay exists (cheap gate for the paint pass).
+    pub fn has_edges(&self) -> bool {
+        !self.edges.is_empty()
+    }
+
     pub fn doll_overlay(&self, part: &str, level: u8) -> Option<SkinTexture> {
         self.doll_parts
             .get(&part.to_ascii_lowercase())
@@ -229,10 +390,7 @@ impl SkinWidgetArt {
                 let (texture, uv) = self.sheet_cell(sheet, *cell, true)?;
                 Some(ResolvedIcon {
                     texture: texture.texture,
-                    size: egui::vec2(
-                        texture.size.x * uv.width(),
-                        texture.size.y * uv.height(),
-                    ),
+                    size: egui::vec2(texture.size.x * uv.width(), texture.size.y * uv.height()),
                     uv,
                 })
             }
@@ -254,10 +412,86 @@ impl SkinWidgetArt {
         self.doll_anchors
             .get(&key)
             .copied()
-            .or_else(|| {
-                skins::default_doll_anchor(&key).map(|[x, y]| egui::vec2(x, y))
-            })
+            .or_else(|| skins::default_doll_anchor(&key).map(|[x, y]| egui::vec2(x, y)))
             .unwrap_or(egui::vec2(0.5, 0.5))
+    }
+
+    /// View of one doll set: `Some(index)` = that variant's set (index
+    /// from `resolve_doll_variant`), `None` or out-of-range = the default
+    /// `[injury_doll]` set. Callers that must never variant-swap (another
+    /// player's doll) simply pass `None`.
+    pub fn doll_set(&self, variant: Option<usize>) -> DollSetView<'_> {
+        match variant.and_then(|index| self.doll_variants.get(index)) {
+            Some(v) => v.set.view(),
+            None => DollSetView {
+                base: self.doll_base,
+                base_gray: self.doll_base_gray,
+                parts: &self.doll_parts,
+                parts_gray: &self.doll_parts_gray,
+                anchors: &self.doll_anchors,
+                hidden_when: &self.doll_hidden_when,
+                dots: self.doll_dots,
+            },
+        }
+    }
+
+    /// Evaluate variant conditions against the character's state, in
+    /// declaration order; first match wins, None = use the default set.
+    /// Conditions read SELF state, so this is only meaningful for the
+    /// character's own doll — never resolve for another player's.
+    pub fn resolve_doll_variant(
+        &self,
+        gs: &crate::core::state::GameState,
+        now_server: i64,
+        gameobj: Option<&crate::core::gameobj_data::GameObjData>,
+    ) -> Option<usize> {
+        self.doll_variants.iter().position(|variant| {
+            crate::core::conditions::eval_condition(&variant.when, gs, now_server, gameobj)
+        })
+    }
+
+    /// View of a NAMED doll set (a window's `doll_set` binding): a
+    /// `[injury_doll.sets.<name>]` entry first, else a condition variant
+    /// of that name (pinned — its condition is ignored). Case-insensitive.
+    /// None when the skin defines neither (callers fall back to the
+    /// default resolution so a stale binding degrades gracefully).
+    pub fn doll_set_named(&self, name: &str) -> Option<DollSetView<'_>> {
+        self.doll_sets
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, set)| set.view())
+            .or_else(|| {
+                self.doll_variants
+                    .iter()
+                    .find(|v| v.name.eq_ignore_ascii_case(name))
+                    .map(|v| v.set.view())
+            })
+    }
+
+    /// Names a window's `doll_set` binding can resolve: the named sets
+    /// (sorted) followed by the condition variants (declaration order),
+    /// deduped case-insensitively. For the per-window picker.
+    pub fn doll_set_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.doll_sets.keys().cloned().collect();
+        names.sort_by_cached_key(|name| name.to_ascii_lowercase());
+        for variant in &self.doll_variants {
+            if !names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(&variant.name))
+            {
+                names.push(variant.name.clone());
+            }
+        }
+        names
+    }
+
+    /// Names of the loaded doll variants, in declaration order (for
+    /// editors and diagnostics).
+    pub fn doll_variant_names(&self) -> Vec<&str> {
+        self.doll_variants
+            .iter()
+            .map(|variant| variant.name.as_str())
+            .collect()
     }
 
     fn is_empty(&self) -> bool {
@@ -266,8 +500,13 @@ impl SkinWidgetArt {
             && self.compass_dirs.is_empty()
             && self.doll_base.is_none()
             && self.doll_parts.is_empty()
+            && self.doll_variants.is_empty()
+            && self.doll_sets.is_empty()
             && self.sheets.is_empty()
             && self.pool_icons.is_empty()
+            // Skinless assignments can be the only art in the bundle.
+            && self.controls.is_empty()
+            && self.edges.is_empty()
     }
 
     /// Registered hotbar sheet names (lowercased), sorted for editor lists.
@@ -308,10 +547,7 @@ impl SkinWidgetArt {
         let idx = cell - 1;
         let (col, row) = (idx % cols, idx / cols);
         let uv = egui::Rect::from_min_max(
-            egui::pos2(
-                col as f32 * cell_px / size.x,
-                row as f32 * cell_px / size.y,
-            ),
+            egui::pos2(col as f32 * cell_px / size.x, row as f32 * cell_px / size.y),
             egui::pos2(
                 (col + 1) as f32 * cell_px / size.x,
                 (row + 1) as f32 * cell_px / size.y,
@@ -336,25 +572,178 @@ pub struct ResolvedBorder {
     pub scale: f32,
 }
 
-/// Runtime skin state owned by the GUI app: the active manifest plus its
-/// loaded textures. Textures live for as long as the skin stays active.
+/// Loaded art for one creature-card base image.
+#[derive(Clone)]
+pub struct CreatureArt {
+    pub texture: egui::TextureHandle,
+    /// Head anchor as fractions of the image: the sidecar's authored point
+    /// when present, else derived (top-centre of the alpha bbox). A
+    /// manifest-calibrated anchor wins over this.
+    pub head: [f32; 2],
+    /// Foot / ground-contact anchor: sidecar-authored, else derived
+    /// (bottom-centre of the alpha bbox). The sprite hangs off the floor
+    /// position by this point, so per-pose art grounds itself.
+    pub feet: [f32; 2],
+    /// Alpha bbox as fractions [x0, y0, x1, y1] — body-wrap overlays scale
+    /// to this, not the full canvas, so padding in the art costs nothing.
+    pub bbox: [f32; 4],
+    /// All sidecar-authored anchors (feet/head/mouth/saddle + doll parts),
+    /// image fractions. Empty when no sidecar.
+    pub anchors: HashMap<String, [f32; 2]>,
+    /// Sidecar-authored floor footprint (contact-shadow ellipse), if any.
+    pub footprint: Option<crate::config::pool::CreatureFootprint>,
+    /// Sidecar-authored world-unit height for THIS image, overriding the
+    /// per-family size the field otherwise applies.
+    pub size: Option<f32>,
+    /// Sidecar-authored ground clearance for a floating neutral pose,
+    /// fraction of the drawn sprite height.
+    pub lift: Option<f32>,
+    /// Opaque pixel count (alpha >= 32): the sprite's body mass, for
+    /// pose-ratio sanity warnings.
+    pub alpha_px: u64,
+    /// Tier extras beside the base: `{token}_<suffix>.png` files keyed by
+    /// lowercased suffix ("prone", "chest2", "leftarm1", ...). The locked
+    /// tier owns them all — pose swaps and per-wound overlays never mix
+    /// across tiers.
+    pub extras: HashMap<String, PathBuf>,
+}
+
+impl CreatureArt {
+    /// Sidecar anchor by name, case-insensitive.
+    pub fn anchor(&self, name: &str) -> Option<[f32; 2]> {
+        self.anchors
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, a)| *a)
+    }
+
+    /// Tier extra by suffix ("prone", "chest2"), case-insensitive.
+    pub fn extra(&self, suffix: &str) -> Option<&PathBuf> {
+        self.extras.get(&suffix.to_ascii_lowercase())
+    }
+
+    /// Whether the tier ships any per-wound overlay art (tier locking:
+    /// if so, the manifest's part tables never mix in).
+    pub fn has_wound_extras(&self) -> bool {
+        self.extras
+            .keys()
+            .any(|key| key.ends_with(|c: char| c.is_ascii_digit()))
+    }
+}
+
+/// Lazily loaded creature-card art, shared with the creaturefield renderer.
+/// Bases resolve per creature through the `[creature_card]` cascade and are
+/// negative-cached (a noun with no art is one lookup, ever); the shared
+/// status-overlay textures load once per skin.
+#[derive(Default)]
+pub struct CreatureArtCache {
+    /// noun -> resolved art (None = nothing on disk). A noun maps to one
+    /// family, so the noun alone keys the cascade's result.
+    pub bases: HashMap<String, Option<CreatureArt>>,
+    /// Variant base-override path -> full art (texture + anchors + bbox +
+    /// footprint), so pose art carries its own grounding metadata instead
+    /// of inheriting the standing base's.
+    pub variant_bases: HashMap<String, Option<CreatureArt>>,
+    /// Overlay manifest path -> texture (None = load failed).
+    pub overlays: HashMap<String, Option<egui::TextureHandle>>,
+    /// Scenery-prop pool path ("scenery/rock.png") -> full art. Props load
+    /// through the creature loader so each carries its own feet anchor,
+    /// footprint, and world size (sidecar or alpha-derived).
+    pub scenery: HashMap<String, Option<CreatureArt>>,
+    /// Scene background pool path ("scenes/desert.png") -> texture.
+    pub scene_backgrounds: HashMap<String, Option<egui::TextureHandle>>,
+    /// The `[creature_card]` template: the built-in default (pool resolve
+    /// cascade + convention status overlays) — creature art never requires
+    /// a skin.
+    pub card: skins::CreatureCardSkin,
+    /// Resolve root: the image pool.
+    root: PathBuf,
+    skin_name: String,
+}
+
+// TextureHandle has no Debug; summarize (WidgetRenderSettings derives it).
+impl std::fmt::Debug for CreatureArt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatureArt")
+            .field("head", &self.head)
+            .field("feet", &self.feet)
+            .field("bbox", &self.bbox)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for CreatureArtCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatureArtCache")
+            .field("bases", &self.bases.len())
+            .field("overlays", &self.overlays.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CreatureArtCache {
+    /// Base art for one creature, if prepared. Key mirrors `prepare`.
+    pub fn base(&self, noun: &str) -> Option<&CreatureArt> {
+        self.bases.get(noun).and_then(|art| art.as_ref())
+    }
+
+    /// Variant pose art for a base-override path, if prepared.
+    pub fn variant_base(&self, path: &str) -> Option<&CreatureArt> {
+        self.variant_bases.get(path).and_then(|art| art.as_ref())
+    }
+
+    /// Scenery-prop art for a pool path, if prepared.
+    pub fn scenery(&self, pool_path: &str) -> Option<&CreatureArt> {
+        self.scenery.get(pool_path).and_then(|art| art.as_ref())
+    }
+
+    /// Scene background texture for a pool path, if prepared.
+    pub fn scene_background(&self, pool_path: &str) -> Option<&egui::TextureHandle> {
+        self.scene_backgrounds
+            .get(pool_path)
+            .and_then(|tex| tex.as_ref())
+    }
+}
+
+/// One creature the field wants art for this frame: the identity keys
+/// for tier resolution plus the current state that decides which extras
+/// (pose, wound overlays) must be loaded.
+#[derive(Debug, Clone)]
+pub struct WantedCreature {
+    /// Live display name (boon adjectives still on; normalization is the
+    /// cache's job so every caller keys identically).
+    pub name: String,
+    pub noun: Option<String>,
+    pub family: Option<String>,
+    /// crtr_status prone flag — loads the tier's `{token}_prone` art.
+    pub prone: bool,
+    /// Per-part wound ranks — loads `{token}_{loc}{rank}` overlays.
+    pub injuries: Vec<(String, u8)>,
+}
+
+/// Per-skin, per-frame handle to `CreatureArtCache`: loading happens in the
+/// frame update (`prepare_creature_art`, &mut self), renderers only read.
+/// The mutex is uncontended — everything runs on the UI thread.
+pub type SharedCreatureArt = std::sync::Arc<std::sync::Mutex<CreatureArtCache>>;
+
+/// Runtime pool-art state owned by the GUI app: the appearance-driven
+/// declarations plus their loaded textures.
 #[derive(Default)]
 pub struct SkinState {
-    /// Directory name of the loaded skin; None = no skin active.
-    loaded_id: Option<String>,
-    manifest: SkinManifest,
+    /// Resolve root for pool-relative paths (the shared image pool).
     root: PathBuf,
-    /// Loaded textures keyed by manifest image path. `None` records a load
-    /// failure so a bad path warns once instead of retrying every frame.
-    textures: HashMap<String, Option<egui::TextureHandle>>,
-    /// Widget sprite lookups built once per skin load.
+    /// Loaded textures keyed by pool-relative image path (+ "#gray"
+    /// twins), synced incrementally — unchanged files keep their textures
+    /// across appearance changes.
+    store: super::image_store::ImageStore,
+    /// Widget sprite lookups built once per reload.
     widget_art: Option<std::sync::Arc<SkinWidgetArt>>,
     applied: bool,
-    /// skin.toml mtime at load, for hot-reload detection.
-    manifest_mtime: Option<std::time::SystemTime>,
+    /// Shared hotbar icon sheets (global/images/icons), keyed by name.
+    sheets: HashMap<String, SheetSpec>,
     /// Injury doll override as a pool-relative path (from
-    /// ui_settings.doll_image); replaces the skin's `[injury_doll]` when
-    /// set — its calibration comes from the image's sidecar toml.
+    /// ui_settings.doll_image); base from the pool image, calibration from
+    /// the image's sidecar toml.
     doll_override: Option<String>,
     /// Pool frames referenced by window overrides (lowercase stems). Only
     /// these load textures — pool frame art can be megabytes, so the
@@ -366,11 +755,23 @@ pub struct SkinState {
     /// Pool images referenced by hand-widget icon states (pool-relative
     /// paths); like backgrounds, only referenced ones load.
     needed_pool_icons: Vec<String>,
+    /// Pool dolls referenced by per-window `doll_set` bindings (pool
+    /// paths, "dolls/x.png"): each loads as a named doll set keyed by its
+    /// path, so two doll windows can show two different pool dolls with
+    /// no skin at all.
+    needed_pool_dolls: Vec<String>,
     /// Active statusicons pool set (lowercase `<set>_` prefix).
     statusicon_set: Option<String>,
-    /// Compass pool set override (lowercase prefix); replaces the skin's
-    /// `[compass]` when its rose is present.
+    /// Compass pool set (lowercase prefix); None = no compass art set.
     compass_set: Option<String>,
+    /// Control-face assignments (lowercase control key -> pool frame
+    /// stem).
+    control_frames: HashMap<String, String>,
+    /// Edge-overlay pool set. "none" strips edge art entirely.
+    edge_set: Option<String>,
+    /// Resolved edge set: lowercase role ("top", "top-ornament", ...) ->
+    /// pool path.
+    pool_edges: HashMap<String, String>,
     /// Build grayscale twins for status icons ("gray when inactive").
     gray_status_icons: bool,
     /// Build grayscale twins for doll art ("grayscale doll").
@@ -384,6 +785,11 @@ pub struct SkinState {
     /// Loaded pool frames: lowercase stem -> spec whose `image` is the
     /// pool-relative texture key.
     pool_frames: HashMap<String, skins::BorderSpec>,
+    /// Parsed background sidecars for the needed pool backgrounds, keyed
+    /// by pool path. Cached here because background resolution runs per
+    /// frame — the sidecar files are read only on the (appearance-change)
+    /// reload pass, never during render.
+    pool_background_meta: HashMap<String, PoolBackgroundMeta>,
     /// Lowercased names of sheets that came from the shared icon store
     /// (global/icons) rather than the skin itself.
     shared_sheet_names: std::collections::HashSet<String>,
@@ -399,73 +805,245 @@ pub struct SkinState {
     /// `apply_if_changed`); menus fill in over a few frames instead of
     /// hitching once on a big pool.
     thumb_budget: u32,
+    /// Creature-card art, lazily resolved per creature (see
+    /// `prepare_creature_art`).
+    creature_art: SharedCreatureArt,
 }
 
 impl SkinState {
-    /// Load or unload to match `active` (from config) and the doll override
-    /// (from the layout's appearance settings). Call once per frame; does
-    /// nothing when neither changed and skin.toml is untouched (edits to
-    /// the manifest hot-reload within a second).
-    pub fn apply_if_changed(
-        &mut self,
-        ctx: &egui::Context,
-        active: Option<&str>,
-        doll_override: Option<&str>,
-    ) {
+    /// Load or unload to match the doll override (from the layout's
+    /// appearance settings) and the declared pool assignments. Call once
+    /// per frame; does nothing when nothing changed and the shared
+    /// icons.toml is untouched (edits hot-reload within a second).
+    pub fn apply_if_changed(&mut self, ctx: &egui::Context, doll_override: Option<&str>) {
         // Per-frame decode allowance for picker thumbnails (this runs
-        // once per frame regardless of skin changes).
+        // once per frame regardless of art changes).
         self.thumb_budget = 3;
-        if self.applied
-            && self.loaded_id.as_deref() == active
-            && self.doll_override.as_deref() == doll_override
-        {
+        if self.applied && self.doll_override.as_deref() == doll_override {
             if !self.manifest_changed_on_disk() {
                 return;
             }
-            tracing::info!("skin.toml changed on disk; reloading skin");
+            tracing::info!("shared icons.toml changed on disk; reloading pool art");
         }
         self.applied = true;
-        self.loaded_id = active.map(str::to_owned);
         self.doll_override = doll_override.map(str::to_owned);
-        self.manifest = SkinManifest::default();
+        self.root = crate::config::Config::global_images_dir().unwrap_or_default();
         self.pool_frames = load_pool_frames(&self.needed_pool_frames);
+        self.pool_background_meta =
+            load_pool_background_meta(&self.root, &self.needed_pool_backgrounds);
         self.pool_status_icons = load_pool_set("statusicons", self.statusicon_set.as_deref());
         self.pool_compass = load_pool_set("compass", self.compass_set.as_deref());
-        self.textures.clear();
+        self.pool_edges = load_pool_set("edges", self.edge_set.as_deref());
         self.widget_art = None;
-        self.manifest_mtime = None;
+        self.sheets.clear();
         self.shared_sheet_names.clear();
         self.shared_manifest_mtime = None;
 
-        if let Some(name) = active {
-            match skins::load_manifest(name) {
-                Ok((manifest, root)) => {
-                    self.manifest = manifest;
-                    self.root = root;
-                    self.manifest_mtime = skins::manifest_mtime(&self.root);
+        // Shared sheets (global/images/icons) so hotbar icons work with no
+        // other art at all.
+        self.merge_shared_sheets();
+
+        self.sync_textures(ctx, "pool");
+        self.widget_art = self.build_widget_art();
+
+        // Reset the creature-card art cache: bases resolve lazily per
+        // creature (prepare_creature_art), overlay textures load there too
+        // on first demand. The template is the built-in default (pool
+        // resolve cascade) rooted at the pool; convention status overlays
+        // fold in.
+        {
+            let mut card = skins::CreatureCardSkin::default();
+            card.overlays
+                .extend(crate::core::creature_cards::convention_status_overlays(
+                    &card.overlays,
+                ));
+            let mut cache = self.creature_art.lock().expect("creature art lock");
+            *cache = CreatureArtCache {
+                card,
+                root: self.root.clone(),
+                skin_name: "pool".to_string(),
+                ..Default::default()
+            };
+        }
+    }
+
+    /// Shared handle to the creature-card art cache for renderers.
+    pub fn creature_art(&self) -> SharedCreatureArt {
+        self.creature_art.clone()
+    }
+
+    /// Resolve + load base art for the given creatures and the card's
+    /// overlay textures. Called once per frame from the update loop with
+    /// the current field roster; everything is cached (including misses),
+    /// so a settled room costs a few hash lookups. Bases are keyed by the
+    /// creature's NAME token (boon-stripped slug of obj.name — matches
+    /// the art folder/file naming), tier-locked through
+    /// `resolve_tier_art`; pose and wound overlay textures for each
+    /// creature's current state load on demand and stay path-cached.
+    pub fn prepare_creature_art(&mut self, ctx: &egui::Context, wanted: &[WantedCreature]) {
+        use crate::core::creature_cards::naming;
+        let cache = self.creature_art.clone();
+        let mut cache = cache.lock().expect("creature art lock");
+        for want in wanted {
+            let token = naming::name_token(&want.name);
+            if token.is_empty() {
+                continue;
+            }
+            if !cache.bases.contains_key(token.as_str()) {
+                let art = crate::core::creature_cards::resolve_tier_art(
+                    &cache.root,
+                    &cache.card,
+                    Some(&want.name),
+                    want.noun.as_deref(),
+                    want.family.as_deref(),
+                )
+                .and_then(|tier| load_creature_art(ctx, &tier.base, &cache.skin_name));
+                cache.bases.insert(token.clone(), art);
+            }
+            // Extras for the creature's CURRENT state: the prone pose
+            // loads as full creature art (own anchors/footprint); wound
+            // overlays load as plain textures. Both keyed by absolute
+            // path so re-loads are lookups.
+            let Some(Some(art)) = cache.bases.get(token.as_str()) else {
+                continue;
+            };
+            let prone = want
+                .prone
+                .then(|| art.extra("prone").cloned())
+                .flatten();
+            let wounds: Vec<PathBuf> = want
+                .injuries
+                .iter()
+                .filter_map(|(part, rank)| {
+                    art.extra(&format!("{}{rank}", part.to_ascii_lowercase()))
+                        .cloned()
+                })
+                .collect();
+            if let Some(path) = prone {
+                let key = path.to_string_lossy().into_owned();
+                if !cache.variant_bases.contains_key(&key) {
+                    let art = load_creature_art(ctx, &path, &cache.skin_name);
+                    cache.variant_bases.insert(key, art);
                 }
-                Err(err) => {
-                    // Remember the root so a skin.toml appearing later (e.g. a
-                    // scaffold being written) still hot-loads.
-                    if let Ok(dir) = crate::config::Config::skins_dir() {
-                        self.root = dir.join(name);
-                    }
-                    tracing::warn!("Failed to load skin '{}': {:#}", name, err);
+            }
+            for path in wounds {
+                let key = path.to_string_lossy().into_owned();
+                if !cache.overlays.contains_key(&key) {
+                    let name = cache.skin_name.clone();
+                    let tex = super::image_store::load_texture_file(
+                        ctx,
+                        &path,
+                        &format!("wound:{key}"),
+                        &name,
+                    );
+                    cache.overlays.insert(key, tex);
                 }
             }
         }
-
-        // Shared sheets load with or without a skin, so hotbar icons don't
-        // require one.
-        self.merge_shared_sheets();
-
-        self.load_textures(ctx, active.unwrap_or("shared-icons"));
-        self.widget_art = self.build_widget_art();
+        // Placeholder-free variant bases (pose art) load through the full
+        // creature loader so each pose image carries its own derived +
+        // sidecar anchors and footprint; a variant with a {family}/{noun}
+        // template resolves per creature (not yet sourced), so those keep
+        // the ground pose for now.
+        let variant_paths: Vec<String> = cache
+            .card
+            .variants
+            .iter()
+            .filter_map(|v| v.skin.base.clone())
+            .filter(|p| !p.contains('{'))
+            .collect();
+        for path in variant_paths {
+            if cache.variant_bases.contains_key(&path) {
+                continue;
+            }
+            let abs = skins::resolve_image_path(&cache.root, &path);
+            let art = abs
+                .is_file()
+                .then(|| load_creature_art(ctx, &abs, &cache.skin_name))
+                .flatten();
+            if art.is_none() {
+                tracing::warn!(
+                    "Skin '{}': variant base '{}' missing or unloadable",
+                    cache.skin_name,
+                    path
+                );
+            }
+            cache.variant_bases.insert(path, art);
+        }
+        // Shared overlay textures: small set, loaded once. Placeholder
+        // paths ({severity}) expand 1-3.
+        let overlay_paths: Vec<String> = cache.card.overlays.iter().flat_map(|o| {
+                if o.image.contains("{severity}") {
+                    (1..=3)
+                        .map(|s| o.image.replace("{severity}", &s.to_string()))
+                        .collect::<Vec<_>>()
+                } else if o.image.contains('{') {
+                    // Per-family/noun status art is the asset explosion the
+                    // plan forbids; refuse to expand it.
+                    tracing::warn!(
+                        "creature_card overlay '{}' uses a per-creature placeholder; \
+                         status art is shared - overlay skipped",
+                        o.image
+                    );
+                    Vec::new()
+                } else {
+                    vec![o.image.clone()]
+                }
+            })
+            .collect();
+        for path in overlay_paths {
+            if cache.overlays.contains_key(&path) {
+                continue;
+            }
+            let abs = skins::resolve_image_path(&cache.root, &path);
+            let tex = super::image_store::load_texture_file(
+                ctx,
+                &abs,
+                &format!("skin:{}:{}", cache.skin_name, path),
+                &cache.skin_name,
+            );
+            cache.overlays.insert(path, tex);
+        }
     }
 
-    /// Fold the shared icon store's sheets into the loaded manifest.
-    /// Skin-local sheets win name collisions; shared paths are absolutized
-    /// against the shared directory so they resolve from any skin root.
+    /// Load a scene's art (background texture + prop art) into the
+    /// creature-art cache, misses included, so a settled scene costs hash
+    /// lookups only. Called per frame by whoever renders with a scene (the
+    /// Studio Stage today; the game passes no scene and never calls this).
+    pub fn prepare_scene_art(&mut self, ctx: &egui::Context, scene: &crate::config::scenes::StageScene) {
+        let cache = self.creature_art.clone();
+        let mut cache = cache.lock().expect("creature art lock");
+        if let Some(bg) = &scene.background {
+            if !cache.scene_backgrounds.contains_key(bg) {
+                let abs = skins::resolve_image_path(&cache.root, bg);
+                let tex = super::image_store::load_texture_file(
+                    ctx,
+                    &abs,
+                    &format!("scene-bg:{bg}"),
+                    "scene",
+                );
+                cache.scene_backgrounds.insert(bg.clone(), tex);
+            }
+        }
+        for prop in &scene.props {
+            if cache.scenery.contains_key(&prop.image) {
+                continue;
+            }
+            let abs = skins::resolve_image_path(&cache.root, &prop.image);
+            let art = abs
+                .is_file()
+                .then(|| load_creature_art(ctx, &abs, "scene"))
+                .flatten();
+            if art.is_none() {
+                tracing::warn!("scene prop '{}' missing or unloadable", prop.image);
+            }
+            cache.scenery.insert(prop.image.clone(), art);
+        }
+    }
+
+    /// Load the shared icon store's sheets (global/images/icons); shared
+    /// paths are absolutized against the shared directory so they resolve
+    /// from the pool root.
     fn merge_shared_sheets(&mut self) {
         // Record the mtime before parsing so a broken icons.toml warns once
         // instead of re-loading (and re-warning) every poll.
@@ -477,13 +1055,12 @@ impl SkinState {
                 return;
             }
         };
-        self.shared_sheet_names =
-            merge_shared_sheets_into(&mut self.manifest.sheets, shared, &shared_root);
+        self.shared_sheet_names = merge_shared_sheets_into(&mut self.sheets, shared, &shared_root);
     }
 
     /// Force a full reload on the next frame (`.reloadskin`). Unlike the
     /// mtime poll this also picks up edited *images*, which don't touch
-    /// skin.toml.
+    /// the shared icons.toml.
     pub fn force_reload(&mut self) {
         self.applied = false;
     }
@@ -536,6 +1113,19 @@ impl SkinState {
         }
     }
 
+    /// Declare which pool dolls per-window `doll_set` bindings reference
+    /// (pool paths). Call before `apply_if_changed`; a change triggers a
+    /// reload.
+    pub fn set_needed_pool_dolls(&mut self, paths: impl IntoIterator<Item = String>) {
+        let mut paths: Vec<String> = paths.into_iter().collect();
+        paths.sort();
+        paths.dedup();
+        if paths != self.needed_pool_dolls {
+            self.needed_pool_dolls = paths;
+            self.applied = false;
+        }
+    }
+
     /// Declare which grayscale twins settings demand. Twins are built only
     /// while a checkbox asks for them (checked + saved -> next frame) and
     /// dropped when it clears — nobody pays for gray they don't use.
@@ -557,6 +1147,28 @@ impl SkinState {
         }
     }
 
+    /// Declare the control-face assignments (control key -> pool frame
+    /// stem). Call before `apply_if_changed`; a change triggers a reload.
+    pub fn set_control_frames(&mut self, assignments: &HashMap<String, String>) {
+        let assignments: HashMap<String, String> = assignments
+            .iter()
+            .map(|(key, stem)| (key.to_ascii_lowercase(), stem.to_ascii_lowercase()))
+            .collect();
+        if assignments != self.control_frames {
+            self.control_frames = assignments;
+            self.applied = false;
+        }
+    }
+
+    /// Declare the edge-overlay pool set. Call before `apply_if_changed`;
+    /// a change triggers a reload.
+    pub fn set_edge_set(&mut self, set: Option<&str>) {
+        let set = set.map(|s| s.to_ascii_lowercase());
+        if set != self.edge_set {
+            self.edge_set = set;
+            self.applied = false;
+        }
+    }
 
     /// Declare which pool frames window overrides reference (any case).
     /// Call before `apply_if_changed`; a changed set triggers a reload so
@@ -574,8 +1186,8 @@ impl SkinState {
         }
     }
 
-    /// True when the active skin's manifest or the shared icons.toml mtime
-    /// differs from what was loaded. Rate-limited to one stat per second.
+    /// True when the shared icons.toml mtime differs from what was loaded.
+    /// Rate-limited to one stat per second.
     fn manifest_changed_on_disk(&mut self) -> bool {
         let now = std::time::Instant::now();
         if self
@@ -585,36 +1197,20 @@ impl SkinState {
             return false;
         }
         self.last_mtime_check = Some(now);
-        let skin_changed = self.loaded_id.is_some() && {
-            let current = skins::manifest_mtime(&self.root);
-            current.is_some() && current != self.manifest_mtime
-        };
         // != (not is_some &&) so deleting icons.toml also unloads its sheets.
-        skin_changed || shared_icons_mtime() != self.shared_manifest_mtime
+        shared_icons_mtime() != self.shared_manifest_mtime
     }
 
-    /// Sprite lookups for widget renderers; None when the skin defines no
-    /// widget art (renderers then use their vector drawings).
+    /// Sprite lookups for widget renderers; None when no widget art is
+    /// assigned (renderers then use their vector drawings).
     pub fn widget_art(&self) -> Option<std::sync::Arc<SkinWidgetArt>> {
         self.widget_art.clone()
     }
 
-    /// Directory name of the loaded skin, if one is active.
-    pub fn loaded_skin(&self) -> Option<&str> {
-        self.loaded_id.as_deref()
-    }
-
-    /// True when `sheet` (any case) came from the shared icon store rather
-    /// than the active skin.
+    /// True when `sheet` (any case) came from the shared icon store.
     pub fn sheet_is_shared(&self, sheet: &str) -> bool {
         self.shared_sheet_names
             .contains(&sheet.to_ascii_lowercase())
-    }
-
-    /// The loaded manifest's injury doll section (for seeding the
-    /// calibrator with the current anchors and dot styling).
-    pub fn doll_manifest(&self) -> &InjuryDollSkin {
-        &self.manifest.injury_doll
     }
 
     /// The active doll override (pool-relative path), if one is set.
@@ -632,23 +1228,14 @@ impl SkinState {
 
     fn build_widget_art(&self) -> Option<std::sync::Arc<SkinWidgetArt>> {
         let tex = |path: &String| {
-            self.textures
-                .get(path)
-                .and_then(|handle| handle.as_ref())
-                .map(|handle| SkinTexture {
-                    texture: handle.id(),
-                    size: handle.size_vec2(),
-                })
+            self.store.texture(path).map(|handle| SkinTexture {
+                texture: handle.id(),
+                size: handle.size_vec2(),
+            })
         };
 
         let mut art = SkinWidgetArt::default();
-        for (id, path) in &self.manifest.icons {
-            if let Some(texture) = tex(path) {
-                art.icons
-                    .insert(id.to_ascii_uppercase(), IconSlot::Sprite(texture));
-            }
-        }
-        // Pool set art fills ids the skin doesn't define (skin wins).
+        // Pool set art fills each glyph id.
         for (id, path) in &self.pool_status_icons {
             if let Some(texture) = tex(path) {
                 art.icons
@@ -656,7 +1243,7 @@ impl SkinState {
                     .or_insert(IconSlot::Sprite(texture));
             }
         }
-        // Per-indicator overrides beat both.
+        // Per-indicator overrides beat the set.
         for (id, icon) in &self.statusicon_overrides {
             match icon {
                 crate::data::IconRef::Default => {}
@@ -685,13 +1272,12 @@ impl SkinState {
         // Hand-widget icon-state images (pre-declared pool loads).
         for path in &self.needed_pool_icons {
             if let Some(texture) = tex(path) {
-                art.pool_icons
-                    .insert(path.to_ascii_lowercase(), texture);
+                art.pool_icons.insert(path.to_ascii_lowercase(), texture);
             }
         }
-        for (name, spec) in &self.manifest.sheets {
+        for (name, spec) in &self.sheets {
             if spec.cell == 0 {
-                tracing::warn!("Skin sheet '{}': cell size must be > 0", name);
+                tracing::warn!("Icon sheet '{}': cell size must be > 0", name);
                 continue;
             }
             if let Some(texture) = tex(&spec.path) {
@@ -705,90 +1291,110 @@ impl SkinState {
                 );
             }
         }
-        art.compass_rose = self.manifest.compass.rose.as_ref().and_then(tex);
-        for (direction, path) in &self.manifest.compass.directions {
-            if let Some(texture) = tex(path) {
-                art.compass_dirs
-                    .insert(direction.to_ascii_lowercase(), texture);
+        // User control-face assignments (pool frames), for dialog-panel
+        // controls (button/dropdown/... states).
+        for (key, stem) in &self.control_frames {
+            let border = self
+                .pool_frames
+                .get(stem)
+                .and_then(|spec| self.resolve_border(spec));
+            if let Some(border) = border {
+                art.controls.insert(key.clone(), border);
             }
         }
-        // A compass pool set with a rose replaces the skin's compass
-        // wholesale (rose + direction overlays are same-canvas art; mixing
-        // sources would misalign them). The "none" sentinel (picker "None")
-        // strips compass art entirely so the widget draws its vector rose.
-        if self
+        // Decorative edge overlays from the edge pool set. Roles:
+        // `<side>.png` strips, `<side>-ornament.png` corner art; paint
+        // parameters ride in each strip's edge sidecar. The "none"
+        // sentinel strips edge art entirely.
+        if !self
+            .edge_set
+            .as_deref()
+            .is_some_and(|set| set.eq_ignore_ascii_case("none"))
+            && !self.pool_edges.is_empty()
+        {
+            for side in ["top", "right", "bottom", "left"] {
+                let strip = self.pool_edges.get(side).and_then(tex);
+                let ornament = self
+                    .pool_edges
+                    .get(&format!("{side}-ornament"))
+                    .and_then(tex);
+                if strip.is_none() && ornament.is_none() {
+                    continue;
+                }
+                let sidecar = self
+                    .pool_edges
+                    .get(side)
+                    .map(|path| skins::resolve_image_path(&self.root, path))
+                    .and_then(|abs| {
+                        crate::config::pool::read_sidecar::<crate::config::pool::EdgeSidecar>(&abs)
+                    })
+                    .unwrap_or_default();
+                let scale = sidecar.scale.unwrap_or(1.0).max(0.05);
+                art.edges.insert(
+                    side.to_string(),
+                    ResolvedEdge {
+                        strip,
+                        ornament,
+                        tile: sidecar.tile,
+                        anchor_end: sidecar
+                            .anchor
+                            .as_deref()
+                            .map(|a| a.eq_ignore_ascii_case("end"))
+                            .unwrap_or(false),
+                        thickness: sidecar.thickness.map(|t| t * scale),
+                        scale,
+                    },
+                );
+            }
+        }
+        // The compass pool set: rose + direction overlays (same-canvas
+        // art). The "none" sentinel (picker "None") leaves compass art
+        // empty so the widget draws its vector rose.
+        if !self
             .compass_set
             .as_deref()
             .is_some_and(|set| set.eq_ignore_ascii_case("none"))
         {
-            art.compass_rose = None;
-            art.compass_dirs.clear();
-        } else if let Some(rose) = self.pool_compass.get("rose").and_then(tex) {
-            art.compass_rose = Some(rose);
-            art.compass_dirs.clear();
-            for (role, path) in &self.pool_compass {
-                if role == "rose" {
-                    continue;
-                }
-                if let Some(texture) = tex(path) {
-                    art.compass_dirs.insert(role.clone(), texture);
-                }
-            }
-        }
-        art.doll_base = self.manifest.injury_doll.base.as_ref().and_then(tex);
-        art.doll_dots = ResolvedDotStyle::from_spec(&self.manifest.injury_doll.dots);
-        for (part, anchor) in &self.manifest.injury_doll.anchors {
-            art.doll_anchors.insert(
-                part.to_ascii_lowercase(),
-                egui::vec2(anchor[0].clamp(0.0, 1.0), anchor[1].clamp(0.0, 1.0)),
-            );
-        }
-        for (part, levels) in &self.manifest.injury_doll.parts {
-            for (key, path) in levels {
-                let Some(level) = skins::severity_level_from_key(key) else {
-                    tracing::warn!(
-                        "Skin injury_doll.{}: unknown severity key '{}' (expected injury1-3/scar1-3)",
-                        part,
-                        key
-                    );
-                    continue;
-                };
-                if let Some(texture) = tex(path) {
-                    art.doll_parts
-                        .entry(part.to_ascii_lowercase())
-                        .or_default()
-                        .insert(level, texture);
+            if let Some(rose) = self.pool_compass.get("rose").and_then(tex) {
+                art.compass_rose = Some(rose);
+                for (role, path) in &self.pool_compass {
+                    if role == "rose" {
+                        continue;
+                    }
+                    if let Some(texture) = tex(path) {
+                        art.compass_dirs.insert(role.clone(), texture);
+                    }
                 }
             }
         }
 
-        // A doll override replaces the skin's `[injury_doll]` wholesale:
-        // base from the pool image, anchors/dots from its sidecar, severity
-        // rendered as generated dots (pool dolls carry no overlay art).
-        // The "none" sentinel (picker "None") strips doll art entirely so
-        // the widget draws its built-in vector body.
+        // The doll override: base from the pool image, anchors/dots from
+        // its sidecar, severity rendered as generated dots (pool dolls
+        // carry no overlay art). The "none" sentinel (picker "None")
+        // leaves doll art empty so the widget draws its built-in vector
+        // body.
         if let Some(path) = &self.doll_override {
-            if path.eq_ignore_ascii_case("none") {
-                art.doll_base = None;
-                art.doll_parts.clear();
-                art.doll_anchors.clear();
-            } else if let Some(texture) = tex(path) {
-                art.doll_base = Some(texture);
-                art.doll_parts.clear();
-                art.doll_anchors.clear();
-                let abs = skins::resolve_image_path(&self.root, path);
-                match crate::config::pool::read_sidecar::<crate::config::pool::DollSidecar>(&abs)
-                {
-                    Some(sidecar) => {
-                        for (part, anchor) in &sidecar.anchors {
-                            art.doll_anchors.insert(
-                                part.to_ascii_lowercase(),
-                                egui::vec2(anchor[0].clamp(0.0, 1.0), anchor[1].clamp(0.0, 1.0)),
-                            );
+            if !path.eq_ignore_ascii_case("none") {
+                if let Some(texture) = tex(path) {
+                    art.doll_base = Some(texture);
+                    let abs = skins::resolve_image_path(&self.root, path);
+                    match crate::config::pool::read_sidecar::<crate::config::pool::DollSidecar>(
+                        &abs,
+                    ) {
+                        Some(sidecar) => {
+                            for (part, anchor) in &sidecar.anchors {
+                                art.doll_anchors.insert(
+                                    part.to_ascii_lowercase(),
+                                    egui::vec2(
+                                        anchor[0].clamp(0.0, 1.0),
+                                        anchor[1].clamp(0.0, 1.0),
+                                    ),
+                                );
+                            }
+                            art.doll_dots = ResolvedDotStyle::from_spec(&sidecar.dots);
                         }
-                        art.doll_dots = ResolvedDotStyle::from_spec(&sidecar.dots);
+                        None => art.doll_dots = ResolvedDotStyle::default(),
                     }
-                    None => art.doll_dots = ResolvedDotStyle::default(),
                 }
             }
         }
@@ -810,13 +1416,6 @@ impl SkinState {
                                 _ => None,
                             })
                             .or_else(|| {
-                                self.manifest
-                                    .icons
-                                    .iter()
-                                    .find(|(icon_id, _)| icon_id.eq_ignore_ascii_case(&id))
-                                    .map(|(_, path)| path.clone())
-                            })
-                            .or_else(|| {
                                 self.pool_status_icons
                                     .iter()
                                     .find(|(glyph, _)| glyph.eq_ignore_ascii_case(&id))
@@ -833,26 +1432,40 @@ impl SkinState {
             }
         }
         if self.gray_doll {
-            let base_path = self
+            art.doll_base_gray = self
                 .doll_override
                 .clone()
-                .or_else(|| self.manifest.injury_doll.base.clone());
-            art.doll_base_gray = base_path.and_then(|p| tex(&format!("{p}#gray")));
-            if self.doll_override.is_none() {
-                for (part, levels) in &self.manifest.injury_doll.parts {
-                    for (key, path) in levels {
-                        let Some(level) = skins::severity_level_from_key(key) else {
-                            continue;
-                        };
-                        if let Some(texture) = tex(&format!("{path}#gray")) {
-                            art.doll_parts_gray
-                                .entry(part.to_ascii_lowercase())
-                                .or_default()
-                                .insert(level, texture);
-                        }
-                    }
-                }
+                .and_then(|p| tex(&format!("{p}#gray")));
+        }
+
+        // Pool dolls bound per-window load as named sets keyed by their
+        // pool path — two doll windows can show two different pool dolls.
+        // Base from the pool image, anchors/dots from its sidecar,
+        // severity as generated dots (like the global override).
+        for path in &self.needed_pool_dolls {
+            let Some(texture) = tex(path) else {
+                continue;
+            };
+            let abs = skins::resolve_image_path(&self.root, path);
+            let sidecar = crate::config::pool::read_sidecar::<crate::config::pool::DollSidecar>(
+                &abs,
+            )
+            .unwrap_or_default();
+            let mut set = LoadedDollSet {
+                base: Some(texture),
+                dots: ResolvedDotStyle::from_spec(&sidecar.dots),
+                ..Default::default()
+            };
+            for (part, anchor) in &sidecar.anchors {
+                set.anchors.insert(
+                    part.to_ascii_lowercase(),
+                    egui::vec2(anchor[0].clamp(0.0, 1.0), anchor[1].clamp(0.0, 1.0)),
+                );
             }
+            if self.gray_doll {
+                set.base_gray = tex(&format!("{path}#gray"));
+            }
+            art.doll_sets.insert(path.clone(), set);
         }
 
         if art.is_empty() {
@@ -862,27 +1475,20 @@ impl SkinState {
         }
     }
 
-    fn load_textures(&mut self, ctx: &egui::Context, skin_name: &str) {
-        let mut images: Vec<String> = self
-            .manifest
-            .windows
-            .values()
-            .flat_map(|window| {
-                window
-                    .background
-                    .as_ref()
-                    .map(|bg| bg.image.clone())
-                    .into_iter()
-                    .chain(window.border.as_ref().map(|border| border.image.clone()))
-            })
-            .collect();
-        images.extend(self.manifest.frames.values().map(|frame| frame.image.clone()));
-        images.extend(self.pool_frames.values().map(|frame| frame.image.clone()));
+    /// Sync the texture store to everything the pool sets and declared
+    /// overrides reference. Incremental: unchanged files keep their
+    /// textures (a checkbox toggle no longer re-decodes the world),
+    /// no-longer-referenced entries free theirs, edited files reload.
+    fn sync_textures(&mut self, ctx: &egui::Context, skin_name: &str) {
+        let mut images: Vec<String> =
+            self.pool_frames.values().map(|frame| frame.image.clone()).collect();
         images.extend(self.needed_pool_backgrounds.iter().cloned());
         images.extend(self.needed_pool_icons.iter().cloned());
+        images.extend(self.needed_pool_dolls.iter().cloned());
         images.extend(self.doll_override.iter().cloned());
         images.extend(self.pool_status_icons.values().cloned());
         images.extend(self.pool_compass.values().cloned());
+        images.extend(self.pool_edges.values().cloned());
         images.extend(
             self.statusicon_overrides
                 .values()
@@ -891,47 +1497,15 @@ impl SkinState {
                     _ => None,
                 }),
         );
-        images.extend(self.manifest.icons.values().cloned());
-        images.extend(self.manifest.sheets.values().map(|s| s.path.clone()));
-        images.extend(self.manifest.compass.rose.iter().cloned());
-        images.extend(self.manifest.compass.directions.values().cloned());
-        images.extend(self.manifest.injury_doll.base.iter().cloned());
-        images.extend(
-            self.manifest
-                .injury_doll
-                .parts
-                .values()
-                .flat_map(|levels| levels.values().cloned()),
-        );
-        for image in images {
-            if self.textures.contains_key(&image) {
-                continue;
-            }
-            let handle = load_texture(ctx, &self.root, &image, skin_name);
-            self.textures.insert(image, handle);
-        }
+        images.extend(self.sheets.values().map(|s| s.path.clone()));
         // Grayscale twins for hotbar sheets (barbar's gs variant), cached
         // under a synthetic "<path>#gray" key.
-        for spec in self.manifest.sheets.values() {
-            let key = format!("{}#gray", spec.path);
-            if self.textures.contains_key(&key) {
-                continue;
-            }
-            // Skip the twin when the base image itself failed (one warning
-            // is enough).
-            let handle = if matches!(self.textures.get(&spec.path), Some(Some(_))) {
-                load_texture_desaturated(ctx, &self.root, &spec.path, skin_name)
-            } else {
-                None
-            };
-            self.textures.insert(key, handle);
-        }
+        let mut gray_paths: Vec<String> =
+            self.sheets.values().map(|spec| spec.path.clone()).collect();
         // Lazy grayscale twins: built only for what the checkboxes demand
         // (status icons when "gray inactive" is on, doll art when
-        // "grayscale doll" is on). Unchecking rebuilds without them.
-        let mut gray_paths: Vec<String> = Vec::new();
+        // "grayscale doll" is on). Unchecking drops them.
         if self.gray_status_icons {
-            gray_paths.extend(self.manifest.icons.values().cloned());
             gray_paths.extend(self.pool_status_icons.values().cloned());
             gray_paths.extend(
                 self.statusicon_overrides
@@ -943,118 +1517,88 @@ impl SkinState {
             );
         }
         if self.gray_doll {
-            match &self.doll_override {
-                Some(path) => gray_paths.push(path.clone()),
-                None => {
-                    gray_paths.extend(self.manifest.injury_doll.base.iter().cloned());
-                    gray_paths.extend(
-                        self.manifest
-                            .injury_doll
-                            .parts
-                            .values()
-                            .flat_map(|levels| levels.values().cloned()),
-                    );
-                }
-            }
+            gray_paths.extend(self.needed_pool_dolls.iter().cloned());
+            gray_paths.extend(self.doll_override.iter().cloned());
         }
-        for path in gray_paths {
-            let key = format!("{path}#gray");
-            if self.textures.contains_key(&key) {
-                continue;
-            }
-            let handle = if matches!(self.textures.get(&path), Some(Some(_))) {
-                load_texture_desaturated(ctx, &self.root, &path, skin_name)
-            } else {
-                None
-            };
-            self.textures.insert(key, handle);
-        }
+        // One wanted list: bases first, then gray twins (order lets the
+        // store skip a twin whose base failed). Keys stay the manifest /
+        // pool-relative strings every lookup site uses; resolution to a
+        // file happens here so the store can key change detection on it.
+        let mut wanted: Vec<super::image_store::WantedImage> = images
+            .into_iter()
+            .map(|key| super::image_store::WantedImage {
+                path: skins::resolve_image_path(&self.root, &key),
+                key,
+                gray: false,
+            })
+            .collect();
+        wanted.extend(
+            gray_paths
+                .into_iter()
+                .map(|path| super::image_store::WantedImage {
+                    key: format!("{path}{}", super::image_store::GRAY_SUFFIX),
+                    path: skins::resolve_image_path(&self.root, &path),
+                    gray: true,
+                }),
+        );
+        self.store.sync(ctx, &wanted, skin_name);
     }
 
-    /// Resolve the background for a window, falling back to the manifest's
-    /// "default" entry. None when no skin is active, the window has no
-    /// background, or its image failed to load.
-    pub fn background_for(&self, window_name: &str) -> Option<ResolvedBackground> {
-        let spec = skins::window_background(&self.manifest, window_name)?;
-        let texture = self.textures.get(&spec.image)?.as_ref()?;
-        let opacity = spec.opacity.clamp(0.0, 1.0);
-        let tint = spec
-            .tint
-            .as_deref()
-            .and_then(parse_hex_rgb)
-            .unwrap_or(egui::Color32::WHITE)
-            .gamma_multiply(opacity);
-        Some(ResolvedBackground {
-            texture: texture.id(),
-            tex_size: texture.size_vec2(),
-            fit: spec.fit,
-            tint,
-            scrim_alpha: (spec.scrim.clamp(0.0, 1.0) * 255.0).round() as u8,
-        })
-    }
-
-    /// Background resolution honoring a per-window override: "none" kills
-    /// the background, a pool-relative path renders that image with
-    /// readable defaults (cover fit, a light theme scrim), anything else
-    /// falls back to the skin's own per-window mapping.
+    /// Background resolution honoring a per-window override: "none" (and
+    /// no override at all) means no background art; a pool-relative path
+    /// renders that image with readable defaults (a light theme scrim,
+    /// cover fit unless the image's sidecar picks another mode).
     pub fn background_for_with_override(
         &self,
-        window_name: &str,
+        _window_name: &str,
         background_override: Option<&str>,
     ) -> Option<ResolvedBackground> {
         match background_override {
             Some(path) if path.eq_ignore_ascii_case("none") => None,
             Some(path) => {
-                let texture = self.textures.get(path)?.as_ref()?;
+                let texture = self.store.texture(path)?;
+                let meta = self.pool_background_meta.get(path);
                 Some(ResolvedBackground {
                     texture: texture.id(),
                     tex_size: texture.size_vec2(),
-                    fit: BackgroundFit::Cover,
+                    fit: meta.and_then(|m| m.fit).unwrap_or(BackgroundFit::Cover),
+                    tile_scale: meta.map(|m| m.tile_scale).unwrap_or(1.0),
                     tint: egui::Color32::WHITE,
-                    // Text stays readable over arbitrary pool art; skins
-                    // that want exact control keep using their manifest.
+                    // Text stays readable over arbitrary pool art.
                     scrim_alpha: (0.25 * 255.0) as u8,
                 })
             }
-            None => self.background_for(window_name),
+            None => None,
         }
     }
 
-    /// Resolve the nine-slice border for a window, falling back to the
-    /// manifest's "default" entry (independently of the background, so a
-    /// window can override one without losing the other).
-    pub fn border_for(&self, window_name: &str) -> Option<ResolvedBorder> {
-        self.resolve_border(skins::window_field(&self.manifest, window_name, |window| {
-            window.border.as_ref()
-        })?)
+    /// The fit a pool background's sidecar declares, for the Appearance
+    /// menu's checkmarks. None = no declaration (the cover default).
+    pub fn pool_background_fit(&self, path: &str) -> Option<BackgroundFit> {
+        self.pool_background_meta.get(path).and_then(|meta| meta.fit)
     }
 
-    /// Border resolution honoring a per-window user override: "none" kills
-    /// the frame, a named `[frames.*]` entry replaces it, and an unknown
-    /// name (stale layout, switched skin) falls back to the skin's own
-    /// per-window mapping — as does no override at all.
+    /// Border resolution honoring a per-window user override: "none" (and
+    /// no override at all) means no frame; a pool frame stem nine-slices
+    /// through its sidecar. An unknown name (stale layout) resolves to
+    /// nothing.
     pub fn border_for_with_override(
         &self,
-        window_name: &str,
+        _window_name: &str,
         frame_override: Option<&str>,
     ) -> Option<ResolvedBorder> {
         match frame_override {
             Some(name) if name.eq_ignore_ascii_case(skins::NO_FRAME) => None,
-            Some(name) => skins::named_frame(&self.manifest, name)
-                .and_then(|spec| self.resolve_border(spec))
-                .or_else(|| {
-                    // Pool frame (skinless or supplementing the skin).
-                    self.pool_frames
-                        .get(&name.to_ascii_lowercase())
-                        .and_then(|spec| self.resolve_border(spec))
-                })
-                .or_else(|| self.border_for(window_name)),
-            None => self.border_for(window_name),
+            Some(name) => self
+                .pool_frames
+                .get(&name.to_ascii_lowercase())
+                .and_then(|spec| self.resolve_border(spec)),
+            None => None,
         }
     }
 
     fn resolve_border(&self, spec: &skins::BorderSpec) -> Option<ResolvedBorder> {
-        let texture = self.textures.get(&spec.image)?.as_ref()?;
+        let texture = self.store.texture(&spec.image)?;
         Some(ResolvedBorder {
             texture: texture.id(),
             tex_size: texture.size_vec2(),
@@ -1087,52 +1631,101 @@ impl SkinState {
         out
     }
 
-    /// Frames the Appearance picker offers: the active skin's `[frames.*]`
-    /// plus every pool frame with a sidecar (names only — textures load
-    /// lazily for frames actually assigned). Skin names win collisions.
+    /// Frames the Appearance picker offers: every pool frame with a
+    /// sidecar (names only — textures load lazily for frames actually
+    /// assigned).
     pub fn frame_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .manifest
-            .frames
-            .keys()
-            .filter(|name| !name.eq_ignore_ascii_case(skins::NO_FRAME))
-            .cloned()
-            .collect();
+        let mut names: Vec<String> = Vec::new();
         for image in crate::config::pool::list_category("frames") {
             let stem = image.stem();
             if stem.eq_ignore_ascii_case(skins::NO_FRAME) {
                 continue;
             }
             // Without a slice/scale sidecar the frame can't nine-slice;
-            // leave it out rather than offering a dead entry.
-            if !image.sidecar_path().is_file() {
+            // leave it out rather than offering a dead entry. Uses the
+            // scan-time flag: this runs every frame a picker is open.
+            if !image.has_sidecar {
                 continue;
             }
             if !names.iter().any(|name| name.eq_ignore_ascii_case(stem)) {
                 names.push(stem.to_owned());
             }
         }
-        names.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+        names.sort_by_cached_key(|name| name.to_ascii_lowercase());
         names
     }
 }
 
-/// Resolve one pool set: `<set>_<suffix>.png` -> lowercase suffix -> pool
-/// path (glyph ids for statusicons, roles for compass). No set = empty.
+/// Resolve one pool set to `role -> pool path` (glyph ids for statusicons,
+/// directions for compass). No set selected = empty. Set membership itself
+/// is decided by `pool::set_members`, which handles both the foldered and
+/// legacy `<set>_<role>` layouts.
 fn load_pool_set(category: &str, set: Option<&str>) -> HashMap<String, String> {
-    let mut entries = HashMap::new();
-    let Some(set) = set else {
-        return entries;
-    };
-    for image in crate::config::pool::list_category(category) {
-        let Some((prefix, suffix)) = image.stem().split_once('_') else {
-            continue;
-        };
-        if prefix.eq_ignore_ascii_case(set) && !suffix.is_empty() {
-            entries.insert(suffix.to_ascii_lowercase(), image.pool_path.clone());
+    match set {
+        Some(set) => crate::config::pool::set_members(category, set),
+        None => HashMap::new(),
+    }
+}
+
+/// Parsed background sidecar for one pool background image: how the art
+/// wants to be painted, resolved once per reload pass (see
+/// `pool_background_meta`).
+#[derive(Debug, Clone, Copy)]
+struct PoolBackgroundMeta {
+    /// Declared fit; None = no declaration (renderers use cover).
+    fit: Option<BackgroundFit>,
+    /// Tile-mode scale multiplier, already defaulted and clamped.
+    tile_scale: f32,
+}
+
+/// Map a sidecar fit string to the renderer's mode. An unrecognized value
+/// degrades to None (the cover default) with a warning — bad metadata must
+/// never blank a window.
+fn parse_background_fit(fit: &str, source: &str) -> Option<BackgroundFit> {
+    match fit.to_ascii_lowercase().as_str() {
+        "stretch" => Some(BackgroundFit::Stretch),
+        "cover" => Some(BackgroundFit::Cover),
+        "contain" => Some(BackgroundFit::Contain),
+        "tile" => Some(BackgroundFit::Tile),
+        "center" => Some(BackgroundFit::Center),
+        other => {
+            tracing::warn!(
+                "background sidecar for '{}' declares unknown fit '{}'; using cover",
+                source,
+                other
+            );
+            None
         }
     }
-    entries
+}
+
+/// Read the sidecars for the needed pool backgrounds. Images without one
+/// (or with unusable metadata) simply take the defaults — a background
+/// never fails to paint over its metadata.
+fn load_pool_background_meta(
+    root: &std::path::Path,
+    needed: &[String],
+) -> HashMap<String, PoolBackgroundMeta> {
+    let mut meta = HashMap::new();
+    for path in needed {
+        let abs = skins::resolve_image_path(root, path);
+        let Some(sidecar) =
+            crate::config::pool::read_sidecar::<crate::config::pool::BackgroundSidecar>(&abs)
+        else {
+            continue;
+        };
+        meta.insert(
+            path.clone(),
+            PoolBackgroundMeta {
+                fit: sidecar
+                    .fit
+                    .as_deref()
+                    .and_then(|fit| parse_background_fit(fit, path)),
+                tile_scale: sidecar.effective_scale(),
+            },
+        );
+    }
+    meta
 }
 
 /// Load the specs (not textures) for the needed pool frames: match stems
@@ -1200,24 +1793,108 @@ fn merge_shared_sheets_into(
     added
 }
 
-fn load_texture(
-    ctx: &egui::Context,
-    root: &Path,
-    image_path: &str,
-    skin_name: &str,
-) -> Option<egui::TextureHandle> {
-    load_texture_impl(ctx, root, image_path, skin_name, false)
-}
-
-/// Desaturated twin of a texture (hotbar sheet grayscale variants);
-/// registered under a distinct texture name so both coexist.
-fn load_texture_desaturated(
-    ctx: &egui::Context,
-    root: &Path,
-    image_path: &str,
-    skin_name: &str,
-) -> Option<egui::TextureHandle> {
-    load_texture_impl(ctx, root, image_path, skin_name, true)
+/// Decode one creature-card base image and derive its anchors from the
+/// alpha bbox: head = top-centre, feet = bottom-centre. Calibration for the
+/// common case comes free from the art itself; a `<image>.toml` sidecar
+/// (anchors + footprint) overrides the derivation per image, so pose art
+/// grounds itself (manifest anchors still win when authored).
+fn load_creature_art(ctx: &egui::Context, path: &Path, skin_name: &str) -> Option<CreatureArt> {
+    let rgba = super::image_store::decode_rgba_logged(path, skin_name)?;
+    let (w, h) = (rgba.width(), rgba.height());
+    if w == 0 || h == 0 {
+        return None;
+    }
+    // Alpha bbox (threshold matches the palette sampler's) + opaque pixel
+    // count (the pose-scale normalizer keys on body mass, not box height).
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
+    let mut alpha_px: u64 = 0;
+    for (x, y, px) in rgba.enumerate_pixels() {
+        if px.0[3] >= 32 {
+            alpha_px += 1;
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+    }
+    let bbox = if x0 <= x1 && y0 <= y1 {
+        [
+            x0 as f32 / w as f32,
+            y0 as f32 / h as f32,
+            (x1 + 1) as f32 / w as f32,
+            (y1 + 1) as f32 / h as f32,
+        ]
+    } else {
+        [0.0, 0.0, 1.0, 1.0] // fully transparent: degenerate but harmless
+    };
+    let mid_x = (bbox[0] + bbox[2]) / 2.0;
+    let size = [w as usize, h as usize];
+    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    let texture = ctx.load_texture(
+        format!("creature:{}", path.display()),
+        color_image,
+        egui::TextureOptions::LINEAR,
+    );
+    // Sidecar metadata travels with the image: authored anchors replace
+    // the derived head/feet, and the footprint drives the contact shadow.
+    let sidecar = crate::config::pool::read_sidecar::<crate::config::pool::CreatureSidecar>(path)
+        .unwrap_or_default();
+    // Tier extras: images beside the base named "{token}_<suffix>" (pose
+    // art, per-wound overlays), discovered once per load. Tier locking:
+    // these are the ONLY overlays this creature's art may use.
+    let mut extras: HashMap<String, PathBuf> = HashMap::new();
+    if let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) {
+        let prefix = format!("{stem}_");
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let extra = entry.path();
+                if !extra.is_file() {
+                    continue;
+                }
+                let is_image = extra
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "webp" | "jpg" | "jpeg" | "bmp"
+                        )
+                    });
+                if !is_image {
+                    continue;
+                }
+                let Some(suffix) = extra
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix(&prefix))
+                else {
+                    continue;
+                };
+                if !suffix.is_empty() {
+                    extras.insert(suffix.to_ascii_lowercase(), extra);
+                }
+            }
+        }
+    }
+    let sidecar_pt = |name: &str| {
+        sidecar
+            .anchors
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, a)| *a)
+    };
+    Some(CreatureArt {
+        texture,
+        head: sidecar_pt("head").unwrap_or([mid_x, bbox[1]]),
+        feet: sidecar_pt("feet").unwrap_or([mid_x, bbox[3]]),
+        bbox,
+        anchors: sidecar.anchors,
+        footprint: sidecar.footprint,
+        size: sidecar.size,
+        lift: sidecar.lift,
+        alpha_px,
+        extras,
+    })
 }
 
 /// Decode + downscale one image into a picker thumbnail texture. Quieter
@@ -1229,57 +1906,13 @@ fn load_thumbnail_impl(
 ) -> Option<egui::TextureHandle> {
     const THUMB_EDGE: u32 = 48;
     let path = skins::resolve_image_path(root, image_path);
-    let bytes = std::fs::read(&path).ok()?;
-    let decoded = image::load_from_memory(&bytes).ok()?;
+    let decoded = image::DynamicImage::ImageRgba8(super::image_store::decode_rgba(&path)?);
     // `thumbnail` is the image crate's fast aspect-preserving resize.
     let rgba = decoded.thumbnail(THUMB_EDGE, THUMB_EDGE).to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
     Some(ctx.load_texture(
         format!("thumb:{image_path}"),
-        color_image,
-        egui::TextureOptions::LINEAR,
-    ))
-}
-
-fn load_texture_impl(
-    ctx: &egui::Context,
-    root: &Path,
-    image_path: &str,
-    skin_name: &str,
-    desaturate: bool,
-) -> Option<egui::TextureHandle> {
-    // Skin folder first, then the shared image pool (global/images/).
-    let path = skins::resolve_image_path(root, image_path);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            tracing::warn!("Skin '{}': cannot read {}: {}", skin_name, path.display(), err);
-            return None;
-        }
-    };
-    let decoded = match image::load_from_memory(&bytes) {
-        Ok(decoded) => decoded,
-        Err(err) => {
-            tracing::warn!("Skin '{}': cannot decode {}: {}", skin_name, path.display(), err);
-            return None;
-        }
-    };
-    let mut rgba = decoded.to_rgba8();
-    if desaturate {
-        // barbar's gs variant: luminance recolor, alpha preserved.
-        for px in rgba.pixels_mut() {
-            let [r, g, b, a] = px.0;
-            let luma =
-                (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).round() as u8;
-            px.0 = [luma, luma, luma, a];
-        }
-    }
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    let color_image = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    let suffix = if desaturate { "#gray" } else { "" };
-    Some(ctx.load_texture(
-        format!("skin:{}:{}{}", skin_name, image_path, suffix),
         color_image,
         egui::TextureOptions::LINEAR,
     ))
@@ -1326,13 +1959,15 @@ pub fn background_shapes(
             // Cap the grid so a tiny tile in a huge window can't explode the
             // frame's mesh; past the cap the remainder just stays theme fill.
             const MAX_TILES_PER_AXIS: usize = 64;
-            let cols = ((rect.width() / bg.tex_size.x).ceil() as usize).min(MAX_TILES_PER_AXIS);
-            let rows = ((rect.height() / bg.tex_size.y).ceil() as usize).min(MAX_TILES_PER_AXIS);
+            // Sidecar scale multiplies the native tile size (floor guards a
+            // hand-edited zero from dividing the rect by nothing).
+            let tile = bg.tex_size * bg.tile_scale.max(0.05);
+            let cols = ((rect.width() / tile.x).ceil() as usize).min(MAX_TILES_PER_AXIS);
+            let rows = ((rect.height() / tile.y).ceil() as usize).min(MAX_TILES_PER_AXIS);
             for row in 0..rows {
                 for col in 0..cols {
-                    let min = rect.min
-                        + egui::vec2(col as f32 * bg.tex_size.x, row as f32 * bg.tex_size.y);
-                    shapes.push(image(egui::Rect::from_min_size(min, bg.tex_size), full_uv));
+                    let min = rect.min + egui::vec2(col as f32 * tile.x, row as f32 * tile.y);
+                    shapes.push(image(egui::Rect::from_min_size(min, tile), full_uv));
                 }
             }
         }
@@ -1432,8 +2067,7 @@ pub fn paint_severity_dot(
 /// Black or white, whichever contrasts more against `fill` (for the wound
 /// numeral painted on the solid dot).
 fn contrast_color(fill: egui::Color32) -> egui::Color32 {
-    let luminance =
-        0.299 * fill.r() as f32 + 0.587 * fill.g() as f32 + 0.114 * fill.b() as f32;
+    let luminance = 0.299 * fill.r() as f32 + 0.587 * fill.g() as f32 + 0.114 * fill.b() as f32;
     if luminance > 140.0 {
         egui::Color32::BLACK
     } else {
@@ -1441,78 +2075,7 @@ fn contrast_color(fill: egui::Color32) -> egui::Color32 {
     }
 }
 
-/// Rewrite the `[injury_doll.anchors]` and `[injury_doll.dots]` tables in a
-/// skin.toml, preserving everything else byte-for-byte (comments included).
-/// Pure string -> string so it's testable without touching the filesystem.
-pub fn calibration_toml(
-    contents: &str,
-    anchors: &HashMap<String, [f32; 2]>,
-    dots: &DollDotSpec,
-) -> anyhow::Result<String> {
-    use toml_edit::{value, Array, DocumentMut, Item, Table};
-
-    let mut doc: DocumentMut = contents
-        .parse()
-        .map_err(|err| anyhow::anyhow!("skin.toml is not valid TOML: {}", err))?;
-
-    let existed = doc.contains_key("injury_doll");
-    let doll = doc
-        .entry("injury_doll")
-        .or_insert(Item::Table(Table::new()));
-    let doll = doll
-        .as_table_mut()
-        .ok_or_else(|| anyhow::anyhow!("[injury_doll] is not a table"))?;
-    // A freshly created parent shouldn't emit its own empty [injury_doll]
-    // header; one that already existed keeps whatever shape it had.
-    if !existed {
-        doll.set_implicit(true);
-    }
-
-    // Round in f64: the f32 -> f64 cast would otherwise smear 0.09 into
-    // 0.09000000357... in the written file. Four decimals is sub-pixel on
-    // any realistic doll image and keeps the file readable.
-    let rounded = |v: f32, places: f64| (v as f64 * places).round() / places;
-
-    let mut anchors_table = Table::new();
-    let mut keys: Vec<&String> = anchors.keys().collect();
-    keys.sort();
-    for key in keys {
-        let [x, y] = anchors[key];
-        let mut pair = Array::new();
-        pair.push(rounded(x, 10_000.0));
-        pair.push(rounded(y, 10_000.0));
-        anchors_table.insert(key, value(pair));
-    }
-    doll.insert("anchors", Item::Table(anchors_table));
-
-    let mut dots_table = Table::new();
-    dots_table.insert("wound_color", value(dots.wound_color.as_str()));
-    dots_table.insert("scar_color", value(dots.scar_color.as_str()));
-    dots_table.insert("opacity", value(rounded(dots.opacity, 100.0)));
-    dots_table.insert("diameter", value(rounded(dots.diameter, 1_000.0)));
-    doll.insert("dots", Item::Table(dots_table));
-
-    Ok(doc.to_string())
-}
-
-/// Write calibrated anchors + dot styling into `skins/<name>/skin.toml`.
-/// The skin hot-reload poll picks the change up within a second.
-pub fn save_calibration(
-    name: &str,
-    anchors: &HashMap<String, [f32; 2]>,
-    dots: &DollDotSpec,
-) -> anyhow::Result<()> {
-    let root = crate::config::Config::skins_dir()?.join(name);
-    let manifest_path = root.join("skin.toml");
-    let contents = std::fs::read_to_string(&manifest_path)
-        .map_err(|err| anyhow::anyhow!("cannot read {}: {}", manifest_path.display(), err))?;
-    let updated = calibration_toml(&contents, anchors, dots)?;
-    crate::config::write_atomic(&manifest_path, updated)
-        .map_err(|err| anyhow::anyhow!("cannot write {}: {}", manifest_path.display(), err))?;
-    Ok(())
-}
-
-/// Insert (or replace) one `[sheets.<name>]` entry in skin.toml, preserving
+/// Insert (or replace) one `[sheets.<name>]` entry in an icon-sheet manifest, preserving
 /// comments and the author's formatting elsewhere (toml_edit, same approach
 /// as `calibration_toml`).
 pub fn sheet_registration_toml(
@@ -1545,30 +2108,10 @@ pub fn sheet_registration_toml(
     Ok(doc.to_string())
 }
 
-/// Register a hotbar icon sprite sheet into `skins/<skin>/`: copies the
-/// source image under `icons/` and records `[sheets.<name>]` in skin.toml.
-/// The skin hot-reload poll picks the change up within a second.
-pub fn register_sheet(
-    skin: &str,
-    sheet_name: &str,
-    source: &Path,
-    cell: u32,
-) -> anyhow::Result<()> {
-    let root = crate::config::Config::skins_dir()?.join(skin);
-    let manifest_path = root.join("skin.toml");
-    let contents = std::fs::read_to_string(&manifest_path)
-        .map_err(|err| anyhow::anyhow!("cannot read {}: {}", manifest_path.display(), err))?;
-    register_sheet_impl(&root, &manifest_path, &contents, "icons", sheet_name, source, cell)
-}
-
 /// Register a hotbar icon sprite sheet into the shared store
 /// (`global/images/icons/`), where every skin — and a skinless setup —
 /// can use it. Creates the store and its icons.toml on first use.
-pub fn register_sheet_shared(
-    sheet_name: &str,
-    source: &Path,
-    cell: u32,
-) -> anyhow::Result<()> {
+pub fn register_sheet_shared(sheet_name: &str, source: &Path, cell: u32) -> anyhow::Result<()> {
     let root = crate::config::Config::global_icons_dir()?;
     std::fs::create_dir_all(&root)
         .map_err(|err| anyhow::anyhow!("cannot create {}: {}", root.display(), err))?;
@@ -1591,7 +2134,15 @@ pub fn register_sheet_shared(
         }
     };
     // Images sit beside icons.toml, so no subdirectory prefix.
-    register_sheet_impl(&root, &manifest_path, &contents, "", sheet_name, source, cell)
+    register_sheet_impl(
+        &root,
+        &manifest_path,
+        &contents,
+        "",
+        sheet_name,
+        source,
+        cell,
+    )
 }
 
 fn register_sheet_impl(
@@ -1658,6 +2209,184 @@ fn register_sheet_impl(
     Ok(())
 }
 
+/// Paint an edge overlay (strip + optional corner ornament) along one window
+/// edge, over the nine-slice border. The strip runs the edge's full length
+/// (tiled or stretched, `thickness` deep); the ornament is drawn at native
+/// size anchored to one end. No-op when the edge carries neither.
+pub fn paint_edge_overlay(
+    painter: &egui::Painter,
+    window: egui::Rect,
+    edge_name: &str,
+    edge: &ResolvedEdge,
+    top_inset: f32,
+) {
+    let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    let vertical = matches!(edge_name, "left" | "right");
+    // Strip thickness: explicit override, else the strip's cross-axis native
+    // size (× scale) — width for a vertical edge, height for a horizontal one.
+    let thickness = edge.thickness.unwrap_or_else(|| {
+        edge.strip
+            .map(|s| {
+                let cross = if vertical { s.size.x } else { s.size.y };
+                cross * edge.scale
+            })
+            .unwrap_or(0.0)
+    });
+    let ornament_size = edge
+        .ornament
+        .map(|o| o.size * edge.scale)
+        .unwrap_or(egui::Vec2::ZERO);
+    let layout = edge_overlay_layout(
+        window,
+        edge_name,
+        thickness,
+        ornament_size,
+        edge.anchor_end,
+        top_inset,
+    );
+
+    if let Some(strip) = edge.strip {
+        if edge.tile {
+            // Tile along the edge's long axis at the sprite's native length.
+            let painter = painter.with_clip_rect(layout.strip);
+            let step = if vertical {
+                (strip.size.y * edge.scale).max(1.0)
+            } else {
+                (strip.size.x * edge.scale).max(1.0)
+            };
+            let (start, end) = if vertical {
+                (layout.strip.top(), layout.strip.bottom())
+            } else {
+                (layout.strip.left(), layout.strip.right())
+            };
+            let mut p = start;
+            while p < end {
+                let cell = if vertical {
+                    egui::Rect::from_min_size(
+                        egui::pos2(layout.strip.left(), p),
+                        egui::vec2(layout.strip.width(), step),
+                    )
+                } else {
+                    egui::Rect::from_min_size(
+                        egui::pos2(p, layout.strip.top()),
+                        egui::vec2(step, layout.strip.height()),
+                    )
+                };
+                painter.image(strip.texture, cell, full_uv, egui::Color32::WHITE);
+                p += step;
+            }
+        } else {
+            painter.image(strip.texture, layout.strip, full_uv, egui::Color32::WHITE);
+        }
+    }
+    if let Some(ornament) = edge.ornament {
+        painter.image(
+            ornament.texture,
+            layout.ornament,
+            full_uv,
+            egui::Color32::WHITE,
+        );
+    }
+}
+
+/// Geometry for an edge overlay along one side of `window`. Returns the
+/// `strip` rect (runs the length of the edge, `thickness` deep, flush INSIDE
+/// the edge) and the `ornament` rect (native `ornament_size`, kept INSIDE the
+/// window and flush to the edge). Pure so the layout is unit-tested apart from
+/// the paint path.
+///
+/// `edge` is "top" | "right" | "bottom" | "left". `thickness` is the inward
+/// reach (points). `anchor_end` puts the ornament at the far end. `top_inset`
+/// (vertical edges only) starts the strip AND ornament below the title bar so a
+/// corner flourish lines up with the body top instead of overlapping the bar.
+///
+/// The ornament is pinned so it never spills OUTSIDE the window: on the right
+/// edge its right side aligns to the window's right (extending inward); on the
+/// left edge its left side aligns to the window's left; likewise top/bottom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeOverlayLayout {
+    pub strip: egui::Rect,
+    pub ornament: egui::Rect,
+}
+
+pub fn edge_overlay_layout(
+    window: egui::Rect,
+    edge: &str,
+    thickness: f32,
+    ornament_size: egui::Vec2,
+    anchor_end: bool,
+    top_inset: f32,
+) -> EdgeOverlayLayout {
+    debug_assert!(
+        matches!(edge, "top" | "right" | "bottom" | "left"),
+        "edge_overlay_layout: unknown edge '{edge}' (falls back to top)"
+    );
+    let t = thickness.max(0.0);
+    let inset = top_inset.max(0.0);
+    // A window smaller than the ornament must not have the ornament spill
+    // past its far side onto neighbors — shrink it to fit (keeps the
+    // flush-to-edge anchoring below valid on tiny windows).
+    let ornament_size = ornament_size.min(window.size());
+    let (strip, ornament) = match edge {
+        "left" | "right" => {
+            // Strip flush to the edge, inside the window; starts below the
+            // title bar (top_inset).
+            let x0 = if edge == "left" {
+                window.left()
+            } else {
+                window.right() - t
+            };
+            let strip = egui::Rect::from_min_max(
+                egui::pos2(x0, window.top() + inset),
+                egui::pos2(x0 + t, window.bottom()),
+            );
+            // Ornament stays INSIDE: on the right edge its RIGHT side hugs the
+            // window's right (grows leftward); on the left edge its LEFT side
+            // hugs the window's left. Vertically it sits at the body top
+            // (top_inset) or the bottom end.
+            let ox = if edge == "right" {
+                window.right() - ornament_size.x
+            } else {
+                window.left()
+            };
+            let oy = if anchor_end {
+                window.bottom() - ornament_size.y
+            } else {
+                window.top() + inset
+            };
+            let ornament = egui::Rect::from_min_size(egui::pos2(ox, oy), ornament_size);
+            (strip, ornament)
+        }
+        _ => {
+            // "top" | "bottom" (default): horizontal strip.
+            let y0 = if edge == "bottom" {
+                window.bottom() - t
+            } else {
+                window.top()
+            };
+            let strip = egui::Rect::from_min_max(
+                egui::pos2(window.left(), y0),
+                egui::pos2(window.right(), y0 + t),
+            );
+            // Keep the ornament inside: bottom edge hugs the window bottom for
+            // the bottom edge; top edge hugs the window top otherwise.
+            let oy = if edge == "bottom" {
+                window.bottom() - ornament_size.y
+            } else {
+                window.top()
+            };
+            let ox = if anchor_end {
+                window.right() - ornament_size.x
+            } else {
+                window.left()
+            };
+            let ornament = egui::Rect::from_min_size(egui::pos2(ox, oy), ornament_size);
+            (strip, ornament)
+        }
+    };
+    EdgeOverlayLayout { strip, ornament }
+}
+
 /// Paint a nine-slice border into `rect`: corners at fixed size, edges
 /// stretched along their axis, center left empty so the window fill or
 /// background image shows through. `sides` is [top, right, bottom, left]
@@ -1671,8 +2400,27 @@ pub fn paint_nine_slice(
     sides: [bool; 4],
 ) {
     let full_alpha = egui::Color32::WHITE;
-    for (dest, uv) in nine_slice_patches(border.tex_size, border.slice, border.scale, rect, sides)
-    {
+    for (dest, uv) in nine_slice_patches(border.tex_size, border.slice, border.scale, rect, sides) {
+        painter.image(border.texture, dest, uv, full_alpha);
+    }
+}
+
+/// Nine-slice for a control FACE (button, tab, dropdown): like
+/// `paint_nine_slice` but the center patch is painted too, stretched from
+/// the sprite's own center region. A window frame wants the hollow center
+/// (content shows through); a button face painted hollow shows the window
+/// mesh through its middle — the reported dark box behind every combat
+/// button label.
+pub fn paint_nine_slice_filled(painter: &egui::Painter, rect: egui::Rect, border: &ResolvedBorder) {
+    let full_alpha = egui::Color32::WHITE;
+    for (dest, uv) in nine_slice_patches_impl(
+        border.tex_size,
+        border.slice,
+        border.scale,
+        rect,
+        [true; 4],
+        true,
+    ) {
         painter.image(border.texture, dest, uv, full_alpha);
     }
 }
@@ -1690,6 +2438,17 @@ fn nine_slice_patches(
     scale: f32,
     rect: egui::Rect,
     sides: [bool; 4],
+) -> Vec<(egui::Rect, egui::Rect)> {
+    nine_slice_patches_impl(tex, slice, scale, rect, sides, false)
+}
+
+fn nine_slice_patches_impl(
+    tex: egui::Vec2,
+    slice: [f32; 4],
+    scale: f32,
+    rect: egui::Rect,
+    sides: [bool; 4],
+    include_center: bool,
 ) -> Vec<(egui::Rect, egui::Rect)> {
     if tex.x <= 0.0 || tex.y <= 0.0 || !rect.is_positive() {
         return Vec::new();
@@ -1715,14 +2474,24 @@ fn nine_slice_patches(
     // Column/row boundaries in destination space and UV space.
     let dx = [rect.min.x, rect.min.x + dl, rect.max.x - dr, rect.max.x];
     let dy = [rect.min.y, rect.min.y + dt, rect.max.y - db, rect.max.y];
-    let ux = [0.0, (left / tex.x).min(1.0), 1.0 - (right / tex.x).min(1.0), 1.0];
-    let uy = [0.0, (top / tex.y).min(1.0), 1.0 - (bottom / tex.y).min(1.0), 1.0];
+    let ux = [
+        0.0,
+        (left / tex.x).min(1.0),
+        1.0 - (right / tex.x).min(1.0),
+        1.0,
+    ];
+    let uy = [
+        0.0,
+        (top / tex.y).min(1.0),
+        1.0 - (bottom / tex.y).min(1.0),
+        1.0,
+    ];
 
-    let mut patches = Vec::with_capacity(8);
+    let mut patches = Vec::with_capacity(9);
     for row in 0..3 {
         for col in 0..3 {
-            if row == 1 && col == 1 {
-                continue; // center stays empty
+            if row == 1 && col == 1 && !include_center {
+                continue; // window frames: center stays empty
             }
             let dest = egui::Rect::from_min_max(
                 egui::pos2(dx[col], dy[row]),
@@ -1732,8 +2501,7 @@ fn nine_slice_patches(
                 egui::pos2(ux[col], uy[row]),
                 egui::pos2(ux[col + 1], uy[row + 1]),
             );
-            if dest.width() > 0.0 && dest.height() > 0.0 && uv.width() > 0.0 && uv.height() > 0.0
-            {
+            if dest.width() > 0.0 && dest.height() > 0.0 && uv.width() > 0.0 && uv.height() > 0.0 {
                 patches.push((dest, uv));
             }
         }
@@ -1781,6 +2549,50 @@ pub fn parse_hex_rgb(input: &str) -> Option<egui::Color32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_overlay_layout_positions_strip_and_ornament() {
+        // 200 wide x 100 tall window at (10, 20).
+        let win = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 100.0));
+        let orn = egui::vec2(20.0, 34.0);
+
+        // RIGHT edge, thickness 3, ornament START (top), no title inset.
+        let r = edge_overlay_layout(win, "right", 3.0, orn, false, 0.0);
+        // Strip: 3px wide, flush to the right edge, full height.
+        assert_eq!(r.strip.right(), win.right());
+        assert_eq!(r.strip.left(), win.right() - 3.0);
+        assert_eq!(r.strip.top(), win.top());
+        assert_eq!(r.strip.bottom(), win.bottom());
+        // Ornament stays INSIDE: right side hugs the window's right edge (grows
+        // leftward), never spilling out; top-anchored.
+        assert_eq!(r.ornament.right(), win.right());
+        assert_eq!(r.ornament.top(), win.top());
+        assert_eq!(r.ornament.size(), orn);
+        assert!(r.ornament.left() >= win.left());
+
+        // top_inset pushes strip + ornament below the title bar.
+        let r_inset = edge_overlay_layout(win, "right", 3.0, orn, false, 28.0);
+        assert_eq!(r_inset.strip.top(), win.top() + 28.0);
+        assert_eq!(r_inset.ornament.top(), win.top() + 28.0);
+
+        // RIGHT edge, ornament anchored to END (bottom).
+        let r_end = edge_overlay_layout(win, "right", 3.0, orn, true, 0.0);
+        assert_eq!(r_end.ornament.bottom(), win.bottom());
+
+        // TOP edge, thickness 5: horizontal strip flush to the top.
+        let t = edge_overlay_layout(win, "top", 5.0, orn, false, 0.0);
+        assert_eq!(t.strip.top(), win.top());
+        assert_eq!(t.strip.bottom(), win.top() + 5.0);
+        assert_eq!(t.strip.left(), win.left());
+        assert_eq!(t.strip.right(), win.right());
+        assert_eq!(t.ornament.min, egui::pos2(win.left(), win.top()));
+
+        // LEFT edge strip is flush to the left; ornament left side hugs it.
+        let l = edge_overlay_layout(win, "left", 4.0, orn, false, 0.0);
+        assert_eq!(l.strip.left(), win.left());
+        assert_eq!(l.strip.right(), win.left() + 4.0);
+        assert_eq!(l.ornament.left(), win.left());
+    }
 
     /// Art with one 4x2-cell sheet (256x128 @ 64px cells) named "rogue".
     fn art_with_sheet() -> SkinWidgetArt {
@@ -1860,14 +2672,25 @@ mod tests {
     #[test]
     fn nine_slice_patches_cover_border_not_center() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 80.0));
-        let patches =
-            nine_slice_patches(egui::vec2(32.0, 32.0), [8.0, 8.0, 8.0, 8.0], 1.0, rect, [true; 4]);
+        let patches = nine_slice_patches(
+            egui::vec2(32.0, 32.0),
+            [8.0, 8.0, 8.0, 8.0],
+            1.0,
+            rect,
+            [true; 4],
+        );
         assert_eq!(patches.len(), 8);
 
         // Top-left corner: fixed 8x8 at the origin, UV = top-left quarter.
         let (dest, uv) = patches[0];
-        assert_eq!(dest, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(8.0, 8.0)));
-        assert_eq!(uv, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.25, 0.25)));
+        assert_eq!(
+            dest,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(8.0, 8.0))
+        );
+        assert_eq!(
+            uv,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.25, 0.25))
+        );
 
         // No patch covers the center point.
         let center = rect.center();
@@ -1875,12 +2698,49 @@ mod tests {
     }
 
     #[test]
+    fn nine_slice_patches_filled_covers_the_center() {
+        // Control faces (buttons/tabs/dropdowns) paint their center from the
+        // sprite; the hollow variant let the window mesh show through as a
+        // dark box behind every button label.
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 80.0));
+        let patches = nine_slice_patches_impl(
+            egui::vec2(32.0, 32.0),
+            [8.0, 8.0, 8.0, 8.0],
+            1.0,
+            rect,
+            [true; 4],
+            true,
+        );
+        assert_eq!(patches.len(), 9);
+        let center = rect.center();
+        let (dest, uv) = patches
+            .iter()
+            .find(|(dest, _)| dest.contains(center))
+            .expect("center patch present");
+        // Center dest spans between the border insets; UV is the sprite's
+        // own middle region.
+        assert_eq!(
+            *dest,
+            egui::Rect::from_min_max(egui::pos2(8.0, 8.0), egui::pos2(92.0, 72.0))
+        );
+        assert_eq!(
+            *uv,
+            egui::Rect::from_min_max(egui::pos2(0.25, 0.25), egui::pos2(0.75, 0.75))
+        );
+    }
+
+    #[test]
     fn nine_slice_patches_shrink_when_rect_is_small() {
         // 8px insets at scale 1 into a 10px-tall rect: top+bottom shrink to
         // 5px each instead of overlapping.
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 10.0));
-        let patches =
-            nine_slice_patches(egui::vec2(32.0, 32.0), [8.0, 8.0, 8.0, 8.0], 1.0, rect, [true; 4]);
+        let patches = nine_slice_patches(
+            egui::vec2(32.0, 32.0),
+            [8.0, 8.0, 8.0, 8.0],
+            1.0,
+            rect,
+            [true; 4],
+        );
         let max_bottom_of_top_row = patches
             .iter()
             .filter(|(dest, _)| dest.min.y == 0.0)
@@ -1902,7 +2762,9 @@ mod tests {
         );
         // Top edge + both top corners gone.
         assert_eq!(patches.len(), 5);
-        assert!(patches.iter().all(|(dest, _)| dest.min.y == 0.0 || dest.min.y >= 72.0));
+        assert!(patches
+            .iter()
+            .all(|(dest, _)| dest.min.y == 0.0 || dest.min.y >= 72.0));
         // The left rail now runs from the very top of the window.
         let left_rail = patches
             .iter()
@@ -1910,20 +2772,17 @@ mod tests {
             .expect("left rail present");
         assert_eq!(left_rail.0.height(), 72.0);
         // All sides hidden = nothing drawn.
-        assert!(nine_slice_patches(
-            egui::vec2(32.0, 32.0),
-            [8.0; 4],
-            1.0,
-            rect,
-            [false; 4]
-        )
-        .is_empty());
+        assert!(
+            nine_slice_patches(egui::vec2(32.0, 32.0), [8.0; 4], 1.0, rect, [false; 4]).is_empty()
+        );
     }
 
     #[test]
     fn nine_slice_patches_empty_on_degenerate_input() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 80.0));
-        assert!(nine_slice_patches(egui::vec2(0.0, 32.0), [8.0; 4], 1.0, rect, [true; 4]).is_empty());
+        assert!(
+            nine_slice_patches(egui::vec2(0.0, 32.0), [8.0; 4], 1.0, rect, [true; 4]).is_empty()
+        );
         let empty_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(0.0, 0.0));
         assert!(
             nine_slice_patches(egui::vec2(32.0, 32.0), [8.0; 4], 1.0, empty_rect, [true; 4])
@@ -1946,46 +2805,6 @@ mod tests {
     }
 
     #[test]
-    fn calibration_toml_preserves_comments_and_replaces_tables() {
-        let original = r##"# My hand-written skin.
-[meta]
-name = "Test" # keep me
-
-[injury_doll]
-base = "doll/base.png"
-
-# stale calibration to be replaced
-[injury_doll.anchors]
-head = [0.1, 0.1]
-
-[injury_doll.nsys]
-injury1 = "doll/nerves.png"
-"##;
-        let mut anchors = HashMap::new();
-        anchors.insert("head".to_string(), [0.5, 0.09]);
-        anchors.insert("neck".to_string(), [0.5, 0.2]);
-        let dots = DollDotSpec {
-            wound_color: "#aa0000".to_string(),
-            ..DollDotSpec::default()
-        };
-        let updated = calibration_toml(original, &anchors, &dots).unwrap();
-
-        // Hand-written content survives byte-for-byte.
-        assert!(updated.contains("# My hand-written skin."));
-        assert!(updated.contains(r#"name = "Test" # keep me"#));
-        assert!(updated.contains(r#"base = "doll/base.png""#));
-        assert!(updated.contains(r#"injury1 = "doll/nerves.png""#));
-
-        // The stale anchor is gone; the round-trip parses to the new values.
-        let manifest: SkinManifest = toml::from_str(&updated).unwrap();
-        assert_eq!(manifest.injury_doll.anchors.len(), 2);
-        assert_eq!(manifest.injury_doll.anchors["head"], [0.5, 0.09]);
-        assert_eq!(manifest.injury_doll.anchors["neck"], [0.5, 0.2]);
-        assert_eq!(manifest.injury_doll.dots.wound_color, "#aa0000");
-        assert_eq!(manifest.injury_doll.parts["nsys"]["injury1"], "doll/nerves.png");
-    }
-
-    #[test]
     fn sheet_registration_toml_preserves_comments_and_upserts() {
         let original = r##"# My hand-written skin.
 [meta]
@@ -1996,20 +2815,18 @@ path = "icons/old.png"
 cell = 32
 "##;
         // New sheet appends; existing content survives byte-for-byte.
-        let updated =
-            sheet_registration_toml(original, "rogue", "icons/rogue.png", 64).unwrap();
+        let updated = sheet_registration_toml(original, "rogue", "icons/rogue.png", 64).unwrap();
         assert!(updated.contains("# My hand-written skin."));
         assert!(updated.contains(r#"name = "Test" # keep me"#));
         assert!(updated.contains(r#"path = "icons/old.png""#));
-        let manifest: SkinManifest = toml::from_str(&updated).unwrap();
+        let manifest: skins::SkinManifest = toml::from_str(&updated).unwrap();
         assert_eq!(manifest.sheets["rogue"].path, "icons/rogue.png");
         assert_eq!(manifest.sheets["rogue"].cell, 64);
         assert_eq!(manifest.sheets["old"].cell, 32);
 
         // Re-registering the same name replaces its entry.
-        let updated =
-            sheet_registration_toml(&updated, "rogue", "icons/rogue2.png", 48).unwrap();
-        let manifest: SkinManifest = toml::from_str(&updated).unwrap();
+        let updated = sheet_registration_toml(&updated, "rogue", "icons/rogue2.png", 48).unwrap();
+        let manifest: skins::SkinManifest = toml::from_str(&updated).unwrap();
         assert_eq!(manifest.sheets["rogue"].path, "icons/rogue2.png");
         assert_eq!(manifest.sheets["rogue"].cell, 48);
     }
@@ -2067,26 +2884,121 @@ cell = 32
     #[test]
     fn sheet_registration_toml_creates_section_when_absent() {
         let original = "[meta]\nname = \"Bare\"\n";
-        let updated =
-            sheet_registration_toml(original, "combat", "icons/combat.png", 64).unwrap();
-        let manifest: SkinManifest = toml::from_str(&updated).unwrap();
+        let updated = sheet_registration_toml(original, "combat", "icons/combat.png", 64).unwrap();
+        let manifest: skins::SkinManifest = toml::from_str(&updated).unwrap();
         assert_eq!(manifest.sheets["combat"].path, "icons/combat.png");
         // No stray bare [sheets] header for the implicit parent.
         assert!(!updated.contains("[sheets]\n[sheets."));
     }
 
     #[test]
-    fn calibration_toml_creates_section_when_absent() {
-        let original = "[meta]\nname = \"Bare\"\n";
-        let mut anchors = HashMap::new();
-        anchors.insert("chest".to_string(), [0.5, 0.3]);
-        let updated =
-            calibration_toml(original, &anchors, &DollDotSpec::default()).unwrap();
-        let manifest: SkinManifest = toml::from_str(&updated).unwrap();
-        assert_eq!(manifest.meta.name, "Bare");
-        assert_eq!(manifest.injury_doll.anchors["chest"], [0.5, 0.3]);
-        // No spurious [injury_doll] header for the implicit parent table.
-        assert!(!updated.contains("[injury_doll]\n"));
+    fn doll_set_named_resolves_sets_then_variants_case_insensitively() {
+        let texture = SkinTexture {
+            texture: egui::TextureId::default(),
+            size: egui::vec2(8.0, 8.0),
+        };
+        let mut art = SkinWidgetArt::default();
+        art.doll_sets.insert(
+            "Silhouette".to_string(),
+            LoadedDollSet {
+                base: Some(texture),
+                ..Default::default()
+            },
+        );
+        art.doll_variants.push(LoadedDollVariant {
+            name: "downed".to_string(),
+            when: crate::config::Condition::Injury {
+                area: "leftLeg".to_string(),
+                cmp: crate::config::Cmp::Ge,
+                level: 3,
+            },
+            set: LoadedDollSet::default(),
+        });
+        // Named set resolves case-insensitively.
+        assert!(art.doll_set_named("silhouette").is_some());
+        assert!(art.doll_set_named("SILHOUETTE").unwrap().base.is_some());
+        // A variant name resolves too (pinned, condition ignored).
+        assert!(art.doll_set_named("Downed").is_some());
+        // Unknown names miss so callers fall back to the default doll.
+        assert!(art.doll_set_named("nope").is_none());
+        // The picker offers sets then variants.
+        assert_eq!(art.doll_set_names(), vec!["Silhouette", "downed"]);
+        // Named sets alone keep the widget-art bundle alive.
+        assert!(!art.is_empty());
+    }
+
+    #[test]
+    fn doll_variant_resolution_is_first_match_and_full_replace() {
+        let texture = SkinTexture {
+            texture: egui::TextureId::default(),
+            size: egui::vec2(8.0, 8.0),
+        };
+        let injury = |area: &str, level: u8| crate::config::Condition::Injury {
+            area: area.to_string(),
+            cmp: crate::config::Cmp::Ge,
+            level,
+        };
+        let empty_variant = |name: &str, when: crate::config::Condition| LoadedDollVariant {
+            name: name.to_string(),
+            when,
+            set: LoadedDollSet {
+                base: Some(texture),
+                ..Default::default()
+            },
+        };
+
+        let mut art = SkinWidgetArt::default();
+        art.doll_base = Some(texture);
+        // The default set hand-draws leftArm (a healthy layer).
+        art.doll_parts
+            .entry("leftarm".to_string())
+            .or_default()
+            .insert(0, texture);
+        art.doll_variants.push(empty_variant(
+            "downed",
+            crate::config::Condition::All {
+                conditions: vec![injury("leftLeg", 3), injury("rightLeg", 3)],
+            },
+        ));
+        art.doll_variants
+            .push(empty_variant("hurt", injury("leftLeg", 1)));
+
+        let mut gs = crate::core::state::GameState::new();
+        // Healthy: no variant matches -> default set.
+        assert_eq!(art.resolve_doll_variant(&gs, 0, None), None);
+        // One severed leg: only the broader "hurt" variant matches.
+        gs.injuries.insert("leftLeg".to_string(), 3);
+        assert_eq!(art.resolve_doll_variant(&gs, 0, None), Some(1));
+        // Both legs severed: both match; first declared wins.
+        gs.injuries.insert("rightLeg".to_string(), 3);
+        assert_eq!(art.resolve_doll_variant(&gs, 0, None), Some(0));
+
+        // Full replace: the variant view exposes only its own art — the
+        // default set's hand-drawn leftArm does not leak through.
+        let default_view = art.doll_set(None);
+        assert!(default_view.has_overlays("leftArm"));
+        assert!(default_view.overlay("LEFTARM", 0).is_some());
+        let variant_view = art.doll_set(Some(0));
+        assert!(!variant_view.has_overlays("leftArm"));
+        assert!(variant_view.overlay("leftArm", 0).is_none());
+        // Out-of-range index falls back to the default set.
+        assert!(art.doll_set(Some(9)).has_overlays("leftArm"));
+        // Variant art alone keeps the whole widget-art bundle alive.
+        assert!(!art.is_empty());
+    }
+
+    #[test]
+    fn doll_set_view_anchor_falls_back_like_the_default() {
+        let mut art = SkinWidgetArt::default();
+        art.doll_anchors
+            .insert("head".to_string(), egui::vec2(0.4, 0.2));
+        let view = art.doll_set(None);
+        // Calibrated part, case-insensitive.
+        assert_eq!(view.anchor("Head"), egui::vec2(0.4, 0.2));
+        // Uncalibrated known part -> built-in default; unknown -> center.
+        let [dx, dy] = skins::default_doll_anchor("leftarm").unwrap();
+        assert_eq!(view.anchor("leftArm"), egui::vec2(dx, dy));
+        assert_eq!(view.anchor("tail"), egui::vec2(0.5, 0.5));
     }
 
     #[test]
@@ -2112,6 +3024,515 @@ cell = 32
         assert!(art.doll_overlay("leftArm", 3).is_none());
         assert!(!art.is_empty());
         assert!(SkinWidgetArt::default().is_empty());
+    }
+
+    // ------------------------------------------------------------------
+    // Characterization tests for the skin-system overhaul: these pin the
+    // load/precedence behavior of the CURRENT design (manifest + pool +
+    // overrides through one SkinState) so the phased rewrite can prove it
+    // preserved what users see. Each builds a real ~/.vellum-fe tree in a
+    // tempdir and drives the same `apply_if_changed` path the app uses.
+    // ------------------------------------------------------------------
+
+    struct TestEnv {
+        _guard: std::sync::MutexGuard<'static, ()>,
+        _dir: tempfile::TempDir,
+        ctx: egui::Context,
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            std::env::remove_var("VELLUM_FE_DIR");
+        }
+    }
+
+    fn test_env() -> TestEnv {
+        let guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("VELLUM_FE_DIR", dir.path());
+        crate::config::pool::invalidate_cache();
+        TestEnv {
+            _guard: guard,
+            _dir: dir,
+            ctx: egui::Context::default(),
+        }
+    }
+
+    /// Write a real decodable PNG, `px` square, creating parent dirs.
+    /// Distinct sizes let assertions tell which source won a slot.
+    fn write_png(path: &Path, px: u32) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let pixels = vec![0xffu8; (px * px * 4) as usize];
+        image::save_buffer(path, &pixels, px, px, image::ExtendedColorType::Rgba8).unwrap();
+    }
+
+    fn pool_dir() -> PathBuf {
+        crate::config::Config::global_images_dir().unwrap()
+    }
+
+    fn skin_dir(name: &str) -> PathBuf {
+        let dir = crate::config::Config::skins_dir().unwrap().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn skinless_status_icons_pool_set_with_override_precedence() {
+        let env = test_env();
+        write_png(&pool_dir().join("statusicons/runic/stunned.png"), 2);
+        write_png(&pool_dir().join("statusicons/runic/hidden.png"), 2);
+        write_png(&pool_dir().join("statusicons/custom.png"), 4);
+
+        let mut overrides = HashMap::new();
+        overrides.insert("hidden".to_string(), crate::data::IconRef::None);
+        overrides.insert(
+            "bleeding".to_string(),
+            crate::data::IconRef::Image {
+                path: "statusicons/custom.png".to_string(),
+            },
+        );
+        let mut state = SkinState::default();
+        state.set_status_icon_config(Some("runic"), &overrides);
+        state.apply_if_changed(&env.ctx, None);
+
+        let art = state.widget_art().expect("pool icons alone make art");
+        // Pool set fills the glyph, keyed by role stem, case-insensitively.
+        assert!(art.icon("stunned").is_some());
+        assert!(art.icon("STUNNED").is_some());
+        // IconRef::None removes the pool-resolved entry entirely.
+        assert!(art.icon("hidden").is_none());
+        // IconRef::Image resolves a pool path the set never mentioned.
+        let bleeding = art.icon("bleeding").expect("override image resolves");
+        assert_eq!(bleeding.size, egui::vec2(4.0, 4.0));
+    }
+
+    #[test]
+    fn compass_pool_set_loads_and_none_strips() {
+        let env = test_env();
+        write_png(&pool_dir().join("compass/brass/rose.png"), 2);
+        write_png(&pool_dir().join("compass/brass/ne.png"), 2);
+
+        let mut state = SkinState::default();
+        state.set_compass_set(Some("brass"));
+        state.apply_if_changed(&env.ctx, None);
+        let art = state.widget_art().unwrap();
+        assert_eq!(art.compass_rose.unwrap().size, egui::vec2(2.0, 2.0));
+        assert!(art.compass_dir("ne").is_some());
+        assert!(art.compass_dir("n").is_none());
+
+        // The "none" sentinel strips all compass art — and since the
+        // compass was the ONLY art, the whole bundle collapses to None
+        // (renderers then use their vector drawings).
+        state.set_compass_set(Some("none"));
+        state.apply_if_changed(&env.ctx, None);
+        assert!(state.widget_art().is_none());
+    }
+
+    #[test]
+    fn doll_override_loads_pool_base_and_sidecar_anchors() {
+        let env = test_env();
+        write_png(&pool_dir().join("dolls/human.png"), 2);
+        std::fs::write(
+            pool_dir().join("dolls/human.toml"),
+            "[anchors]\nhead = [0.4, 0.2]\n",
+        )
+        .unwrap();
+
+        // Override active: pool base + sidecar anchors, no overlays.
+        let mut state = SkinState::default();
+        state.apply_if_changed(&env.ctx, Some("dolls/human.png"));
+        let art = state.widget_art().unwrap();
+        assert_eq!(art.doll_base.unwrap().size, egui::vec2(2.0, 2.0));
+        assert!(art.doll_parts.is_empty());
+        assert_eq!(art.doll_anchor("head"), egui::vec2(0.4, 0.2));
+        assert!(art.doll_variants.is_empty());
+
+        // The "none" sentinel strips the doll (vector body renders).
+        state.apply_if_changed(&env.ctx, Some("none"));
+        assert!(state.widget_art().is_none());
+    }
+
+    #[test]
+    fn background_override_none_pool_path_and_fallback() {
+        let env = test_env();
+        write_png(&pool_dir().join("backgrounds/paper.png"), 2);
+
+        let mut state = SkinState::default();
+        state.set_needed_pool_backgrounds(vec!["backgrounds/paper.png".to_string()]);
+        state.apply_if_changed(&env.ctx, None);
+
+        // "none" kills the background outright.
+        assert!(state
+            .background_for_with_override("main", Some("none"))
+            .is_none());
+        // A pool path renders with the readable defaults: cover + scrim.
+        let bg = state
+            .background_for_with_override("main", Some("backgrounds/paper.png"))
+            .unwrap();
+        assert_eq!(bg.tex_size, egui::vec2(2.0, 2.0));
+        assert_eq!(bg.fit, BackgroundFit::Cover);
+        assert_eq!(bg.scrim_alpha, (0.25 * 255.0) as u8);
+        // No override: nothing.
+        assert!(state.background_for_with_override("main", None).is_none());
+    }
+
+    #[test]
+    fn background_sidecar_fit_and_tile_scale_are_honored() {
+        let env = test_env();
+        write_png(&pool_dir().join("backgrounds/mesh.png"), 2);
+        std::fs::write(
+            pool_dir().join("backgrounds/mesh.toml"),
+            "kind = \"background\"\nfit = \"tile\"\nscale = 2.0\n",
+        )
+        .unwrap();
+
+        let mut state = SkinState::default();
+        state.set_needed_pool_backgrounds(vec!["backgrounds/mesh.png".to_string()]);
+        state.apply_if_changed(&env.ctx, None);
+
+        let bg = state
+            .background_for_with_override("main", Some("backgrounds/mesh.png"))
+            .unwrap();
+        assert_eq!(bg.fit, BackgroundFit::Tile);
+        assert_eq!(bg.tile_scale, 2.0);
+        assert_eq!(
+            state.pool_background_fit("backgrounds/mesh.png"),
+            Some(BackgroundFit::Tile)
+        );
+
+        // The tile grid honors the scale: a 2px tile at 2x fills a 8x4
+        // rect with 2 cols x 1 row of 4px tiles (plus the scrim shape).
+        let shapes = background_shapes(
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(8.0, 4.0)),
+            &bg,
+            egui::Color32::BLACK,
+        );
+        assert_eq!(shapes.len(), 2 + 1);
+    }
+
+    #[test]
+    fn background_sidecar_unknown_fit_degrades_to_cover() {
+        let env = test_env();
+        write_png(&pool_dir().join("backgrounds/odd.png"), 2);
+        std::fs::write(
+            pool_dir().join("backgrounds/odd.toml"),
+            "kind = \"background\"\nfit = \"mosaic\"\n",
+        )
+        .unwrap();
+
+        let mut state = SkinState::default();
+        state.set_needed_pool_backgrounds(vec!["backgrounds/odd.png".to_string()]);
+        state.apply_if_changed(&env.ctx, None);
+
+        let bg = state
+            .background_for_with_override("main", Some("backgrounds/odd.png"))
+            .unwrap();
+        assert_eq!(bg.fit, BackgroundFit::Cover);
+        // The menu sees no declaration (Default stays checked).
+        assert!(state.pool_background_fit("backgrounds/odd.png").is_none());
+    }
+
+    #[test]
+    fn border_override_resolves_none_and_pool_frames() {
+        let env = test_env();
+        write_png(&pool_dir().join("frames/brass.png"), 2);
+        std::fs::write(pool_dir().join("frames/brass.toml"), "slice = 300\n").unwrap();
+
+        let mut state = SkinState::default();
+        state.set_needed_pool_frames(vec!["brass".to_string()]);
+        state.apply_if_changed(&env.ctx, None);
+
+        // "none" means no frame.
+        assert!(state
+            .border_for_with_override("main", Some("none"))
+            .is_none());
+        // A pool frame resolves through its sidecar, scale derived so the
+        // largest inset lands at DEFAULT_FRAME_BORDER_PT on screen.
+        let border = state.border_for_with_override("main", Some("Brass")).unwrap();
+        assert_eq!(border.slice, [300.0; 4]);
+        assert!((border.scale - 15.0 / 300.0).abs() < 1e-6);
+        // An unknown name (stale layout) resolves to nothing.
+        assert!(state
+            .border_for_with_override("main", Some("ghost"))
+            .is_none());
+        assert!(state.border_for_with_override("main", None).is_none());
+    }
+
+    #[test]
+    fn frame_names_skip_sidecarless_pool_frames_and_reserved_none() {
+        let env = test_env();
+        write_png(&pool_dir().join("frames/withsc.png"), 2);
+        std::fs::write(pool_dir().join("frames/withsc.toml"), "slice = 8\n").unwrap();
+        write_png(&pool_dir().join("frames/nosc.png"), 2);
+
+        let mut state = SkinState::default();
+        state.apply_if_changed(&env.ctx, None);
+        // Sidecar-less pool frames are omitted (they can't nine-slice).
+        assert_eq!(state.frame_names(), ["withsc"]);
+    }
+
+    #[test]
+    fn shared_sheets_load_without_a_skin() {
+        let env = test_env();
+        let icons = crate::config::Config::global_icons_dir().unwrap();
+        write_png(&icons.join("combat.png"), 2);
+        std::fs::write(
+            icons.join("icons.toml"),
+            "[sheets.combat]\npath = \"combat.png\"\ncell = 1\n",
+        )
+        .unwrap();
+
+        let mut state = SkinState::default();
+        state.apply_if_changed(&env.ctx, None);
+        let art = state.widget_art().expect("shared sheets alone make art");
+        assert!(art.sheet_cell("combat", 1, false).is_some());
+        assert_eq!(art.sheet_cell_count("combat"), Some(4));
+        assert!(state.sheet_is_shared("combat"));
+        assert!(state.sheet_is_shared("COMBAT"));
+    }
+
+    #[test]
+    fn resolve_image_path_prefers_skin_dir_then_pool_then_names_local() {
+        let env = test_env();
+        let _ = &env; // env redirect + lock only
+        let skin = skin_dir("test");
+        write_png(&skin.join("a.png"), 2);
+        write_png(&pool_dir().join("a.png"), 2);
+        write_png(&pool_dir().join("b.png"), 2);
+
+        assert_eq!(skins::resolve_image_path(&skin, "a.png"), skin.join("a.png"));
+        assert_eq!(
+            skins::resolve_image_path(&skin, "b.png"),
+            pool_dir().join("b.png")
+        );
+        // Missing everywhere: the skin-local path names the natural spot.
+        assert_eq!(skins::resolve_image_path(&skin, "c.png"), skin.join("c.png"));
+    }
+
+    #[test]
+    fn unrelated_appearance_changes_keep_loaded_textures() {
+        // Phase 2 regression guard: before the ImageStore, ANY declaration
+        // change tore down and re-decoded every texture. Now an unrelated
+        // toggle must leave loaded art untouched (same TextureId).
+        let env = test_env();
+        write_png(&pool_dir().join("statusicons/runic/stunned.png"), 2);
+        write_png(&pool_dir().join("backgrounds/paper.png"), 2);
+
+        let mut state = SkinState::default();
+        state.set_status_icon_config(Some("runic"), &HashMap::new());
+        state.apply_if_changed(&env.ctx, None);
+        let icon_id = state.widget_art().unwrap().icon("stunned").unwrap().texture;
+
+        // Declare a new pool background: a reload pass runs, but the icon's
+        // texture survives it untouched.
+        state.set_needed_pool_backgrounds(vec!["backgrounds/paper.png".to_string()]);
+        state.apply_if_changed(&env.ctx, None);
+        assert_eq!(
+            state.widget_art().unwrap().icon("stunned").unwrap().texture,
+            icon_id
+        );
+        assert!(state
+            .background_for_with_override("main", Some("backgrounds/paper.png"))
+            .is_some());
+
+        // Grayscale toggle: the color icon still keeps its texture, and the
+        // gray twin appears alongside it.
+        state.set_grayscale(true, false);
+        state.apply_if_changed(&env.ctx, None);
+        let art = state.widget_art().unwrap();
+        assert_eq!(art.icon("stunned").unwrap().texture, icon_id);
+        assert!(art.icon_gray("stunned").is_some());
+    }
+
+    #[test]
+    fn pool_dolls_bind_per_window_as_named_sets_without_a_skin() {
+        // Phase 4: a window's doll_set binding may hold a pool path; each
+        // loads as a named set keyed by that path, so two doll windows can
+        // show two different pool dolls with no skin at all.
+        let env = test_env();
+        write_png(&pool_dir().join("dolls/human.png"), 2);
+        write_png(&pool_dir().join("dolls/elf.png"), 4);
+        std::fs::write(
+            pool_dir().join("dolls/elf.toml"),
+            "kind = \"doll\"\n[anchors]\nhead = [0.3, 0.1]\n",
+        )
+        .unwrap();
+
+        let mut state = SkinState::default();
+        state.set_needed_pool_dolls(vec![
+            "dolls/human.png".to_string(),
+            "dolls/elf.png".to_string(),
+        ]);
+        state.apply_if_changed(&env.ctx, None);
+        let art = state.widget_art().expect("pool doll sets alone make art");
+        let human = art.doll_set_named("dolls/human.png").unwrap();
+        assert_eq!(human.base.unwrap().size, egui::vec2(2.0, 2.0));
+        let elf = art.doll_set_named("dolls/elf.png").unwrap();
+        assert_eq!(elf.base.unwrap().size, egui::vec2(4.0, 4.0));
+        // Sidecar anchors ride along per window.
+        assert_eq!(elf.anchor("head"), egui::vec2(0.3, 0.1));
+        // Dropping a binding evicts its set on the next apply.
+        state.set_needed_pool_dolls(vec!["dolls/human.png".to_string()]);
+        state.apply_if_changed(&env.ctx, None);
+        let art = state.widget_art().unwrap();
+        assert!(art.doll_set_named("dolls/elf.png").is_none());
+        assert!(art.doll_set_named("dolls/human.png").is_some());
+    }
+
+    #[test]
+    fn control_faces_and_edge_sets_work_without_a_skin() {
+        let env = test_env();
+        // A calibrated pool frame assigned as the button face.
+        write_png(&pool_dir().join("frames/brass.png"), 2);
+        std::fs::write(pool_dir().join("frames/brass.toml"), "slice = 300\n").unwrap();
+        // An edge set: top strip with paint params, right ornament only.
+        write_png(&pool_dir().join("edges/vines/top.png"), 2);
+        std::fs::write(
+            pool_dir().join("edges/vines/top.toml"),
+            "kind = \"edge\"\ntile = true\nthickness = 24\nscale = 0.5\n",
+        )
+        .unwrap();
+        write_png(&pool_dir().join("edges/vines/right-ornament.png"), 4);
+
+        let mut state = SkinState::default();
+        let mut controls = HashMap::new();
+        controls.insert("button".to_string(), "brass".to_string());
+        state.set_control_frames(&controls);
+        state.set_needed_pool_frames(vec!["brass".to_string()]);
+        state.set_edge_set(Some("vines"));
+        state.apply_if_changed(&env.ctx, None);
+
+        let art = state.widget_art().expect("assignments alone make art");
+        // The button face nine-slices with the frame's sidecar geometry.
+        let button = art.control_border("button", "hover").unwrap();
+        assert_eq!(button.slice, [300.0; 4]);
+        // Edge strips carry their sidecar paint params (thickness × scale).
+        let top = art.edge("top").unwrap();
+        assert!(top.strip.is_some());
+        assert!(top.tile);
+        assert_eq!(top.thickness, Some(12.0));
+        let right = art.edge("right").unwrap();
+        assert!(right.strip.is_none());
+        assert_eq!(right.ornament.unwrap().size, egui::vec2(4.0, 4.0));
+        assert!(art.edge("bottom").is_none());
+
+        // The "none" sentinel strips edge art.
+        state.set_edge_set(Some("none"));
+        state.apply_if_changed(&env.ctx, None);
+        let art = state.widget_art().unwrap();
+        assert!(!art.has_edges());
+        assert!(art.control_border("button", "normal").is_some());
+    }
+
+    #[test]
+    fn creature_art_resolves_from_the_pool_without_a_skin() {
+        // Phase 4: the active-skin gate is gone — pool creature art plus
+        // the convention status overlays load with no skin at all.
+        let env = test_env();
+        write_png(&pool_dir().join("creatures/coyote.png"), 2);
+        write_png(&pool_dir().join("creatures/status/rooted.png"), 2);
+        std::fs::write(
+            pool_dir().join("creatures/coyote.toml"),
+            "kind = \"creature\"\nsize = 1.5\n[anchors]\nfeet = [0.5, 0.9]\n",
+        )
+        .unwrap();
+
+        let wanted = |name: &str| WantedCreature {
+            name: name.to_string(),
+            noun: Some(name.split(' ').next_back().unwrap_or(name).to_string()),
+            family: None,
+            prone: false,
+            injuries: Vec::new(),
+        };
+        let mut state = SkinState::default();
+        state.apply_if_changed(&env.ctx, None);
+        state.prepare_creature_art(&env.ctx, &[wanted("coyote")]);
+        let cache = state.creature_art.lock().unwrap();
+        let art = cache.base("coyote").expect("pool art resolves skinless");
+        assert_eq!(art.feet, [0.5, 0.9]);
+        assert_eq!(art.size, Some(1.5));
+        // The convention overlay was synthesized, bound to its flag, and
+        // its texture loaded.
+        let overlay = cache
+            .card
+            .overlays
+            .iter()
+            .find(|o| o.image == "creatures/status/rooted.png")
+            .expect("convention overlay present");
+        assert!(matches!(
+            &overlay.when,
+            crate::config::Condition::CrtrStatus { id, active: true } if id == "rooted"
+        ));
+        assert!(cache
+            .overlays
+            .get("creatures/status/rooted.png")
+            .is_some_and(|tex| tex.is_some()));
+        // An unknown noun still negative-caches instead of erroring.
+        drop(cache);
+        state.prepare_creature_art(&env.ctx, &[wanted("gryphon")]);
+        let cache = state.creature_art.lock().unwrap();
+        assert!(cache.bases.get("gryphon").is_some_and(|art| art.is_none()));
+    }
+
+    #[test]
+    fn tiered_creature_art_locks_a_tier_and_loads_pose_and_wounds() {
+        let env = test_env();
+        // Variant tier for the mongrel kobold: base + prone pose + a
+        // chest wound overlay, token-prefixed per the tier scheme.
+        let variant = pool_dir().join("creatures/kobold/mongrel_kobold");
+        write_png(&variant.join("mongrel_kobold.png"), 4);
+        write_png(&variant.join("mongrel_kobold_prone.png"), 8);
+        write_png(&variant.join("mongrel_kobold_chest2.png"), 2);
+        // Noun tier with its own base (big ugly kobold falls here).
+        write_png(&pool_dir().join("creatures/kobold/kobold.png"), 2);
+
+        let mut state = SkinState::default();
+        state.apply_if_changed(&env.ctx, None);
+        // Boon-decorated live name normalizes onto the variant token.
+        state.prepare_creature_art(
+            &env.ctx,
+            &[WantedCreature {
+                name: "a shimmering mongrel kobold".to_string(),
+                noun: Some("kobold".to_string()),
+                family: None,
+                prone: true,
+                injuries: vec![("chest".to_string(), 2)],
+            }],
+        );
+        let cache = state.creature_art.lock().unwrap();
+        let art = cache.base("mongrel_kobold").expect("variant tier resolves");
+        assert_eq!(art.texture.size_vec2(), egui::vec2(4.0, 4.0));
+        // The tier's extras were discovered and the current state's
+        // textures loaded: prone as full art, the wound as a texture.
+        let prone_path = art.extra("prone").expect("prone extra listed").clone();
+        let prone = cache
+            .variant_base(prone_path.to_string_lossy().as_ref())
+            .expect("prone pose loaded");
+        assert_eq!(prone.texture.size_vec2(), egui::vec2(8.0, 8.0));
+        let wound_path = art.extra("chest2").unwrap().to_string_lossy().into_owned();
+        assert!(cache.overlays.get(&wound_path).is_some_and(|t| t.is_some()));
+        assert!(art.has_wound_extras());
+        // Tier locking: a creature without its own variant folder locks
+        // the noun tier — mongrel art never leaks onto it.
+        drop(cache);
+        state.prepare_creature_art(
+            &env.ctx,
+            &[WantedCreature {
+                name: "big ugly kobold".to_string(),
+                noun: Some("kobold".to_string()),
+                family: None,
+                prone: false,
+                injuries: Vec::new(),
+            }],
+        );
+        let cache = state.creature_art.lock().unwrap();
+        let art = cache.base("big_ugly_kobold").expect("noun tier resolves");
+        assert_eq!(art.texture.size_vec2(), egui::vec2(2.0, 2.0));
+        assert!(art.extra("prone").is_none(), "no cross-tier borrowing");
     }
 
     #[test]

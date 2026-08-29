@@ -122,20 +122,50 @@ pub fn resolve_hand(
 
 /// Evaluate one condition tree against the game state. `gameobj` powers the
 /// hand-holds item-type tests; None fails those closed (every other
-/// condition works without it).
+/// condition works without it). Player-scoped: `CrtrStatus` conditions fail
+/// closed here — use [`eval_condition_for_creature`] when a creature is in
+/// scope.
 pub fn eval_condition(
     cond: &Condition,
     gs: &GameState,
     now_server: i64,
     gameobj: Option<&GameObjData>,
 ) -> bool {
+    eval(cond, gs, now_server, gameobj, None)
+}
+
+/// Evaluate one condition tree with a creature in scope (creature-card
+/// overlays and variants): `CrtrStatus` leaves test the given creature's
+/// flags; every other leaf evaluates exactly as [`eval_condition`] does, so
+/// creature rules can mix in player state (`rt_active`, `time_of_day`, ...)
+/// freely.
+pub fn eval_condition_for_creature(
+    cond: &Condition,
+    gs: &GameState,
+    now_server: i64,
+    gameobj: Option<&GameObjData>,
+    creature: &crate::core::state::CreatureFlags,
+) -> bool {
+    eval(cond, gs, now_server, gameobj, Some(creature))
+}
+
+fn eval(
+    cond: &Condition,
+    gs: &GameState,
+    now_server: i64,
+    gameobj: Option<&GameObjData>,
+    creature: Option<&crate::core::state::CreatureFlags>,
+) -> bool {
     match cond {
         Condition::All { conditions } => conditions
             .iter()
-            .all(|c| eval_condition(c, gs, now_server, gameobj)),
+            .all(|c| eval(c, gs, now_server, gameobj, creature)),
         Condition::Any { conditions } => conditions
             .iter()
-            .any(|c| eval_condition(c, gs, now_server, gameobj)),
+            .any(|c| eval(c, gs, now_server, gameobj, creature)),
+        Condition::CrtrStatus { id, active } => creature
+            .map(|flags| flags.has_flag(id) == *active)
+            .unwrap_or(false),
         Condition::EffectActive {
             category,
             name,
@@ -160,9 +190,9 @@ pub fn eval_condition(
             .unwrap_or(false),
         Condition::RtActive => gs.roundtime_end.is_some_and(|end| end > now_server),
         Condition::CtActive => gs.casttime_end.is_some_and(|end| end > now_server),
-        Condition::Indicator { id, active } => {
-            indicator_value(gs, id).map(|v| v == *active).unwrap_or(false)
-        }
+        Condition::Indicator { id, active } => indicator_value(gs, id)
+            .map(|v| v == *active)
+            .unwrap_or(false),
         Condition::Vital {
             vital,
             cmp,
@@ -178,6 +208,15 @@ pub fn eval_condition(
             cmp.eval(current as i64, *level as i64)
         }
         Condition::SpellAffordable { number } => spell_affordable(gs, *number),
+        Condition::TimeOfDay { phase } => {
+            // `now_server` is the game clock the rest of the evaluator uses,
+            // so a time-of-day rule agrees with effect expiries rather than
+            // drifting against them.
+            crate::core::elanthian_time::phase_at(
+                now_server,
+                crate::core::elanthian_time::PhaseBoundaries::default(),
+            ) == *phase
+        }
         Condition::HandEmpty { hand } => match hand {
             HandSlot::Right => hand_item(gs, Hand::Right).is_none(),
             HandSlot::Left => hand_item(gs, Hand::Left).is_none(),
@@ -199,11 +238,10 @@ pub fn eval_condition(
             name_match,
             gameobj,
         ),
-        Condition::SpellPrepared { name, name_match } => prepared_spell(gs)
-            .is_some_and(|spell| {
-                name.as_deref()
-                    .is_none_or(|needle| name_matches(spell, needle, name_match))
-            }),
+        Condition::SpellPrepared { name, name_match } => prepared_spell(gs).is_some_and(|spell| {
+            name.as_deref()
+                .is_none_or(|needle| name_matches(spell, needle, name_match))
+        }),
     }
 }
 
@@ -322,25 +360,38 @@ pub(crate) fn effect_lookup<'a>(
 /// Effects without a parseable expiry (e.g. "Indefinite") count as active
 /// while present — the game removes them via dialog clears.
 fn effect_is_active(effect: &ActiveEffect, now_server: i64) -> bool {
-    effect.expires_at.map(|end| end > now_server).unwrap_or(true)
+    effect
+        .expires_at
+        .map(|end| end > now_server)
+        .unwrap_or(true)
 }
 
+/// Resolve a configured indicator id against reported status.
+///
+/// Ids are case-normalized: config and presets store them uppercase
+/// (`"STANDING"`) while the old implementation matched lowercase literals, so
+/// every uppercase indicator condition silently evaluated false regardless of
+/// the flag's real value. `StatusInfo::get` normalizes, so both castings
+/// resolve.
+///
+/// An id the game has never reported reads `false` rather than "unknown".
+/// DELIBERATE TRADE: this means `active: false` on a TYPO'D id matches from
+/// process start (pre-refactor it never matched -- unknown ids were dead in
+/// both directions). We chose cold-start correctness for real rules like
+/// `poisoned == false` over typo-safety; there is no id allowlist anywhere
+/// in the config path to tell the two apart.
+/// That keeps `active: false` conditions working from a cold start: GS4 sends
+/// the posture indicators with explicit `visible="n"` at login, but occasional
+/// ones like POISONED/DISEASED only appear once they happen, so a
+/// `poisoned == false` rule must not sit dead until the first poisoning.
+/// Callers that genuinely need to distinguish "reported inactive" from "never
+/// reported" -- a status display showing unknown rather than a confident "no"
+/// -- should ask `StatusInfo::is_known` directly.
+///
+/// Always returns `Some`; the signature is kept for the call site's
+/// `unwrap_or(false)` and to leave room for a future tri-state.
 fn indicator_value(gs: &GameState, id: &str) -> Option<bool> {
-    let s = &gs.status;
-    Some(match id {
-        "standing" => s.standing,
-        "kneeling" => s.kneeling,
-        "sitting" => s.sitting,
-        "prone" => s.prone,
-        "stunned" => s.stunned,
-        "bleeding" => s.bleeding,
-        "hidden" => s.hidden,
-        "invisible" => s.invisible,
-        "webbed" => s.webbed,
-        "joined" => s.joined,
-        "dead" => s.dead,
-        _ => return None,
-    })
+    Some(gs.status.get(id))
 }
 
 /// Percent comes from the vitals bars; absolute from minivitals (GS4).
@@ -378,6 +429,241 @@ mod tests {
         }
     }
 
+    fn indicator_cond(id: &str, active: bool) -> Condition {
+        Condition::Indicator {
+            id: id.to_string(),
+            active,
+        }
+    }
+
+    /// CHARACTERIZATION: every indicator id the game can send, evaluated
+    /// through `Condition::Indicator`. These pin the pre-refactor contract so
+    /// the move to a general indicator map is provably behavior-preserving
+    /// except where the change is deliberate. Several assertions below encode
+    /// *defects* rather than intent; each is labelled.
+    #[test]
+    fn characterize_indicator_lowercase_ids_resolve() {
+        let mut gs = GameState::new();
+        gs.status.set("standing", true);
+        gs.status.set("stunned", true);
+
+        // Lowercase ids hit `indicator_value`'s match arms and resolve.
+        assert!(eval_condition(
+            &indicator_cond("standing", true),
+            &gs,
+            0,
+            None
+        ));
+        assert!(eval_condition(
+            &indicator_cond("stunned", true),
+            &gs,
+            0,
+            None
+        ));
+        // Negation works: asking active=false on a set flag is false.
+        assert!(!eval_condition(
+            &indicator_cond("standing", false),
+            &gs,
+            0,
+            None
+        ));
+        // An unset flag reads false, and active=false matches it.
+        assert!(!eval_condition(
+            &indicator_cond("kneeling", true),
+            &gs,
+            0,
+            None
+        ));
+        assert!(eval_condition(
+            &indicator_cond("kneeling", false),
+            &gs,
+            0,
+            None
+        ));
+    }
+
+    /// FIXED (was a defect): config and presets store indicator ids in
+    /// UPPERCASE (`presets.rs` uses `"STANDING"`) while the old
+    /// `indicator_value` matched lowercase literals only, so every uppercase
+    /// indicator condition resolved to `None` and coerced to false in BOTH
+    /// directions. `StatusInfo::get` now normalizes case, so both castings
+    /// resolve to the same flag.
+    #[test]
+    fn indicator_ids_resolve_regardless_of_case() {
+        let mut gs = GameState::new();
+        gs.status.set("standing", true);
+
+        assert!(eval_condition(
+            &indicator_cond("STANDING", true),
+            &gs,
+            0,
+            None
+        ));
+        assert!(eval_condition(
+            &indicator_cond("standing", true),
+            &gs,
+            0,
+            None
+        ));
+        // The negation is now a real boolean answer, not a `None` coercion.
+        assert!(!eval_condition(
+            &indicator_cond("STANDING", false),
+            &gs,
+            0,
+            None
+        ));
+    }
+
+    /// FIXED (was a defect): `element.rs` had no match arm writing
+    /// `status.joined`, so it was permanently false despite the game sending
+    /// `<indicator id='IconJOINED'>`. The general map stores whatever arrives,
+    /// so group-membership conditions work -- a prerequisite for the
+    /// multi-account roster.
+    #[test]
+    fn joined_indicator_resolves_once_reported() {
+        let mut gs = GameState::new();
+        // Unreported: reads false, and is not "known".
+        assert!(!eval_condition(
+            &indicator_cond("joined", true),
+            &gs,
+            0,
+            None
+        ));
+
+        gs.status.set("JOINED", true);
+        assert!(eval_condition(
+            &indicator_cond("joined", true),
+            &gs,
+            0,
+            None
+        ));
+        assert!(!eval_condition(
+            &indicator_cond("joined", false),
+            &gs,
+            0,
+            None
+        ));
+    }
+
+    /// FIXED (was a defect): POISONED and DISEASED are shipped indicator
+    /// templates and real game indicators, but had no `StatusInfo` field, so
+    /// conditions on them were silently false in both directions. The map has
+    /// no fixed arity, so any id the game reports is readable.
+    #[test]
+    fn previously_unmapped_indicators_now_resolve() {
+        let mut gs = GameState::new();
+        gs.status.set("POISONED", true);
+        gs.status.set("DISEASED", false);
+
+        assert!(eval_condition(
+            &indicator_cond("POISONED", true),
+            &gs,
+            0,
+            None
+        ));
+        assert!(eval_condition(
+            &indicator_cond("poisoned", true),
+            &gs,
+            0,
+            None
+        ));
+        // Reported-inactive answers false to active=true and true to
+        // active=false -- a real boolean, unlike the old `None`.
+        assert!(!eval_condition(
+            &indicator_cond("DISEASED", true),
+            &gs,
+            0,
+            None
+        ));
+        assert!(eval_condition(
+            &indicator_cond("DISEASED", false),
+            &gs,
+            0,
+            None
+        ));
+    }
+
+    /// An id the game has never reported reads as inactive, so `active: false`
+    /// rules work from a cold start. GS4 reports the posture indicators with
+    /// explicit `visible="n"` at login, but occasional ones (POISONED,
+    /// DISEASED) only appear once they occur -- a `poisoned == false` rule
+    /// must not sit dead until the first poisoning.
+    #[test]
+    fn unreported_indicator_reads_as_inactive() {
+        let gs = GameState::new();
+        assert!(!eval_condition(
+            &indicator_cond("poisoned", true),
+            &gs,
+            0,
+            None
+        ));
+        assert!(eval_condition(
+            &indicator_cond("poisoned", false),
+            &gs,
+            0,
+            None
+        ));
+    }
+
+    /// A typo'd or nonexistent id behaves the same as a real-but-unreported
+    /// one. There is no id allowlist anywhere in the config path, so this is
+    /// the honest behavior rather than a silent trap: the map cannot tell a
+    /// typo from an indicator the game has not sent yet.
+    #[test]
+    fn unknown_indicator_id_reads_as_inactive() {
+        let gs = GameState::new();
+        assert!(!eval_condition(
+            &indicator_cond("not_a_real_id", true),
+            &gs,
+            0,
+            None
+        ));
+        assert!(eval_condition(
+            &indicator_cond("not_a_real_id", false),
+            &gs,
+            0,
+            None
+        ));
+    }
+
+    /// CHARACTERIZATION: the full set of ids that DO resolve today, asserted
+    /// one by one against a fully-set status. This is the regression net for
+    /// the accessor rewrite -- if the map loses any of these, this fails.
+    #[test]
+    fn characterize_all_eleven_statusinfo_fields_readable() {
+        let mut gs = GameState::new();
+        gs.status.set("standing", true);
+        gs.status.set("kneeling", true);
+        gs.status.set("sitting", true);
+        gs.status.set("prone", true);
+        gs.status.set("stunned", true);
+        gs.status.set("bleeding", true);
+        gs.status.set("hidden", true);
+        gs.status.set("invisible", true);
+        gs.status.set("webbed", true);
+        gs.status.set("joined", true);
+        gs.status.set("dead", true);
+
+        for id in [
+            "standing",
+            "kneeling",
+            "sitting",
+            "prone",
+            "stunned",
+            "bleeding",
+            "hidden",
+            "invisible",
+            "webbed",
+            "joined",
+            "dead",
+        ] {
+            assert!(
+                eval_condition(&indicator_cond(id, true), &gs, 0, None),
+                "indicator {id} should read true when its field is set"
+            );
+        }
+    }
+
     #[test]
     fn injury_absent_part_is_healthy() {
         let gs = GameState::new();
@@ -405,7 +691,9 @@ mod tests {
         assert!(eval_condition(&injury("leftArm", Cmp::Gt, 3), &gs, 0, None));
     }
 
-    fn template_with_states(states: Vec<crate::config::StatusIconState>) -> crate::config::IndicatorTemplateEntry {
+    fn template_with_states(
+        states: Vec<crate::config::StatusIconState>,
+    ) -> crate::config::IndicatorTemplateEntry {
         crate::config::IndicatorTemplateEntry {
             id: "BLEEDING".to_string(),
             icon: Some("*".to_string()),
@@ -428,7 +716,10 @@ mod tests {
         assert_eq!(active.color.as_deref(), Some("#ff0000"));
         assert_eq!(active.text.as_deref(), Some("*"));
         assert!(!active.state_matched);
-        assert!(matches!(active.icon, Some(crate::data::IconRef::Image { .. })));
+        assert!(matches!(
+            active.icon,
+            Some(crate::data::IconRef::Image { .. })
+        ));
         let inactive = resolve_status(&t, false, &gs, 0, None);
         assert_eq!(inactive.color.as_deref(), Some("#555555"));
     }
@@ -525,5 +816,195 @@ mod tests {
         assert!(crate::config::INJURY_AREAS.contains(&"neck"));
         assert!(crate::config::INJURY_AREAS.contains(&"nsys"));
         assert_eq!(crate::config::INJURY_AREAS.len(), 14);
+    }
+}
+
+#[cfg(test)]
+mod crtr_status_tests {
+    use super::*;
+    use crate::core::state::CreatureFlags;
+
+    fn crtr(id: &str, active: bool) -> Condition {
+        Condition::CrtrStatus {
+            id: id.to_string(),
+            active,
+        }
+    }
+
+    fn flags(attrs: &[(&str, &str)]) -> CreatureFlags {
+        CreatureFlags::from_xml_attrs(attrs.iter().copied())
+    }
+
+    /// Canonical names, the feed's raw spellings, classification bools, and
+    /// open-vocabulary statuses all resolve — one evaluator, any casing.
+    #[test]
+    fn crtr_status_matches_all_flag_vocabularies() {
+        let gs = GameState::new();
+        let f = flags(&[
+            ("stunned", "1"),
+            ("immobile", "1"), // canonicalized to "immobilized"
+            ("dead", "1"),
+            ("rider", "1"),
+            ("frobozzed", "1"), // open vocabulary: unknown server flag
+        ]);
+        for id in [
+            "stunned",
+            "STUNNED",
+            "immobilized",
+            "immobile",
+            "dead",
+            "rider",
+            "frobozzed",
+        ] {
+            assert!(
+                eval_condition_for_creature(&crtr(id, true), &gs, 0, None, &f),
+                "{id} should read active"
+            );
+            assert!(!eval_condition_for_creature(
+                &crtr(id, false),
+                &gs,
+                0,
+                None,
+                &f
+            ));
+        }
+        // Inactive flag: active=false matches, active=true doesn't.
+        assert!(!eval_condition_for_creature(
+            &crtr("webbed", true),
+            &gs,
+            0,
+            None,
+            &f
+        ));
+        assert!(eval_condition_for_creature(
+            &crtr("webbed", false),
+            &gs,
+            0,
+            None,
+            &f
+        ));
+    }
+
+    /// Player-scoped evaluation has no creature: CrtrStatus fails closed in
+    /// BOTH directions, so a hand-authored one on a hotbar can never fire.
+    #[test]
+    fn crtr_status_fails_closed_without_a_creature() {
+        let gs = GameState::new();
+        assert!(!eval_condition(&crtr("stunned", true), &gs, 0, None));
+        assert!(!eval_condition(&crtr("stunned", false), &gs, 0, None));
+    }
+
+    /// Composes with All/Any and with player-scoped leaves under the same
+    /// creature context — a creature rule can mix in player state.
+    #[test]
+    fn crtr_status_composes_and_threads_creature_through_nesting() {
+        let mut gs = GameState::new();
+        gs.status.set("hidden", true);
+        let f = flags(&[("stunned", "1")]);
+        let cond = Condition::All {
+            conditions: vec![
+                crtr("stunned", true),
+                Condition::Indicator {
+                    id: "hidden".to_string(),
+                    active: true,
+                },
+            ],
+        };
+        assert!(eval_condition_for_creature(&cond, &gs, 0, None, &f));
+        // Same tree player-scoped: the creature leaf kills the All.
+        assert!(!eval_condition(&cond, &gs, 0, None));
+    }
+
+    /// Variant-style Any over postures, the creature-card motivating case.
+    #[test]
+    fn airborne_variant_condition_shape() {
+        let gs = GameState::new();
+        let airborne = Condition::Any {
+            conditions: vec![crtr("flying", true), crtr("hovering", true)],
+        };
+        assert!(eval_condition_for_creature(
+            &airborne,
+            &gs,
+            0,
+            None,
+            &flags(&[("hovering", "1")])
+        ));
+        assert!(!eval_condition_for_creature(
+            &airborne,
+            &gs,
+            0,
+            None,
+            &flags(&[("prone", "1")])
+        ));
+    }
+}
+
+#[cfg(test)]
+mod time_of_day_tests {
+    use super::*;
+    use crate::core::elanthian_time::DayPhase;
+
+    /// A `TimeOfDay` condition matches the phase of the in-game clock, and
+    /// only that phase — evaluated through the REAL shared evaluator, so
+    /// hotbars, the injury doll, and room art all get it identically.
+    #[test]
+    fn time_of_day_matches_only_its_phase() {
+        let gs = GameState::new();
+        // 2026-08-10 20:44 UTC = 16:44 Eastern = Day under the defaults.
+        let noonish = 1_786_394_661_i64;
+
+        assert!(eval_condition(
+            &Condition::TimeOfDay {
+                phase: DayPhase::Day
+            },
+            &gs,
+            noonish,
+            None
+        ));
+        for other in [DayPhase::Dawn, DayPhase::Dusk, DayPhase::Night] {
+            assert!(
+                !eval_condition(&Condition::TimeOfDay { phase: other }, &gs, noonish, None),
+                "{other:?} must not match a Day timestamp"
+            );
+        }
+    }
+
+    /// It composes with All/Any like every other leaf, which is the whole
+    /// reason for reusing the shared condition system.
+    #[test]
+    fn time_of_day_composes_with_other_conditions() {
+        let gs = GameState::new();
+        let night = 1_786_394_661_i64 - 10 * 3600; // 06:44 Eastern -> Dawn
+        let dawn = Condition::TimeOfDay {
+            phase: DayPhase::Dawn,
+        };
+
+        assert!(eval_condition(&dawn, &gs, night, None), "fixture is Dawn");
+        assert!(eval_condition(
+            &Condition::Any {
+                conditions: vec![
+                    Condition::TimeOfDay {
+                        phase: DayPhase::Night
+                    },
+                    dawn.clone(),
+                ],
+            },
+            &gs,
+            night,
+            None
+        ));
+        assert!(!eval_condition(
+            &Condition::All {
+                conditions: vec![
+                    Condition::TimeOfDay {
+                        phase: DayPhase::Night
+                    },
+                    dawn,
+                ],
+            },
+            &gs,
+            night,
+            None
+        ));
     }
 }

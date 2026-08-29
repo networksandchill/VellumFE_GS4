@@ -4,17 +4,34 @@
 //! Bindings are global — controllers belong to the desk, not a character.
 
 use super::super::VellumGuiApp;
-use crate::config::{Config, KeyAction, KeyBindAction, MacroAction, WheelSlice, WHEEL_MIN_SPAN_DEG};
+use crate::config::{
+    Config, KeyAction, KeyBindAction, MacroAction, WheelSlice, WHEEL_MIN_SPAN_DEG,
+};
 use eframe::egui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ControllerTab {
     Base,
-    Shift,
     Wheels,
     Rumble,
     Tuning,
 }
+
+/// What a controller binding is. `Modifier` declares the button as a member
+/// of the held-modifier set (no action of its own, no Value, no Modifier
+/// dropdowns); `Macro`/`Action` are ordinary press bindings that may carry
+/// up to two modifiers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingType {
+    Macro,
+    Action,
+    Modifier,
+}
+
+/// The action string a modifier button carries in `[controller]`.
+const MODIFIER_ACTION: &str = "controller_modifier";
+/// Placeholder shown in the Modifier dropdowns for "no modifier".
+const MODIFIER_NONE: &str = "none";
 
 const RUMBLE_PATTERNS: [&str; 4] = ["off", "short", "long", "double"];
 
@@ -26,10 +43,25 @@ const PORTAL_WHEEL_KEY: &str = crate::core::AppCore::PORTAL_WHEEL_KEY;
 /// Movement-stick choices for the Tuning tab.
 const MOVEMENT_STICKS: [&str; 2] = ["left", "right"];
 /// Leaf fire-mode choices for the Tuning tab (see `[controller_tuning]`).
-const FIRE_MODES: [&str; 3] = ["release", "edge", "retract"];
+/// Per-slice fire types for the slice-row dropdown (wheel v2). "none" is
+/// the dead-zone type; the other three match the old global fire modes.
+const SLICE_FIRE_TYPES: [(&str, &str); 4] = [
+    ("none", "None"),
+    ("release", "Release"),
+    ("edge", "Edge"),
+    ("retract", "Retract"),
+];
+const OPPOSING_STICK_ACTIONS: [&str; 2] = ["scroll", "none"];
 /// Screen-anchor choices for the reserved Back slice.
 const BACK_ANCHORS: [&str; 9] = [
-    "up", "down", "left", "right", "up-left", "up-right", "down-left", "down-right",
+    "up",
+    "down",
+    "left",
+    "right",
+    "up-left",
+    "up-right",
+    "down-left",
+    "down-right",
     // "none" drops the reserved Back seat in folders — ascend with East/B.
     "none",
 ];
@@ -49,13 +81,21 @@ enum WheelViewMode {
 #[derive(Clone, Copy, PartialEq)]
 enum WheelDesignerDrag {
     None,
-    Divider { boundary: usize, start_dirty: bool },
+    Divider {
+        boundary: usize,
+        start_dirty: bool,
+    },
     /// Radial drag of one slice's aim floor (its `inner`).
-    InnerArc { slice: usize },
+    InnerArc {
+        slice: usize,
+    },
     /// Body drag of a whole wedge to another position around the ring;
     /// the move applies on release (`target` tracks the seat under the
     /// pointer, highlighted while dragging).
-    Wedge { slice: usize, target: usize },
+    Wedge {
+        slice: usize,
+        target: usize,
+    },
 }
 
 pub(in super::super) struct ControllerEditorState {
@@ -67,6 +107,10 @@ pub(in super::super) struct ControllerEditorState {
     wheel_buffer: Option<Vec<WheelSlice>>,
     wheel_new_name: String,
     wheel_status: Option<String>,
+    /// Two-click Delete-wheel confirm: armed by the first click (naming
+    /// the opener that will be cleared), executed by the second. Any
+    /// wheel switch disarms it.
+    wheel_delete_armed: bool,
     /// Unsaved working copy of the selected wheel's button/stick meta.
     wheel_meta_buffer: Option<crate::config::WheelMeta>,
     /// Visual designer canvas vs numeric row list.
@@ -78,6 +122,15 @@ pub(in super::super) struct ControllerEditorState {
     wheel_selected_slice: Option<usize>,
     /// Designer: drag in progress on the canvas.
     wheel_drag: WheelDesignerDrag,
+    /// Undo stack for structural wheel edits (§2a): whole-buffer snapshots
+    /// plus the wheel meta's `start`, pushed before every structural op.
+    /// Bounded; cleared on wheel switch. Field edits (label/command text)
+    /// stay outside it by design.
+    wheel_undo: Vec<(Vec<WheelSlice>, Option<f32>)>,
+    /// Stick overlay (F10): peak deflection since the stick last rested,
+    /// and the previous frame's magnitude (for the outward/inward read).
+    wheel_stick_peak: f32,
+    wheel_stick_prev_mag: f32,
     /// Save scope for every write in this editor: `true` = the shared global
     /// controller.toml, `false` = the active character's override file. Load
     /// always merges character over global; this only picks where edits land,
@@ -94,19 +147,22 @@ impl ControllerEditorState {
             wheel_buffer: None,
             wheel_new_name: String::new(),
             wheel_status: None,
+            wheel_delete_armed: false,
             wheel_meta_buffer: None,
             wheel_view_mode: WheelViewMode::Visual,
             wheel_designer_path: Vec::new(),
             wheel_selected_slice: None,
             wheel_drag: WheelDesignerDrag::None,
+            wheel_undo: Vec::new(),
+            wheel_stick_peak: 0.0,
+            wheel_stick_prev_mag: 0.0,
             is_global: true,
         }
     }
-
-    fn shift_layer(&self) -> bool {
-        self.tab == ControllerTab::Shift
-    }
 }
+
+/// Cap for the wheel undo stack — behind this, oldest snapshots fall off.
+const WHEEL_UNDO_CAP: usize = 50;
 
 /// Structural edit collected while rendering the slice tree (applied
 /// after the pass; in-place text/color edits mutate the buffer directly).
@@ -116,7 +172,10 @@ enum WheelOp {
     MoveUp(Vec<usize>),
 }
 
-fn wheel_slices_at<'a>(slices: &'a mut Vec<WheelSlice>, path: &[usize]) -> Option<&'a mut Vec<WheelSlice>> {
+fn wheel_slices_at<'a>(
+    slices: &'a mut Vec<WheelSlice>,
+    path: &[usize],
+) -> Option<&'a mut Vec<WheelSlice>> {
     let mut level = slices;
     for &index in path {
         level = &mut level.get_mut(index)?.slices;
@@ -124,52 +183,142 @@ fn wheel_slices_at<'a>(slices: &'a mut Vec<WheelSlice>, path: &[usize]) -> Optio
     Some(level)
 }
 
-fn apply_wheel_op(slices: &mut Vec<WheelSlice>, op: WheelOp) {
+/// Apply a queued structural op, honoring locks (wheel v2): on a level
+/// with any locked slice, deletes go through the position-preserving
+/// `ring_delete`, adds split the widest unlocked slice instead of
+/// re-splitting the auto pool, and swaps touching a locked slice are
+/// refused. Lock-free levels keep the legacy behavior (autos stay auto).
+/// Returns a status message when an op is refused; sets `start_dirty`
+/// when the wheel's `start` changed and must be saved.
+fn apply_wheel_op_v2(
+    slices: &mut Vec<WheelSlice>,
+    op: WheelOp,
+    back_anchor: &str,
+    meta: &mut crate::config::WheelMeta,
+    start_dirty: &mut bool,
+) -> Option<String> {
+    // Materialize a locked level and return the op-space start angle (the
+    // view's real seat 0 center — meta.start at the top, the anchor
+    // rotation in folders).
+    fn prep_locked(
+        level: &mut Vec<WheelSlice>,
+        in_folder: bool,
+        back_anchor: &str,
+        start: f32,
+    ) -> f32 {
+        let view = super::super::gamepad::WheelView::build(level, in_folder, back_anchor, start);
+        materialize_spans(level, &view.layout);
+        view.layout
+            .seats
+            .first()
+            .map(|s| s.center_deg())
+            .unwrap_or(0.0)
+    }
+    // Write a top-level start change back to the meta buffer.
+    fn store_start(meta: &mut crate::config::WheelMeta, new_start: f32, dirty: &mut bool) {
+        let norm = new_start.rem_euclid(360.0);
+        let new = if norm.abs() < 1e-4 { None } else { Some(norm) };
+        if new != meta.start {
+            meta.start = new;
+            *dirty = true;
+        }
+    }
+
     match op {
         WheelOp::Delete(path) => {
-            let (last, parent) = match path.split_last() {
-                Some(split) => split,
-                None => return,
-            };
-            if let Some(level) = wheel_slices_at(slices, parent) {
-                if *last < level.len() {
-                    level.remove(*last);
-                }
+            let (last, parent) = path.split_last()?;
+            let at_top = parent.is_empty();
+            let start = meta.start.unwrap_or(0.0);
+            let level = wheel_slices_at(slices, parent)?;
+            if *last >= level.len() {
+                return None;
             }
+            if level.iter().any(|s| s.locked) {
+                let op_start = prep_locked(level, !at_top, back_anchor, start);
+                if let Some((new_start, _)) = ring_delete(level, op_start, *last) {
+                    if at_top {
+                        store_start(meta, new_start, start_dirty);
+                    }
+                }
+            } else {
+                level.remove(*last);
+            }
+            None
         }
         WheelOp::AddChild(path) => {
             // path addresses the slice whose children gain the new entry
             // (an empty path adds a top-level slice).
-            if let Some(level) = wheel_slices_at(slices, &path) {
+            let at_top = path.is_empty();
+            let start = meta.start.unwrap_or(0.0);
+            let level = wheel_slices_at(slices, &path)?;
+            if level.iter().any(|s| s.locked) {
+                // Splitting the widest unlocked slice keeps every lock (and
+                // everything else outside that wedge) exactly in place.
+                let op_start = prep_locked(level, !at_top, back_anchor, start);
+                let min = crate::config::WHEEL_MIN_SPAN_DEG;
+                let candidate = level
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !s.locked && s.span.unwrap_or(0.0) >= 2.0 * min)
+                    .max_by(|a, b| a.1.span.unwrap_or(0.0).total_cmp(&b.1.span.unwrap_or(0.0)))
+                    .map(|(i, _)| i);
+                let Some(i) = candidate else {
+                    return Some(
+                        "No room for a new slice — unlock or widen one first.".to_string(),
+                    );
+                };
+                // Cut at the wedge's midpoint.
+                let leading0 = op_start - level[0].span.unwrap_or(0.0) / 2.0;
+                let seat_leading = leading0
+                    + level[..i]
+                        .iter()
+                        .map(|s| s.span.unwrap_or(0.0))
+                        .sum::<f32>();
+                let at = seat_leading + level[i].span.unwrap_or(0.0) / 2.0;
+                if let Some((new_start, new_idx)) = ring_split(level, op_start, i, at) {
+                    level[new_idx].label = "new".to_string();
+                    if at_top {
+                        store_start(meta, new_start, start_dirty);
+                    }
+                }
+            } else {
                 level.push(WheelSlice {
                     label: "new".to_string(),
                     ..Default::default()
                 });
             }
+            None
         }
         WheelOp::MoveUp(path) => {
-            let (last, parent) = match path.split_last() {
-                Some(split) => split,
-                None => return,
-            };
+            let (last, parent) = path.split_last()?;
             if *last == 0 {
-                return;
+                return None;
             }
-            if let Some(level) = wheel_slices_at(slices, parent) {
-                if *last < level.len() {
-                    level.swap(*last, *last - 1);
-                }
+            let level = wheel_slices_at(slices, parent)?;
+            if *last >= level.len() {
+                return None;
             }
+            if level[*last].locked || level[*last - 1].locked {
+                return Some("A locked slice holds its seat — unlock it to reorder.".to_string());
+            }
+            level.swap(*last, *last - 1);
+            None
         }
     }
 }
 
 struct ControllerFormState {
-    /// Some(button) when editing an existing binding; None when adding.
-    original_button: Option<String>,
+    /// Some(key) when editing an existing binding; None when adding. The key
+    /// is the canonical bind key (bare button or composite `l2+dpad_down`).
+    original_key: Option<String>,
     button: String,
     capture_armed: bool,
-    is_macro: bool,
+    binding_type: BindingType,
+    /// The first / second modifier button (or `MODIFIER_NONE`). Ignored when
+    /// binding_type is Modifier. Modifier 2 is forced to none while Modifier
+    /// 1 is none (no gaps); a button chosen in one is hidden from the other.
+    modifier1: String,
+    modifier2: String,
     action: String,
     macro_text: String,
     error: Option<String>,
@@ -178,34 +327,76 @@ struct ControllerFormState {
 impl ControllerFormState {
     fn empty() -> Self {
         Self {
-            original_button: None,
+            original_key: None,
             button: String::new(),
             capture_armed: false,
-            is_macro: true,
+            binding_type: BindingType::Macro,
+            modifier1: MODIFIER_NONE.to_string(),
+            modifier2: MODIFIER_NONE.to_string(),
             action: String::new(),
             macro_text: String::new(),
             error: None,
         }
     }
 
-    fn from_binding(button: &str, action: &KeyBindAction) -> Self {
-        let (is_macro, action_text, macro_text) = match action {
-            KeyBindAction::Action(name) => (false, name.clone(), String::new()),
-            KeyBindAction::Macro(macro_action) => {
-                (true, String::new(), macro_action.macro_text.clone())
+    /// Build a form from an existing binding key + action. The key is split
+    /// into its button and (up to two) modifiers; a `controller_modifier`
+    /// action selects Modifier type.
+    fn from_binding(key: &str, action: &KeyBindAction) -> Self {
+        let parsed = crate::config::ControllerBindKey::parse(key);
+        let (button, mods) = parsed
+            .map(|k| (k.button, k.mods))
+            .unwrap_or_else(|| (key.to_string(), Vec::new()));
+        let (binding_type, action_text, macro_text) = match action {
+            KeyBindAction::Action(name) if name == MODIFIER_ACTION => {
+                (BindingType::Modifier, String::new(), String::new())
             }
+            KeyBindAction::Action(name) => (BindingType::Action, name.clone(), String::new()),
+            KeyBindAction::Macro(macro_action) => (
+                BindingType::Macro,
+                String::new(),
+                macro_action.macro_text.clone(),
+            ),
         };
+        let modifier1 = mods
+            .first()
+            .cloned()
+            .unwrap_or_else(|| MODIFIER_NONE.to_string());
+        let modifier2 = mods
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| MODIFIER_NONE.to_string());
         Self {
-            original_button: Some(button.to_string()),
-            button: button.to_string(),
+            original_key: Some(key.to_string()),
+            button,
             capture_armed: false,
-            is_macro,
+            binding_type,
+            modifier1,
+            modifier2,
             action: action_text,
             macro_text,
             error: None,
         }
     }
 
+    /// The chosen modifiers as a clean list (dropping `none`, deduped). Only
+    /// meaningful for non-Modifier bindings; Modifier bindings never chord.
+    fn chosen_modifiers(&self) -> Vec<String> {
+        if self.binding_type == BindingType::Modifier {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for m in [&self.modifier1, &self.modifier2] {
+            if m != MODIFIER_NONE && !m.is_empty() && !out.contains(m) {
+                out.push(m.clone());
+            }
+        }
+        out
+    }
+
+    /// Build the canonical bind key + action from the form. Validates the
+    /// button, the modifier pairing (no gaps, no self-modifier), and the
+    /// value for the chosen type.
     fn build_binding(&self) -> Result<(String, KeyBindAction), String> {
         let button = self.button.trim().to_lowercase();
         if button.is_empty() {
@@ -214,23 +405,51 @@ impl ControllerFormState {
         if !super::super::gamepad::GAMEPAD_BUTTON_NAMES.contains(&button.as_str()) {
             return Err(format!("Unknown button '{}'.", button));
         }
-        let action = if self.is_macro {
-            if self.macro_text.is_empty() {
-                return Err("Macro text is required (\\r sends enter).".to_string());
+
+        // Modifier declarations never carry a value or modifiers of their own.
+        if self.binding_type == BindingType::Modifier {
+            return Ok((button, KeyBindAction::Action(MODIFIER_ACTION.to_string())));
+        }
+
+        // No gaps: Modifier 1 = none forces Modifier 2 = none.
+        if self.modifier1 == MODIFIER_NONE && self.modifier2 != MODIFIER_NONE {
+            return Err("Set Modifier 1 before Modifier 2.".to_string());
+        }
+        let mods = self.chosen_modifiers();
+        if mods.iter().any(|m| *m == button) {
+            return Err("A button can't be its own modifier.".to_string());
+        }
+
+        let action = match self.binding_type {
+            BindingType::Macro => {
+                if self.macro_text.is_empty() {
+                    return Err("Macro text is required (\\r sends enter).".to_string());
+                }
+                let text = self.macro_text.replace("\\r", "\r").replace("\\n", "\n");
+                KeyBindAction::Macro(MacroAction { macro_text: text })
             }
-            let text = self.macro_text.replace("\\r", "\r").replace("\\n", "\n");
-            KeyBindAction::Macro(MacroAction { macro_text: text })
-        } else {
-            let name = self.action.trim().to_string();
-            if name.is_empty() {
-                return Err("Pick an action from the list.".to_string());
+            BindingType::Action => {
+                let name = self.action.trim().to_string();
+                if name.is_empty() {
+                    return Err("Pick an action from the list.".to_string());
+                }
+                if KeyAction::from_str(&name).is_none() {
+                    return Err(format!("Unknown action '{}'.", name));
+                }
+                // A wheel opens on a held bare button; the runtime never
+                // resolves a modifier combo as a wheel opener.
+                if name.starts_with("controller_wheel") && !mods.is_empty() {
+                    return Err(
+                        "A wheel opener can't require modifiers — bind it to a bare button."
+                            .to_string(),
+                    );
+                }
+                KeyBindAction::Action(name)
             }
-            if KeyAction::from_str(&name).is_none() {
-                return Err(format!("Unknown action '{}'.", name));
-            }
-            KeyBindAction::Action(name)
+            BindingType::Modifier => unreachable!("handled above"),
         };
-        Ok((button, action))
+        let key = crate::config::ControllerBindKey::new(button, mods).canonical();
+        Ok((key, action))
     }
 }
 
@@ -245,10 +464,45 @@ fn wheel_button_from_binds(config: &Config, name_key: &str) -> Option<String> {
     } else {
         format!("controller_wheel:{}", name_key)
     };
-    config.controller_binds.iter().find_map(|(button, action)| match action {
-        KeyBindAction::Action(name) if *name == wanted => Some(button.clone()),
-        _ => None,
-    })
+    config
+        .controller_binds
+        .iter()
+        .find_map(|(button, action)| match action {
+            KeyBindAction::Action(name) if *name == wanted => Some(button.clone()),
+            _ => None,
+        })
+}
+
+/// One `Modifier N` combo row in the Add/Edit form: a `none` sentinel plus
+/// every declared-modifier button, minus `exclude` (the button already chosen
+/// in the other slot, so `l2+l2` is impossible). Ends the grid row itself.
+/// `enabled` disables only the dropdown — the label and the row structure
+/// stay on the grid's own `Ui`, so the grid's columns (and thus the left
+/// edges of Button / Modifier 1 / Modifier 2) keep lining up.
+fn render_modifier_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    pool: &[String],
+    exclude: Option<&str>,
+    enabled: bool,
+) {
+    ui.label(label);
+    let id = egui::Id::new("controller_modifier_pick").with(label);
+    ui.add_enabled_ui(enabled, |ui| {
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(value.as_str())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(value, MODIFIER_NONE.to_string(), MODIFIER_NONE);
+                for name in pool {
+                    if exclude == Some(name.as_str()) {
+                        continue;
+                    }
+                    ui.selectable_value(value, name.clone(), name);
+                }
+            });
+    });
+    ui.end_row();
 }
 
 fn display_action(action: &KeyBindAction) -> String {
@@ -256,7 +510,10 @@ fn display_action(action: &KeyBindAction) -> String {
         KeyBindAction::Action(name) => name.clone(),
         KeyBindAction::Macro(macro_action) => format!(
             "macro: {}",
-            macro_action.macro_text.replace('\r', "\\r").replace('\n', "\\n")
+            macro_action
+                .macro_text
+                .replace('\r', "\\r")
+                .replace('\n', "\\n")
         ),
     }
 }
@@ -293,50 +550,191 @@ impl VellumGuiApp {
     fn save_controller_bind_from_form(
         &mut self,
         form: &ControllerFormState,
-        shift: bool,
         is_global: bool,
     ) -> Result<(), String> {
-        let (button, action) = form.build_binding()?;
+        let (key, action) = form.build_binding()?;
+
+        // Wheel ↔ modifier are mutually exclusive. Block a Modifier
+        // declaration on a button already assigned as a wheel button, naming
+        // the conflict so the user knows what to clear first.
+        if form.binding_type == BindingType::Modifier {
+            if let Some(wheel) = self.wheel_key_for_button(&form.button) {
+                return Err(format!(
+                    "'{}' opens the {} wheel. Clear that wheel button before making it a modifier.",
+                    form.button, wheel
+                ));
+            }
+        }
+
         let character = self.app_core.config.character.clone();
         let character = character.as_deref();
 
-        if let Some(original) = &form.original_button {
-            // Remove the old entry when the button changed, or when its
-            // scope flipped (the edit lands in the other file, so the
-            // original copy must go).
-            let was_char_override = self.controller_bind_is_character_override(original, shift);
+        if let Some(original) = &form.original_key {
+            // Remove the old entry when the key changed, or when its scope
+            // flipped (the edit lands in the other file, so the original copy
+            // must go).
+            let was_char_override = self.controller_bind_is_character_override(original);
             let scope_changed = was_char_override == is_global; // override != global
-            if *original != button || scope_changed {
+            if *original != key || scope_changed {
                 let orig_global = !was_char_override;
                 if let Err(err) =
-                    Config::delete_single_controller_bind(original, shift, orig_global, character)
+                    Config::delete_single_controller_bind(original, orig_global, character)
                 {
-                    tracing::warn!("Failed to remove old controller bind '{}': {}", original, err);
+                    tracing::warn!(
+                        "Failed to remove old controller bind '{}': {}",
+                        original,
+                        err
+                    );
                 }
             }
         }
 
-        Config::save_single_controller_bind(&button, &action, shift, is_global, character)
+        Config::save_single_controller_bind(&key, &action, is_global, character)
             .map_err(|err| format!("Failed to save controller bind: {}", err))?;
         self.reload_controller_binds();
+        // Two-way sync: the wheel editor's "Opens with" mirrors whatever
+        // this edit did to the touched buttons (assigned a wheel opener,
+        // moved it, or replaced one with another action). Only bare
+        // buttons can open wheels, so composite keys sync nothing.
+        let mut touched: Vec<String> = Vec::new();
+        if !key.contains('+') {
+            touched.push(key.clone());
+        }
+        if let Some(original) = &form.original_key {
+            if let Some(parsed) = crate::config::ControllerBindKey::parse(original) {
+                if parsed.mods.is_empty() && !touched.contains(&parsed.button) {
+                    touched.push(parsed.button);
+                }
+            }
+        }
+        if !touched.is_empty() {
+            self.sync_wheel_meta_for_buttons(&touched, is_global);
+        }
         Ok(())
     }
 
-    /// Whether `button` currently lives in the active character's controller
-    /// file (as opposed to global) for the given layer — used to tag rows and
-    /// route a re-save/delete at the right scope.
-    fn controller_bind_is_character_override(&self, button: &str, shift: bool) -> bool {
-        Config::load_character_controller_binds_only(shift, self.app_core.config.character.as_deref())
-            .map(|binds| binds.contains_key(button))
+    /// Whether `key` currently lives in the active character's controller
+    /// file (as opposed to global) — used to tag rows and route a
+    /// re-save/delete at the right scope.
+    fn controller_bind_is_character_override(&self, key: &str) -> bool {
+        Config::load_character_controller_binds_only(self.app_core.config.character.as_deref())
+            .map(|binds| binds.contains_key(key))
             .unwrap_or(false)
+    }
+
+    /// The wheel a button opens, as a human label ("default" or the wheel
+    /// name), if that button is bound to a `controller_wheel*` action. Used
+    /// for the wheel↔modifier exclusivity warning.
+    fn wheel_key_for_button(&self, button: &str) -> Option<String> {
+        match self.app_core.config.controller_binds.get(button) {
+            Some(KeyBindAction::Action(name)) if name == "controller_wheel" => {
+                Some("default".to_string())
+            }
+            Some(KeyBindAction::Action(name)) => name
+                .strip_prefix("controller_wheel:")
+                .map(|n| n.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Wheel-opener actions offered in the binding dialog's Action
+    /// dropdown: the default wheel plus every named wheel (slice arrays ∪
+    /// meta entries ∪ the dynamic portals wheel), as
+    /// `controller_wheel[:name]`. Selecting one makes the button that
+    /// wheel's opener — the same relationship the wheel editor's "Opens
+    /// with" edits (see `sync_wheel_meta_for_buttons`).
+    fn wheel_action_names(&self) -> Vec<String> {
+        let mut names: std::collections::BTreeSet<String> = self
+            .app_core
+            .config
+            .controller_wheels
+            .keys()
+            .cloned()
+            .collect();
+        names.extend(self.app_core.config.controller_wheels_meta.keys().cloned());
+        // "default" is the bare `controller_wheel` action, not a named form.
+        names.remove("default");
+        names.insert(PORTAL_WHEEL_KEY.to_string());
+        let mut out = vec!["controller_wheel".to_string()];
+        out.extend(names.into_iter().map(|n| format!("controller_wheel:{n}")));
+        out
+    }
+
+    /// Re-point wheel meta after a `[controller]` edit touching `buttons`,
+    /// so the binding dialog's Action selection and the wheel editor's
+    /// "Opens with" stay two views of one relationship. For each touched
+    /// button: a wheel whose meta claims it but that `[controller]` (the
+    /// authority) no longer routes there is marked unbound — the wheel
+    /// survives, shown as "(unset)", re-assignable; and the wheel the
+    /// button now opens records it. Wheels/buttons outside the edit are
+    /// never touched (their disagreements stay visible as warnings).
+    fn sync_wheel_meta_for_buttons(&mut self, buttons: &[String], is_global: bool) {
+        let character = self.app_core.config.character.clone();
+        let mut map = self.app_core.config.controller_wheels_meta.clone();
+        let mut changed = false;
+        for button in buttons {
+            // The wheel this button now opens per [controller], as a meta
+            // key ("default" for the bare action), if any.
+            let now_opens = self.wheel_key_for_button(button);
+            for (name, meta) in map.iter_mut() {
+                if meta.button.as_deref() == Some(button.as_str())
+                    && now_opens.as_deref() != Some(name.as_str())
+                {
+                    meta.button = None;
+                    changed = true;
+                }
+            }
+            if let Some(name) = now_opens {
+                let entry = map.entry(name).or_default();
+                if entry.button.as_deref() != Some(button.as_str()) {
+                    entry.button = Some(button.clone());
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            match Config::save_controller_wheels_meta(&map, is_global, character.as_deref()) {
+                Ok(()) => self.app_core.config.controller_wheels_meta = map,
+                Err(err) => tracing::warn!("Failed to sync wheel meta: {}", err),
+            }
+        }
+    }
+
+    /// True when `button` is currently declared as a modifier. Used to block
+    /// assigning it as a wheel button (wheel↔modifier exclusivity).
+    fn button_is_modifier(&self, button: &str) -> bool {
+        matches!(
+            self.app_core.config.controller_binds.get(button),
+            Some(KeyBindAction::Action(name)) if name == MODIFIER_ACTION
+        )
+    }
+
+    /// Buttons currently declared as modifiers, sorted canonically — the pool
+    /// the form's Modifier dropdowns choose from.
+    fn declared_modifier_buttons(&self) -> Vec<String> {
+        let mut mods: Vec<String> = self
+            .app_core
+            .config
+            .controller_binds
+            .iter()
+            .filter_map(|(btn, action)| match action {
+                KeyBindAction::Action(name) if name == MODIFIER_ACTION => Some(btn.clone()),
+                _ => None,
+            })
+            .collect();
+        mods.sort_by_key(|n| {
+            crate::config::CONTROLLER_BUTTON_ORDER
+                .iter()
+                .position(|b| b == n)
+                .unwrap_or(usize::MAX)
+        });
+        mods
     }
 
     fn reload_controller_binds(&mut self) {
         let character = self.app_core.config.character.as_deref();
         self.app_core.config.controller_binds =
             Config::load_controller_binds(character).unwrap_or_default();
-        self.app_core.config.controller_shift_binds =
-            Config::load_controller_binds_layer(true, character).unwrap_or_default();
     }
 
     pub(in super::super) fn render_controller_editor(&mut self, ctx: &egui::Context) {
@@ -348,6 +746,7 @@ impl VellumGuiApp {
         let mut open_form: Option<ControllerFormState> = None;
         let mut delete_request: Option<String> = None;
         let mut wheel_save = false;
+        let mut wheel_delete: Option<String> = None;
         let mut overlay_toggle: Option<String> = None;
         let mut rumble_save: Option<crate::config::RumbleConfig> = None;
         let mut rumble_test: Option<(f32, u32, u32, u32)> = None;
@@ -400,20 +799,20 @@ impl VellumGuiApp {
                     state.is_global = true;
                 }
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut state.tab, ControllerTab::Base, "Base");
-                    ui.selectable_value(&mut state.tab, ControllerTab::Shift, "Shift layer");
+                    ui.selectable_value(&mut state.tab, ControllerTab::Base, "Bindings");
                     ui.selectable_value(&mut state.tab, ControllerTab::Wheels, "Wheels");
                     ui.selectable_value(&mut state.tab, ControllerTab::Rumble, "Rumble");
                     ui.selectable_value(&mut state.tab, ControllerTab::Tuning, "Tuning");
                     ui.separator();
-                    if matches!(state.tab, ControllerTab::Base | ControllerTab::Shift)
-                        && ui.button("Add binding").clicked()
-                    {
+                    if state.tab == ControllerTab::Base && ui.button("Add binding").clicked() {
                         open_form = Some(ControllerFormState::empty());
                     }
                 });
-                if state.tab == ControllerTab::Shift {
-                    ui.weak("Bindings while the shift button (bind one to controller_shift) is held.");
+                if state.tab == ControllerTab::Base {
+                    ui.weak(
+                        "Set a button's Type to Modifier to chord: other bindings can then \
+                         require it held (e.g. l2 + dpad_down).",
+                    );
                 }
                 ui.separator();
 
@@ -424,6 +823,8 @@ impl VellumGuiApp {
                         &self.app_core.config,
                         &mut wheel_save,
                         &mut meta_save,
+                        &mut wheel_delete,
+                        self.gp_aim_prev,
                     );
                     return;
                 }
@@ -632,6 +1033,17 @@ impl VellumGuiApp {
                     );
                     combo_row(
                         ui,
+                        "Opposing stick",
+                        "What the non-movement stick does when it is NOT aiming an open \
+                         wheel. scroll: scrolls the story window and cycles interact-mode \
+                         focus (the classic behaviour). none: no idle action — a stray \
+                         nudge does nothing. Wheel aiming works either way.",
+                        &mut tuning.opposing_stick,
+                        &OPPOSING_STICK_ACTIONS,
+                        &mut changed,
+                    );
+                    combo_row(
+                        ui,
                         "Back slice anchor",
                         "Screen side the reserved Back slice is pinned to inside a folder. \
                          Back is a real, aimable slice; the ring rotates so its center sits \
@@ -725,48 +1137,73 @@ impl VellumGuiApp {
                         " ms",
                         &mut changed,
                     );
-
-                    ui.separator();
-                    combo_row(
+                    slider_row(
                         ui,
-                        "Fire mode",
-                        "How a committed leaf slice fires. release: on wheel-button release \
-                         (dwell to commit first). edge: the instant the stick crosses the \
-                         edge threshold, no dwell — fastest on sparse wheels. retract: dwell \
-                         to commit, then fire on a small inward flick (deflection dropping \
-                         below its peak) without recentering. Folders always descend on dwell.",
-                        &mut tuning.fire_mode,
-                        &FIRE_MODES,
+                        "Wheel min open",
+                        "A wheel stays up at least this long after the button comes up, so                          a bouncy trigger can't strobe the overlay open and closed.",
+                        &mut tuning.wheel_min_open_ms,
+                        0..=500,
+                        " ms",
                         &mut changed,
                     );
-                    // Only the active mode's threshold is worth showing.
-                    if tuning.fire_mode == "edge" {
-                        ui.horizontal(|ui| {
-                            ui.label("Edge threshold").on_hover_text(
-                                "Deflection at which a leaf fires in edge mode. Higher means \
-                                 you must push the stick nearer the rim before it fires.",
-                            );
-                            if ui
-                                .add(egui::Slider::new(&mut tuning.edge_threshold, 10..=100).suffix("%"))
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                        });
-                    } else if tuning.fire_mode == "retract" {
-                        ui.horizontal(|ui| {
-                            ui.label("Retract delta").on_hover_text(
-                                "How far the stick must pull back from its peak deflection to \
-                                 fire in retract mode. Smaller means a lighter inward flick fires.",
-                            );
-                            if ui
-                                .add(egui::Slider::new(&mut tuning.retract_delta, 1..=50).suffix("%"))
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                        });
-                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Trigger open / close").on_hover_text(
+                            "Analog trigger (L2/R2) travel that counts as pressed /                              released for wheel binds. Lower the open value for a worn                              pad that never reports full pull; raise close for a hair                              trigger that idles part-way down. Close always stays below                              open (the gap is the anti-chatter hysteresis).",
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut tuning.trigger_open_pct, 10..=100).suffix("%"))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        if ui
+                            .add(egui::Slider::new(&mut tuning.trigger_close_pct, 0..=95).suffix("%"))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        if tuning.trigger_close_pct >= tuning.trigger_open_pct {
+                            tuning.trigger_close_pct = tuning.trigger_open_pct.saturating_sub(5);
+                            changed = true;
+                        }
+                    });
+
+                    ui.separator();
+                    // Fire type is chosen per slice now (the dropdown in each
+                    // slice row of the Wheels tab); a slice without its own
+                    // type falls back to release. These parameterize the
+                    // edge/retract types wherever a slice uses them.
+                    ui.weak(
+                        "How a slice fires is set per slice in the Wheels tab \
+                         (None / Release / Edge / Retract). The knobs below tune \
+                         the edge and retract behaviours for every slice that \
+                         uses them.",
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Edge threshold").on_hover_text(
+                            "Deflection at which an edge-type slice fires. Higher means \
+                             you must push the stick nearer the rim before it fires.",
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut tuning.edge_threshold, 10..=100).suffix("%"))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Retract delta").on_hover_text(
+                            "How far the stick must pull back from its peak deflection to \
+                             fire a retract-type slice. Smaller means a lighter inward \
+                             flick fires.",
+                        );
+                        if ui
+                            .add(egui::Slider::new(&mut tuning.retract_delta, 1..=50).suffix("%"))
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    });
 
                     ui.separator();
                     ui.weak(
@@ -779,20 +1216,28 @@ impl VellumGuiApp {
                     return;
                 }
 
-                let binds = if state.shift_layer() {
-                    &self.app_core.config.controller_shift_binds
-                } else {
-                    &self.app_core.config.controller_binds
-                };
+                let binds = &self.app_core.config.controller_binds;
                 let mut entries: Vec<(&String, &KeyBindAction)> = binds.iter().collect();
-                entries.sort_by(|a, b| a.0.cmp(b.0));
+                // Sort by canonical modifier order then button so composite
+                // combos group under a stable order (bare binds sort first).
+                entries.sort_by(|a, b| {
+                    let ka = crate::config::ControllerBindKey::parse(a.0);
+                    let kb = crate::config::ControllerBindKey::parse(b.0);
+                    match (ka, kb) {
+                        (Some(ka), Some(kb)) => ka
+                            .mods
+                            .len()
+                            .cmp(&kb.mods.len())
+                            .then_with(|| a.0.cmp(b.0)),
+                        _ => a.0.cmp(b.0),
+                    }
+                });
                 let row_count = entries.len();
 
-                // Which buttons are this character's overrides (vs global), so
+                // Which keys are this character's overrides (vs global), so
                 // each row can show a [C]/[G] tag. Loaded once per render, not
                 // per row, to keep the file read off the hot path.
                 let char_binds = Config::load_character_controller_binds_only(
-                    state.shift_layer(),
                     self.app_core.config.character.as_deref(),
                 )
                 .unwrap_or_default();
@@ -801,9 +1246,13 @@ impl VellumGuiApp {
                     .id_salt("controller_editor_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for (button, action) in entries {
+                        for (key, action) in entries {
+                            let is_modifier = matches!(
+                                action,
+                                KeyBindAction::Action(name) if name == MODIFIER_ACTION
+                            );
                             ui.horizontal(|ui| {
-                                let scope = if char_binds.contains_key(button) {
+                                let scope = if char_binds.contains_key(key) {
                                     "[C]"
                                 } else {
                                     "[G]"
@@ -816,35 +1265,39 @@ impl VellumGuiApp {
                                     });
                                 if ui.small_button("Edit").clicked() {
                                     open_form =
-                                        Some(ControllerFormState::from_binding(button, action));
+                                        Some(ControllerFormState::from_binding(key, action));
                                 }
                                 if ui.small_button("Delete").clicked() {
-                                    delete_request = Some(button.clone());
+                                    delete_request = Some(key.clone());
                                 }
                                 // Curate the binding-legend overlay: only
-                                // checked rows appear in the HUD.
-                                let overlay_entry = if state.shift_layer() {
-                                    format!("shift/{}", button)
-                                } else {
-                                    button.to_string()
-                                };
-                                let mut in_overlay = self
-                                    .app_core
-                                    .config
-                                    .controller_overlay
-                                    .contains(&overlay_entry);
-                                if ui
-                                    .checkbox(&mut in_overlay, "HUD")
-                                    .on_hover_text(
-                                        "Show this binding in the overlay legend \
-                                         (controller_overlay toggles it; Select by default)",
-                                    )
-                                    .changed()
-                                {
-                                    overlay_toggle = Some(overlay_entry);
+                                // checked rows appear in the HUD. The entry is
+                                // the canonical key (bare or composite); a
+                                // modifier declaration has nothing to show.
+                                if !is_modifier {
+                                    let overlay_entry = key.to_string();
+                                    let mut in_overlay = self
+                                        .app_core
+                                        .config
+                                        .controller_overlay
+                                        .contains(&overlay_entry);
+                                    if ui
+                                        .checkbox(&mut in_overlay, "HUD")
+                                        .on_hover_text(
+                                            "Show this binding in the overlay legend \
+                                             (controller_overlay toggles it; Select by default)",
+                                        )
+                                        .changed()
+                                    {
+                                        overlay_toggle = Some(overlay_entry);
+                                    }
                                 }
-                                ui.label(egui::RichText::new(button).monospace().strong());
-                                ui.weak(display_action(action));
+                                ui.label(egui::RichText::new(key).monospace().strong());
+                                if is_modifier {
+                                    ui.weak("(modifier)");
+                                } else {
+                                    ui.weak(display_action(action));
+                                }
                             });
                         }
                         if row_count == 0 {
@@ -893,23 +1346,64 @@ impl VellumGuiApp {
             }
             // Setting a button also writes the matching [controller] entry
             // (the runtime authority) so the two never silently drift.
+            // The inverse holds too: this wheel's action lives on exactly
+            // the button meta names — a previous opener's bind (or every
+            // opener, when unset) is removed, so changing "Opens with"
+            // can never leave two buttons opening one wheel or a dangling
+            // `controller_wheel:<name>` reference.
             if ok {
+                let action_name = if name == "default" {
+                    "controller_wheel".to_string()
+                } else {
+                    format!("controller_wheel:{}", name)
+                };
+                let stale: Vec<String> = self
+                    .app_core
+                    .config
+                    .controller_binds
+                    .iter()
+                    .filter(|(key, bind)| {
+                        matches!(bind, KeyBindAction::Action(n) if *n == action_name)
+                            && meta.button.as_deref() != Some(key.as_str())
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for key in stale {
+                    let is_char = self.controller_bind_is_character_override(&key);
+                    if let Err(err) =
+                        Config::delete_single_controller_bind(&key, !is_char, scope_char)
+                    {
+                        tracing::warn!("Failed to clear old wheel opener '{}': {}", key, err);
+                    }
+                }
                 if let Some(button) = meta.button.as_deref() {
-                    let action = if name == "default" {
-                        "controller_wheel".to_string()
-                    } else {
-                        format!("controller_wheel:{}", name)
-                    };
-                    if let Err(err) = Config::save_single_controller_bind(
-                        button,
-                        &KeyBindAction::Action(action),
-                        false,
-                        scope_global,
-                        scope_char,
-                    ) {
-                        self.app_core
-                            .add_system_message(&format!("Failed to bind wheel button: {}", err));
+                    // Wheel ↔ modifier exclusivity: a wheel button can't also
+                    // be a modifier. Block and name the conflict.
+                    if self.button_is_modifier(button) {
+                        self.app_core.add_system_message(&format!(
+                            "'{}' is a modifier button. Clear its Modifier type before \
+                             assigning it as a wheel button.",
+                            button
+                        ));
                         ok = false;
+                    } else {
+                        let action = if name == "default" {
+                            "controller_wheel".to_string()
+                        } else {
+                            format!("controller_wheel:{}", name)
+                        };
+                        if let Err(err) = Config::save_single_controller_bind(
+                            button,
+                            &KeyBindAction::Action(action),
+                            scope_global,
+                            scope_char,
+                        ) {
+                            self.app_core.add_system_message(&format!(
+                                "Failed to bind wheel button: {}",
+                                err
+                            ));
+                            ok = false;
+                        }
                     }
                 }
             }
@@ -938,8 +1432,8 @@ impl VellumGuiApp {
 
         if wheel_save {
             if let Some(buffer) = state.wheel_buffer.clone() {
-                let name = (!state.wheel_selected.is_empty())
-                    .then_some(state.wheel_selected.as_str());
+                let name =
+                    (!state.wheel_selected.is_empty()).then_some(state.wheel_selected.as_str());
                 match Config::save_controller_wheel_named(name, &buffer, scope_global, scope_char) {
                     Ok(()) => {
                         let ch = self.app_core.config.character.as_deref();
@@ -953,7 +1447,8 @@ impl VellumGuiApp {
                         // ring). The inline editor advisory is B6.
                         self.app_core.warn_wheel_span_conflicts();
                         state.wheel_status = Some(if buffer.is_empty() && name.is_some() {
-                            "Wheel deleted (no slices).".to_string()
+                            "Saved (empty wheel — add slices, or use Delete wheel to remove it)."
+                                .to_string()
                         } else {
                             "Saved.".to_string()
                         });
@@ -963,16 +1458,62 @@ impl VellumGuiApp {
             }
         }
 
-        if let Some(button) = delete_request {
+        if let Some(name) = wheel_delete {
+            // Guardrail: clear every [controller] bind that opens this wheel
+            // first, so no dangling `controller_wheel:<name>` reference
+            // survives the delete. Each bind is removed from whichever file
+            // it actually lives in.
+            let action_name = format!("controller_wheel:{}", name);
+            let openers: Vec<String> = self
+                .app_core
+                .config
+                .controller_binds
+                .iter()
+                .filter(|(_, bind)| matches!(bind, KeyBindAction::Action(n) if *n == action_name))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in openers {
+                let is_char = self.controller_bind_is_character_override(&key);
+                if let Err(err) = Config::delete_single_controller_bind(&key, !is_char, scope_char)
+                {
+                    tracing::warn!("Failed to clear opener bind '{}': {}", key, err);
+                }
+            }
+            match Config::delete_controller_wheel_named(&name, scope_global, scope_char) {
+                Ok(()) => {
+                    let ch = self.app_core.config.character.as_deref();
+                    self.app_core.config.controller_wheels =
+                        Config::load_controller_wheels(ch).unwrap_or_default();
+                    self.app_core.config.controller_wheels_meta =
+                        Config::load_controller_wheels_meta(ch).unwrap_or_default();
+                    self.reload_controller_binds();
+                    self.app_core.push_remote_wheels();
+                    state.wheel_selected.clear();
+                    state.wheel_buffer = None;
+                    state.wheel_meta_buffer = None;
+                    state.wheel_designer_path.clear();
+                    state.wheel_selected_slice = None;
+                    state.wheel_status = Some(format!("Wheel '{}' deleted.", name));
+                }
+                Err(err) => state.wheel_status = Some(format!("Delete failed: {}", err)),
+            }
+        }
+
+        if let Some(key) = delete_request {
             // Delete from whichever file the bind actually lives in, so a
             // per-row Delete works whether it's a global or character bind.
-            let shift = state.shift_layer();
-            let is_char = self.controller_bind_is_character_override(&button, shift);
-            match Config::delete_single_controller_bind(&button, shift, !is_char, scope_char) {
+            let is_char = self.controller_bind_is_character_override(&key);
+            match Config::delete_single_controller_bind(&key, !is_char, scope_char) {
                 Ok(()) => {
                     self.reload_controller_binds();
+                    // Deleting a wheel-opener bind unbinds the wheel — the
+                    // wheel definition and its slices survive, shown as
+                    // "(unset)" and re-assignable from the Wheels tab.
+                    if !key.contains('+') {
+                        self.sync_wheel_meta_for_buttons(&[key.clone()], scope_global);
+                    }
                     self.app_core
-                        .add_system_message(&format!("Controller bind '{}' deleted.", button));
+                        .add_system_message(&format!("Controller bind '{}' deleted.", key));
                 }
                 Err(err) => self
                     .app_core
@@ -988,7 +1529,7 @@ impl VellumGuiApp {
             let mut form_open = true;
             let mut submitted = false;
             let mut cancelled = false;
-            let title = if form.original_button.is_some() {
+            let title = if form.original_key.is_some() {
                 "Edit Controller Binding"
             } else {
                 "Add Controller Binding"
@@ -1032,41 +1573,109 @@ impl VellumGuiApp {
                                 }
                             });
                             ui.end_row();
+
+                            // Modifier dropdowns are hidden for a Modifier
+                            // declaration (a modifier button chords nothing of
+                            // its own). Shown otherwise, drawing from the pool
+                            // of buttons currently declared as modifiers.
+                            if form.binding_type != BindingType::Modifier {
+                                let mod_pool = self.declared_modifier_buttons();
+                                render_modifier_row(
+                                    ui,
+                                    "Modifier 1",
+                                    &mut form.modifier1,
+                                    &mod_pool,
+                                    None,
+                                    true,
+                                );
+                                // Modifier 1 = none forces Modifier 2 = none.
+                                if form.modifier1 == MODIFIER_NONE {
+                                    form.modifier2 = MODIFIER_NONE.to_string();
+                                }
+                                let exclude = (form.modifier1 != MODIFIER_NONE)
+                                    .then(|| form.modifier1.clone());
+                                render_modifier_row(
+                                    ui,
+                                    "Modifier 2",
+                                    &mut form.modifier2,
+                                    &mod_pool,
+                                    exclude.as_deref(),
+                                    form.modifier1 != MODIFIER_NONE,
+                                );
+                            }
+
                             ui.label("Type");
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut form.is_macro, true, "Macro");
-                                ui.selectable_value(&mut form.is_macro, false, "Action");
+                                ui.selectable_value(
+                                    &mut form.binding_type,
+                                    BindingType::Macro,
+                                    "Macro",
+                                );
+                                ui.selectable_value(
+                                    &mut form.binding_type,
+                                    BindingType::Action,
+                                    "Action",
+                                );
+                                ui.selectable_value(
+                                    &mut form.binding_type,
+                                    BindingType::Modifier,
+                                    "Modifier",
+                                );
                             });
                             ui.end_row();
-                            if form.is_macro {
-                                ui.label("Macro text");
-                                ui.text_edit_singleline(&mut form.macro_text);
-                                ui.end_row();
-                            } else {
-                                ui.label("Action");
-                                egui::ComboBox::from_id_salt("controller_action_pick")
-                                    .selected_text(if form.action.is_empty() {
-                                        "pick..."
-                                    } else {
-                                        form.action.as_str()
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        for name in KeyAction::controller_action_names() {
-                                            ui.selectable_value(
-                                                &mut form.action,
-                                                name.to_string(),
-                                                name,
-                                            );
-                                        }
-                                    });
-                                ui.end_row();
+
+                            // Value is hidden for a Modifier declaration.
+                            match form.binding_type {
+                                BindingType::Macro => {
+                                    ui.label("Macro text");
+                                    ui.text_edit_singleline(&mut form.macro_text);
+                                    ui.end_row();
+                                }
+                                BindingType::Action => {
+                                    ui.label("Action");
+                                    egui::ComboBox::from_id_salt("controller_action_pick")
+                                        .selected_text(if form.action.is_empty() {
+                                            "pick..."
+                                        } else {
+                                            form.action.as_str()
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            for name in KeyAction::controller_action_names() {
+                                                ui.selectable_value(
+                                                    &mut form.action,
+                                                    name.to_string(),
+                                                    name,
+                                                );
+                                            }
+                                            // Wheels: selecting one makes this
+                                            // button the wheel's opener (the
+                                            // wheel editor's "Opens with"
+                                            // follows — same relationship).
+                                            ui.separator();
+                                            ui.weak("Wheels");
+                                            for name in self.wheel_action_names() {
+                                                ui.selectable_value(
+                                                    &mut form.action,
+                                                    name.clone(),
+                                                    &name,
+                                                );
+                                            }
+                                        });
+                                    ui.end_row();
+                                }
+                                BindingType::Modifier => {}
                             }
                         });
-                    if form.is_macro {
-                        ui.weak("Use \\r for enter (e.g. \"hide\\r\").");
-                    } else {
-                        ui.weak("Actions that work from a pad; anything else, use a Macro.");
-                    }
+                    match form.binding_type {
+                        BindingType::Macro => ui.weak("Use \\r for enter (e.g. \"hide\\r\")."),
+                        BindingType::Action => {
+                            ui.weak("Actions that work from a pad; anything else, use a Macro.")
+                        }
+                        BindingType::Modifier => ui.weak(
+                            "This button becomes a modifier: hold it while pressing another \
+                             bound button to fire that button's modified binding.",
+                        ),
+                    };
 
                     if let Some(error) = &form.error {
                         ui.colored_label(ui.visuals().error_fg_color, error);
@@ -1084,8 +1693,7 @@ impl VellumGuiApp {
                 });
 
             if submitted {
-                match self.save_controller_bind_from_form(&form, state.shift_layer(), state.is_global)
-                {
+                match self.save_controller_bind_from_form(&form, state.is_global) {
                     Ok(()) => {
                         self.app_core.add_system_message(&format!(
                             "Controller bind '{}' saved.",
@@ -1117,6 +1725,8 @@ fn render_wheels_tab(
     config: &Config,
     save_clicked: &mut bool,
     meta_save: &mut Option<(String, crate::config::WheelMeta)>,
+    delete_request: &mut Option<String>,
+    stick: (f32, f32),
 ) {
     ui.horizontal(|ui| {
         // User-defined wheels, minus "portals": the portals wheel is dynamic
@@ -1135,9 +1745,11 @@ fn render_wheels_tab(
             state.wheel_buffer = None;
             state.wheel_meta_buffer = None;
             state.wheel_status = None;
+            state.wheel_delete_armed = false;
             state.wheel_designer_path.clear();
             state.wheel_selected_slice = None;
             state.wheel_drag = WheelDesignerDrag::None;
+            state.wheel_undo.clear();
         };
         egui::ComboBox::from_id_salt("controller_wheel_pick")
             .selected_text(if state.wheel_selected.is_empty() {
@@ -1186,14 +1798,55 @@ fn render_wheels_tab(
                 state.wheel_buffer = Some(Vec::new());
                 state.wheel_meta_buffer = Some(crate::config::WheelMeta::default());
                 state.wheel_status = None;
+                state.wheel_delete_armed = false;
                 state.wheel_designer_path.clear();
                 state.wheel_selected_slice = None;
             }
         }
+        // Delete a named wheel (the default and dynamic-portals entries are
+        // permanent). Two clicks: the first arms and names the opener bind
+        // that will be cleared, the second executes.
+        if !state.wheel_selected.is_empty() && state.wheel_selected != PORTAL_WHEEL_KEY {
+            let label = if state.wheel_delete_armed {
+                "Confirm delete"
+            } else {
+                "Delete wheel"
+            };
+            if ui
+                .button(label)
+                .on_hover_text(
+                    "Delete this wheel: its slices, its meta, and any button \
+                     bound to open it. Click twice.",
+                )
+                .clicked()
+            {
+                if state.wheel_delete_armed {
+                    *delete_request = Some(state.wheel_selected.clone());
+                    state.wheel_delete_armed = false;
+                } else {
+                    state.wheel_delete_armed = true;
+                    let opener = wheel_button_from_binds(config, &state.wheel_selected)
+                        .or_else(|| {
+                            config
+                                .controller_wheels_meta
+                                .get(&state.wheel_selected)
+                                .and_then(|m| m.button.clone())
+                        });
+                    state.wheel_status = Some(match opener {
+                        Some(button) => format!(
+                            "'{}' opens with '{}' — that bind will be cleared. Click again to delete.",
+                            state.wheel_selected, button
+                        ),
+                        None => format!(
+                            "Delete wheel '{}'? Click again to confirm.",
+                            state.wheel_selected
+                        ),
+                    });
+                }
+            }
+        }
     });
-    ui.weak(
-        "A slice with sub-slices is a folder; leave its command empty.",
-    );
+    ui.weak("A slice with sub-slices is a folder; leave its command empty.");
     ui.separator();
 
     // Per-wheel button + aim stick (WheelMeta). Setting the button writes
@@ -1201,7 +1854,11 @@ fn render_wheels_tab(
     // movement-stick choice while this wheel is open.
     {
         let selected = state.wheel_selected.clone();
-        let name_key = if selected.is_empty() { "default" } else { selected.as_str() };
+        let name_key = if selected.is_empty() {
+            "default"
+        } else {
+            selected.as_str()
+        };
         let meta = state.wheel_meta_buffer.get_or_insert_with(|| {
             let mut meta = config
                 .controller_wheels_meta
@@ -1224,14 +1881,24 @@ fn render_wheels_tab(
             );
             let cur_button = meta.button.clone().unwrap_or_default();
             egui::ComboBox::from_id_salt("wheel_meta_button")
-                .selected_text(if cur_button.is_empty() { "(unset)" } else { cur_button.as_str() })
+                .selected_text(if cur_button.is_empty() {
+                    "(unset)"
+                } else {
+                    cur_button.as_str()
+                })
                 .show_ui(ui, |ui| {
-                    if ui.selectable_label(meta.button.is_none(), "(unset)").clicked() {
+                    if ui
+                        .selectable_label(meta.button.is_none(), "(unset)")
+                        .clicked()
+                    {
                         meta.button = None;
                         changed = true;
                     }
                     for b in super::super::gamepad::GAMEPAD_BUTTON_NAMES {
-                        if ui.selectable_label(meta.button.as_deref() == Some(b), b).clicked() {
+                        if ui
+                            .selectable_label(meta.button.as_deref() == Some(b), b)
+                            .clicked()
+                        {
                             meta.button = Some(b.to_string());
                             changed = true;
                         }
@@ -1246,14 +1913,24 @@ fn render_wheels_tab(
             );
             let cur_stick = meta.stick.clone().unwrap_or_default();
             egui::ComboBox::from_id_salt("wheel_meta_stick")
-                .selected_text(if cur_stick.is_empty() { "(unset)" } else { cur_stick.as_str() })
+                .selected_text(if cur_stick.is_empty() {
+                    "(unset)"
+                } else {
+                    cur_stick.as_str()
+                })
                 .show_ui(ui, |ui| {
-                    if ui.selectable_label(meta.stick.is_none(), "(unset)").clicked() {
+                    if ui
+                        .selectable_label(meta.stick.is_none(), "(unset)")
+                        .clicked()
+                    {
                         meta.stick = None;
                         changed = true;
                     }
                     for s in ["left", "right"] {
-                        if ui.selectable_label(meta.stick.as_deref() == Some(s), s).clicked() {
+                        if ui
+                            .selectable_label(meta.stick.as_deref() == Some(s), s)
+                            .clicked()
+                        {
                             meta.stick = Some(s.to_string());
                             changed = true;
                         }
@@ -1277,13 +1954,25 @@ fn render_wheels_tab(
                 .changed()
             {
                 let norm = start.rem_euclid(360.0);
-                meta.start = if norm.abs() < f32::EPSILON { None } else { Some(norm) };
+                meta.start = if norm.abs() < f32::EPSILON {
+                    None
+                } else {
+                    Some(norm)
+                };
                 changed = true;
             }
         });
         if changed {
             *meta_save = Some((name_key.to_string(), meta.clone()));
         }
+    }
+    // Wheel↔button validation, inline where the controls live (never in
+    // the story window): recomputed from config each frame, so edits from
+    // the binding dialog or this tab refresh the warnings in place.
+    // [controller] is the source of truth — when a wheel's meta opener
+    // disagrees with it, [controller] wins.
+    for warning in crate::core::AppCore::wheel_binding_conflicts(config) {
+        ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {}", warning));
     }
     ui.separator();
 
@@ -1303,7 +1992,11 @@ fn render_wheels_tab(
     }
 
     let selected = state.wheel_selected.clone();
-    let wheel_name = if selected.is_empty() { "default" } else { selected.as_str() };
+    let wheel_name = if selected.is_empty() {
+        "default"
+    } else {
+        selected.as_str()
+    };
     let buffer = state.wheel_buffer.get_or_insert_with(|| {
         if selected.is_empty() {
             config.controller_wheel.clone()
@@ -1329,11 +2022,16 @@ fn render_wheels_tab(
     ui.horizontal(|ui| {
         ui.selectable_value(&mut state.wheel_view_mode, WheelViewMode::Visual, "Visual")
             .on_hover_text("Drag-and-drop wheel canvas.");
-        ui.selectable_value(&mut state.wheel_view_mode, WheelViewMode::Numeric, "Numeric")
-            .on_hover_text("Every slice as an editable row; exact numbers.");
+        ui.selectable_value(
+            &mut state.wheel_view_mode,
+            WheelViewMode::Numeric,
+            "Numeric",
+        )
+        .on_hover_text("Every slice as an editable row; exact numbers.");
     });
 
     let mut ops: Vec<WheelOp> = Vec::new();
+    let mut undo_clicked = false;
     match state.wheel_view_mode {
         WheelViewMode::Numeric => {
             egui::ScrollArea::vertical()
@@ -1341,19 +2039,23 @@ fn render_wheels_tab(
                 .auto_shrink([false, false])
                 .max_height((ui.available_height() - 60.0).max(60.0))
                 .show(ui, |ui| {
-                    render_slice_rows(ui, buffer, &mut Vec::new(), &mut ops, inner_ceiling);
+                    render_slice_rows(
+                        ui,
+                        buffer,
+                        &mut Vec::new(),
+                        &mut ops,
+                        inner_ceiling,
+                        &config.controller_tuning.fire_mode,
+                    );
                     if ui.button("+ Add slice").clicked() {
                         ops.push(WheelOp::AddChild(Vec::new()));
                     }
                 });
         }
         WheelViewMode::Visual => {
-            let global_dz =
-                (config.controller_tuning.deadzone as f32 / 100.0).clamp(0.0, 0.99);
-            let meta = state
-                .wheel_meta_buffer
-                .get_or_insert_with(Default::default);
-            render_wheel_designer(
+            let global_dz = (config.controller_tuning.deadzone as f32 / 100.0).clamp(0.0, 0.99);
+            let meta = state.wheel_meta_buffer.get_or_insert_with(Default::default);
+            undo_clicked = render_wheel_designer(
                 ui,
                 wheel_name,
                 buffer,
@@ -1365,12 +2067,54 @@ fn render_wheels_tab(
                 &config.controller_tuning.back_slice,
                 global_dz,
                 inner_ceiling,
+                &config.controller_tuning.fire_mode,
                 &mut ops,
+                &mut state.wheel_undo,
+                &mut state.wheel_status,
+                stick,
+                &mut state.wheel_stick_peak,
+                &mut state.wheel_stick_prev_mag,
             );
         }
     }
+    if !ops.is_empty() {
+        // §2a: ops mutate after the render pass — bank the pre-op state.
+        let meta_start = state.wheel_meta_buffer.as_ref().and_then(|m| m.start);
+        state.wheel_undo.push((buffer.clone(), meta_start));
+        if state.wheel_undo.len() > WHEEL_UNDO_CAP {
+            let drop = state.wheel_undo.len() - WHEEL_UNDO_CAP;
+            state.wheel_undo.drain(..drop);
+        }
+    }
+    let mut start_dirty = false;
+    let meta = state.wheel_meta_buffer.get_or_insert_with(Default::default);
     for op in ops {
-        apply_wheel_op(buffer, op);
+        if let Some(msg) = apply_wheel_op_v2(
+            buffer,
+            op,
+            &config.controller_tuning.back_slice,
+            meta,
+            &mut start_dirty,
+        ) {
+            state.wheel_status = Some(msg);
+        }
+    }
+    if start_dirty {
+        *meta_save = Some((wheel_name.to_string(), meta.clone()));
+    }
+    if undo_clicked {
+        if let Some((snap_buffer, snap_start)) = state.wheel_undo.pop() {
+            *buffer = snap_buffer;
+            if meta.start != snap_start {
+                meta.start = snap_start;
+                *meta_save = Some((wheel_name.to_string(), meta.clone()));
+            }
+            state.wheel_selected_slice = None;
+            state.wheel_drag = WheelDesignerDrag::None;
+            if wheel_slices_at(buffer, &state.wheel_designer_path).is_none() {
+                state.wheel_designer_path.clear();
+            }
+        }
     }
 
     // Inline advisory: warn (without blocking) when the current buffer's
@@ -1404,6 +2148,7 @@ fn render_slice_rows(
     path: &mut Vec<usize>,
     ops: &mut Vec<WheelOp>,
     inner_ceiling: u8,
+    default_fire: &str,
 ) {
     for i in 0..slices.len() {
         path.push(i);
@@ -1411,7 +2156,7 @@ fn render_slice_rows(
             let slice = &mut slices[i];
             ui.horizontal(|ui| {
                 ui.add_space((path.len() - 1) as f32 * 18.0);
-                render_slice_fields(ui, slice, inner_ceiling);
+                render_slice_fields(ui, slice, inner_ceiling, default_fire);
 
                 if ui.small_button("^").on_hover_text("Move up").clicked() {
                     ops.push(WheelOp::MoveUp(path.clone()));
@@ -1430,17 +2175,30 @@ fn render_slice_rows(
             });
         }
         if !slices[i].slices.is_empty() {
-            render_slice_rows(ui, &mut slices[i].slices, path, ops, inner_ceiling);
+            render_slice_rows(
+                ui,
+                &mut slices[i].slices,
+                path,
+                ops,
+                inner_ceiling,
+                default_fire,
+            );
         }
         path.pop();
     }
 }
 
-/// The per-slice edit widgets — label, command, color, span, inner —
+/// The per-slice edit widgets — label, command, type, color, span, inner —
 /// shared by the numeric rows and the designer's selected-slice panel so
 /// the two edit paths can't diverge. Caller supplies the surrounding row
-/// (indent, move/add/delete buttons).
-fn render_slice_fields(ui: &mut egui::Ui, slice: &mut WheelSlice, inner_ceiling: u8) {
+/// (indent, move/add/delete buttons). `default_fire` is the config's global
+/// `fire_mode`, shown as the effective type of a slice without its own.
+fn render_slice_fields(
+    ui: &mut egui::Ui,
+    slice: &mut WheelSlice,
+    inner_ceiling: u8,
+    default_fire: &str,
+) {
     let is_folder = slice.is_folder();
     ui.add(
         egui::TextEdit::singleline(&mut slice.label)
@@ -1461,15 +2219,60 @@ fn render_slice_fields(ui: &mut egui::Ui, slice: &mut WheelSlice, inner_ceiling:
              floor, position — edits like any other slice.",
         );
     } else {
-        ui.add(
+        let is_dead = slice.is_none_type();
+        ui.add_enabled(
+            !is_dead,
             egui::TextEdit::singleline(&mut slice.command)
                 .desired_width(150.0)
-                .hint_text(if is_folder { "(folder)" } else { "command" }),
+                .hint_text(if is_folder {
+                    "(folder)"
+                } else if is_dead {
+                    "(dead zone)"
+                } else {
+                    "command"
+                }),
         )
         .on_hover_text(
             "Command sent to the game when this slice fires. A slice with \
              sub-slices is a folder — leave its command empty.",
+        )
+        .on_disabled_hover_text(
+            "A None-type slice is a dead zone — it never fires, so it has \
+             no command. Change its type to make it live.",
         );
+    }
+    // Per-slice fire type (wheel v2). Folders always descend on dwell and
+    // Back always ascends, so only plain leaves get the dropdown. A slice
+    // without its own type shows the global default it inherits.
+    if !slice.back && !is_folder {
+        let effective = slice
+            .fire_type
+            .clone()
+            .unwrap_or_else(|| default_fire.to_string());
+        let shown = SLICE_FIRE_TYPES
+            .iter()
+            .find(|(v, _)| *v == effective)
+            .map(|(_, l)| *l)
+            .unwrap_or("Release");
+        egui::ComboBox::from_id_salt(ui.id().with("slice_fire_type"))
+            .selected_text(shown)
+            .width(74.0)
+            .show_ui(ui, |ui| {
+                for (value, label) in SLICE_FIRE_TYPES {
+                    if ui.selectable_label(effective == value, label).clicked() {
+                        slice.fire_type = Some(value.to_string());
+                    }
+                }
+            })
+            .response
+            .on_hover_text(
+                "How this slice fires. None: dead zone — holds its seat but \
+                 never aims or fires. Release: dwell to commit, fires when the \
+                 wheel button comes up. Edge: fires the instant the stick \
+                 crosses the edge threshold, no dwell. Retract: dwell to \
+                 commit, then a small inward flick fires. Folders aren't a \
+                 type — use +sub to give a slice a child ring.",
+            );
     }
     let mut color = slice.color.clone().unwrap_or_default();
     super::color_field(ui, &mut color);
@@ -1492,7 +2295,11 @@ fn render_slice_fields(ui: &mut egui::Ui, slice: &mut WheelSlice, inner_ceiling:
                 .range(0.0..=300.0)
                 .suffix("°")
                 .custom_formatter(|n, _| {
-                    if n <= 0.0 { "auto".to_string() } else { format!("{n:.0}°") }
+                    if n <= 0.0 {
+                        "auto".to_string()
+                    } else {
+                        format!("{n:.0}°")
+                    }
                 }),
         )
         .on_hover_text("Wedge width in degrees. auto (0) shares the leftover evenly.")
@@ -1516,7 +2323,11 @@ fn render_slice_fields(ui: &mut egui::Ui, slice: &mut WheelSlice, inner_ceiling:
                 .speed(1.0)
                 .range(0.0..=inner_ceiling as f32)
                 .custom_formatter(|n, _| {
-                    if n <= 0.0 { "auto".to_string() } else { format!("{n:.0}%") }
+                    if n <= 0.0 {
+                        "auto".to_string()
+                    } else {
+                        format!("{n:.0}%")
+                    }
                 }),
         )
         .on_hover_text(
@@ -1525,7 +2336,11 @@ fn render_slice_fields(ui: &mut egui::Ui, slice: &mut WheelSlice, inner_ceiling:
         )
         .changed()
     {
-        slice.inner = if inner <= 0.0 { None } else { Some(inner as u8) };
+        slice.inner = if inner <= 0.0 {
+            None
+        } else {
+            Some(inner as u8)
+        };
     }
 }
 
@@ -1553,14 +2368,27 @@ fn render_wheel_designer(
     back_anchor: &str,
     global_deadzone: f32,
     inner_ceiling: u8,
+    default_fire: &str,
     ops: &mut Vec<WheelOp>,
-) {
+    undo: &mut Vec<(Vec<WheelSlice>, Option<f32>)>,
+    status: &mut Option<String>,
+    stick: (f32, f32),
+    stick_peak: &mut f32,
+    stick_prev_mag: &mut f32,
+) -> bool {
     // A structural edit (delete, move) can strand the path; fall back to
     // the top level rather than a blank canvas.
     if wheel_slices_at(buffer, designer_path).is_none() {
         designer_path.clear();
         *selected_slice = None;
     }
+
+    // §2a undo: snapshot the pre-edit state once per frame; pushed at the
+    // end only when a structural edit actually ran this frame. (Edits
+    // queued as WheelOps are snapshotted by the caller instead.)
+    let undo_snapshot = (buffer.clone(), meta.start);
+    let mut mutated = false;
+    let mut undo_clicked = false;
 
     // Breadcrumb: wheel name, then each folder down to the shown level.
     let crumbs: Vec<String> = {
@@ -1581,7 +2409,11 @@ fn render_wheel_designer(
             }
             if i + 1 == crumbs.len() {
                 ui.strong(crumb);
-            } else if ui.link(crumb).on_hover_text("Go back to this level").clicked() {
+            } else if ui
+                .link(crumb)
+                .on_hover_text("Go back to this level")
+                .clicked()
+            {
                 jump = Some(i);
             }
         }
@@ -1654,10 +2486,20 @@ fn render_wheel_designer(
         // within grab range. The ghost Back seat's width is the runtime's
         // to decide, so neither of its edges is draggable — and a locked
         // slice's width can't be traded, so neither of its edges is
-        // either.
+        // either. With any lock on the level, the two dividers touching
+        // seat 0 are also frozen: trading seat 0's width rotates `start`,
+        // which would move every locked slice.
+        let any_lock = level.iter().any(|s| s.locked);
         let draggable = |b: usize| {
-            let structural = if has_ghost { b + 1 < real_len } else { real_len >= 2 };
-            structural && !level[b].locked && !level[(b + 1) % real_len].locked
+            let structural = if has_ghost {
+                b + 1 < real_len
+            } else {
+                real_len >= 2
+            };
+            structural
+                && !level[b].locked
+                && !level[(b + 1) % real_len].locked
+                && !(any_lock && (b == 0 || (b + 1) % real_len == 0))
         };
         let nearest = view
             .layout
@@ -1672,10 +2514,12 @@ fn render_wheel_designer(
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .filter(|(_, gap)| *gap <= 8.0);
         if let Some((boundary, _)) = nearest {
-            return WheelDesignerDrag::Divider { boundary, start_dirty: false };
+            return WheelDesignerDrag::Divider {
+                boundary,
+                start_dirty: false,
+            };
         }
-        if let Some(seat) = super::super::gamepad::seat_index_at_angle(v.x, -v.y, &view.layout)
-        {
+        if let Some(seat) = super::super::gamepad::seat_index_at_angle(v.x, -v.y, &view.layout) {
             // Aim floors belong to real slices only.
             if seat < real_len {
                 let floor = level[seat]
@@ -1716,16 +2560,30 @@ fn render_wheel_designer(
                     if let Some(seat) =
                         super::super::gamepad::seat_index_at_angle(v.x, -v.y, &view.layout)
                     {
-                        if seat < level.len() {
-                            grabbed = WheelDesignerDrag::Wedge { slice: seat, target: seat };
+                        // A locked slice can't be grabbed — unlock first
+                        // (F5: direct moves of a locked slice are blocked).
+                        if seat < level.len() && !level[seat].locked {
+                            grabbed = WheelDesignerDrag::Wedge {
+                                slice: seat,
+                                target: seat,
+                            };
                         }
                     }
                 }
             }
+            // Any grab that mutates (divider materialize now, wedge move
+            // on release, floor drag next frames) snapshots pre-edit state.
+            if grabbed != WheelDesignerDrag::None {
+                mutated = true;
+            }
             *drag = grabbed;
         }
     }
-    if let WheelDesignerDrag::Divider { boundary, start_dirty } = drag {
+    if let WheelDesignerDrag::Divider {
+        boundary,
+        start_dirty,
+    } = drag
+    {
         if response.dragged() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let view = build_view(level, meta);
@@ -1745,8 +2603,7 @@ fn render_wheel_designer(
                             target = compass;
                         }
                     }
-                    let new_start =
-                        apply_divider_drag(&mut widths, old_start, *boundary, target);
+                    let new_start = apply_divider_drag(&mut widths, old_start, *boundary, target);
                     for (slice, w) in level.iter_mut().zip(&widths) {
                         slice.span = Some(*w);
                     }
@@ -1773,13 +2630,12 @@ fn render_wheel_designer(
             if let Some(pos) = response.interact_pointer_pos() {
                 let r = (pos - center).length();
                 if let Some(s) = level.get_mut(*slice) {
-                    s.inner =
-                        inner_from_radius(r, hub, outer, inner_ceiling, global_deadzone);
+                    s.inner = inner_from_radius(r, hub, outer, inner_ceiling, global_deadzone);
                 }
             }
         }
     }
-    if let WheelDesignerDrag::Wedge { target, .. } = drag {
+    if let WheelDesignerDrag::Wedge { slice, target } = drag {
         if response.dragged() {
             if let Some(pos) = response.interact_pointer_pos() {
                 let v = pos - center;
@@ -1788,14 +2644,20 @@ fn render_wheel_designer(
                     super::super::gamepad::seat_index_at_angle(v.x, -v.y, &view.layout)
                 {
                     if seat < level.len() {
-                        *target = seat;
+                        // A move never carries a slice across a lock:
+                        // reorders are confined to the run of unlocked
+                        // slices around it, so no locked slice shifts.
+                        *target = clamp_move_target(level, *slice, seat);
                     }
                 }
             }
         }
     }
     if response.drag_stopped() {
-        if let WheelDesignerDrag::Divider { start_dirty: true, .. } = drag {
+        if let WheelDesignerDrag::Divider {
+            start_dirty: true, ..
+        } = drag
+        {
             // Spans save with the Save button, but `start` lives in the
             // wheel meta, which saves on change — flush the rotation now.
             *meta_save = Some((wheel_name.to_string(), meta.clone()));
@@ -1820,8 +2682,12 @@ fn render_wheel_designer(
             let r = v.length();
             r >= hub
                 && r <= outer
-                && super::super::gamepad::seat_index_at_angle(v.x, -v.y, &build_view(level, meta).layout)
-                    .is_some_and(|s| s < level.len())
+                && super::super::gamepad::seat_index_at_angle(
+                    v.x,
+                    -v.y,
+                    &build_view(level, meta).layout,
+                )
+                .is_some_and(|s| s < level.len())
         };
         if on_handle || on_wedge {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
@@ -1901,17 +2767,25 @@ fn render_wheel_designer(
 
         // A dot on the rim end of every draggable divider (the ghost
         // Back's edges are the runtime's, and a locked slice's edges
-        // can't trade width, so those get none)...
+        // can't trade width, so those get none; with any lock present,
+        // seat 0's two dividers freeze too — see grab_handle)...
+        let any_lock = level.iter().any(|s| s.locked);
         let draggable = |b: usize| {
-            let structural = if has_ghost { b + 1 < real_len } else { real_len >= 2 };
-            structural && !level[b].locked && !level[(b + 1) % real_len].locked
+            let structural = if has_ghost {
+                b + 1 < real_len
+            } else {
+                real_len >= 2
+            };
+            structural
+                && !level[b].locked
+                && !level[(b + 1) % real_len].locked
+                && !(any_lock && (b == 0 || (b + 1) % real_len == 0))
         };
         for (b, seat) in view.layout.seats.iter().enumerate() {
             if !draggable(b) {
                 continue;
             }
-            let a = (seat.start_deg + seat.span_deg).to_radians()
-                - std::f32::consts::FRAC_PI_2;
+            let a = (seat.start_deg + seat.span_deg).to_radians() - std::f32::consts::FRAC_PI_2;
             let pos = center + egui::vec2(a.cos(), a.sin()) * outer;
             painter.circle(
                 pos,
@@ -1945,8 +2819,8 @@ fn render_wheel_designer(
         if side >= 300.0 {
             for (i, seat) in view.layout.seats.iter().enumerate() {
                 let a = seat.center_deg().to_radians() - std::f32::consts::FRAC_PI_2;
-                let pos = center + egui::vec2(a.cos(), a.sin()) * label_radius
-                    + egui::vec2(0.0, 13.0);
+                let pos =
+                    center + egui::vec2(a.cos(), a.sin()) * label_radius + egui::vec2(0.0, 13.0);
                 let mut text = format!("{:.0}°", seat.span_deg);
                 if let Some(p) = view.slices.get(i).and_then(|s| s.inner) {
                     text.push_str(&format!(" · in {p}%"));
@@ -1970,8 +2844,8 @@ fn render_wheel_designer(
             if slice != target {
                 if let Some(seat) = view.layout.seats.get(target) {
                     let a0 = seat.start_deg.to_radians() - std::f32::consts::FRAC_PI_2;
-                    let a1 = (seat.start_deg + seat.span_deg).to_radians()
-                        - std::f32::consts::FRAC_PI_2;
+                    let a1 =
+                        (seat.start_deg + seat.span_deg).to_radians() - std::f32::consts::FRAC_PI_2;
                     let pts: Vec<egui::Pos2> = (0..=16)
                         .map(|k| {
                             let a = a0 + (a1 - a0) * k as f32 / 16.0;
@@ -2000,6 +2874,145 @@ fn render_wheel_designer(
                 };
             }
         }
+        // ----- Split / merge gestures (F6): right-click on the ring. Over
+        // a divider dot the gesture is merge (remove that divider); over a
+        // wedge body it's split (insert a divider at the cursor angle). A
+        // ghost preview shows what the right-click would do. -----
+        if *drag == WheelDesignerDrag::None {
+            // The op-space start: the view's real seat 0 center — identical
+            // to meta.start at the top level, and the anchor-derived
+            // rotation inside a folder, so cursor angles and ring-op
+            // bookkeeping share one coordinate system.
+            let op_start = view.layout.seats[0].center_deg();
+            // A divider is mergeable if it's a real boundary (not the ghost
+            // Back's edge). Lock guards live in ring_merge itself.
+            let mergeable = |b: usize| {
+                if has_ghost {
+                    b + 1 < real_len
+                } else {
+                    real_len >= 2
+                }
+            };
+            let hover = response.hover_pos().filter(|p| {
+                let r = (*p - center).length();
+                r >= hub * 0.6 && r <= outer + 12.0
+            });
+            let hovered_divider = hover.and_then(|pos| {
+                let aim = aim_of(pos);
+                view.layout
+                    .seats
+                    .iter()
+                    .enumerate()
+                    .filter(|(b, _)| mergeable(*b))
+                    .map(|(b, seat)| {
+                        let angle = (seat.start_deg + seat.span_deg).rem_euclid(360.0);
+                        (b, super::super::gamepad::angular_gap(aim, angle))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .filter(|(_, gap)| *gap <= 8.0)
+                    .map(|(b, _)| b)
+            });
+            // Split candidate: the real wedge under the cursor, when both
+            // halves would clear MIN_SPAN (the ghost simply doesn't appear
+            // when there's no room).
+            let split_at = hover.filter(|_| hovered_divider.is_none()).and_then(|pos| {
+                let v = pos - center;
+                let r = v.length();
+                if r < hub || r > outer {
+                    return None;
+                }
+                let seat = super::super::gamepad::seat_index_at_angle(v.x, -v.y, &view.layout)?;
+                if seat >= real_len {
+                    return None;
+                }
+                let s = &view.layout.seats[seat];
+                let aim = aim_of(pos);
+                let off = (aim - s.start_deg).rem_euclid(360.0);
+                let min = crate::config::WHEEL_MIN_SPAN_DEG;
+                (off >= min && s.span_deg - off >= min).then_some((seat, aim))
+            });
+
+            // Ghost previews.
+            if let Some(b) = hovered_divider {
+                // Merge ghost: thicken the divider that would be removed.
+                let seat = &view.layout.seats[b];
+                let a = (seat.start_deg + seat.span_deg).to_radians() - std::f32::consts::FRAC_PI_2;
+                let dir = egui::vec2(a.cos(), a.sin());
+                painter.line_segment(
+                    [center + dir * hub, center + dir * outer],
+                    egui::Stroke::new(2.5, ui.visuals().warn_fg_color),
+                );
+                response.clone().on_hover_text(
+                    "Right-click to merge: this divider goes away and the \
+                     counter-clockwise slice keeps the union.",
+                );
+            } else if let Some((_, aim)) = split_at {
+                // Split ghost: dashed radial line + dashed rim marker at
+                // the cut angle.
+                let a = aim.to_radians() - std::f32::consts::FRAC_PI_2;
+                let dir = egui::vec2(a.cos(), a.sin());
+                let line: Vec<egui::Pos2> = vec![center + dir * hub, center + dir * outer];
+                painter.extend(egui::Shape::dashed_line(
+                    &line,
+                    egui::Stroke::new(1.5, ui.visuals().selection.stroke.color),
+                    5.0,
+                    4.0,
+                ));
+                let rim: Vec<egui::Pos2> = (-4..=4)
+                    .map(|k| {
+                        let da = (k as f32 * 1.2).to_radians();
+                        center + egui::vec2((a + da).cos(), (a + da).sin()) * (outer + 5.0)
+                    })
+                    .collect();
+                painter.extend(egui::Shape::dashed_line(
+                    &rim,
+                    egui::Stroke::new(1.5, ui.visuals().selection.stroke.color),
+                    3.0,
+                    3.0,
+                ));
+                response
+                    .clone()
+                    .on_hover_text("Right-click to split this slice at the cursor angle.");
+            }
+
+            if response.secondary_clicked() {
+                if let Some(b) = hovered_divider {
+                    let view = build_view(level, meta);
+                    materialize_spans(level, &view.layout);
+                    match ring_merge(level, op_start, b) {
+                        Ok((new_start, survivor)) => {
+                            mutated = true;
+                            *selected_slice = Some(survivor);
+                            if at_top {
+                                let norm = new_start.rem_euclid(360.0);
+                                let new = if norm.abs() < 1e-4 { None } else { Some(norm) };
+                                if new != meta.start {
+                                    meta.start = new;
+                                    *meta_save = Some((wheel_name.to_string(), meta.clone()));
+                                }
+                            }
+                        }
+                        Err(msg) => *status = Some(msg.to_string()),
+                    }
+                } else if let Some((seat, aim)) = split_at {
+                    let view = build_view(level, meta);
+                    materialize_spans(level, &view.layout);
+                    if let Some((new_start, new_idx)) = ring_split(level, op_start, seat, aim) {
+                        mutated = true;
+                        *selected_slice = Some(new_idx);
+                        if at_top {
+                            let norm = new_start.rem_euclid(360.0);
+                            let new = if norm.abs() < 1e-4 { None } else { Some(norm) };
+                            if new != meta.start {
+                                meta.start = new;
+                                *meta_save = Some((wheel_name.to_string(), meta.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Double-click descends into a folder wedge; on the Back ghost it
         // ascends — the wheel's own navigation, mirrored.
         if response.double_clicked() {
@@ -2007,8 +3020,7 @@ fn render_wheel_designer(
                 let v = pos - center;
                 let r = v.length();
                 if r >= hub && r <= outer {
-                    match super::super::gamepad::seat_index_at_angle(v.x, -v.y, &view.layout)
-                    {
+                    match super::super::gamepad::seat_index_at_angle(v.x, -v.y, &view.layout) {
                         // Explicit Back first — like the runtime, back
                         // wins over folder-ness.
                         Some(s) if s < level.len() && level[s].back => {
@@ -2030,28 +3042,97 @@ fn render_wheel_designer(
         }
     }
 
+    // ----- Stick position overlay (F10): the live aim-stick tilt drawn on
+    // the ring — a line from center to the stick point, a filled dot, a
+    // faint peak-deflection ring, colored by travel direction (outward
+    // reads as edge, inward as retract). Lets you SEE what the wheel will
+    // read before binding anything.
+    {
+        let (sx, sy_up) = stick;
+        let magnitude = (sx * sx + sy_up * sy_up).sqrt().min(1.0);
+        if magnitude < 0.05 {
+            // At rest: clear the peak so the next push starts fresh.
+            *stick_peak = 0.0;
+            *stick_prev_mag = 0.0;
+        } else {
+            let outward = magnitude >= *stick_prev_mag - 1e-3;
+            *stick_prev_mag = magnitude;
+            *stick_peak = stick_peak.max(magnitude);
+            // Sage for outward/edge, amber for inward/retract.
+            let color = if outward {
+                egui::Color32::from_rgb(130, 165, 120)
+            } else {
+                ui.visuals().warn_fg_color
+            };
+            // Screen point: aim convention x right, y up; screen y down.
+            let point = center + egui::vec2(sx, -sy_up) * outer;
+            // Faint peak ring behind the live point.
+            if *stick_peak > 0.1 {
+                painter.circle_stroke(
+                    center,
+                    *stick_peak * outer,
+                    egui::Stroke::new(1.0, color.gamma_multiply(0.35)),
+                );
+            }
+            painter.line_segment(
+                [center, point],
+                egui::Stroke::new(2.0, color.gamma_multiply(0.8)),
+            );
+            painter.circle_filled(point, 5.0, color);
+            painter.text(
+                point + egui::vec2(10.0, -10.0),
+                egui::Align2::LEFT_CENTER,
+                // ▸/◂ not arrows: U+2190.. renders as tofu in the bundled
+                // fallback fonts (see gui-arrow-glyphs memory).
+                if outward { "edge ▸" } else { "◂ retract" },
+                egui::FontId::proportional(10.0),
+                color,
+            );
+            // Keep repainting while the stick is live so the overlay tracks.
+            ui.ctx().request_repaint();
+        }
+    }
+
     // Ring tools: whole-level operations.
     ui.horizontal(|ui| {
         if ui
             .button("Even out")
             .on_hover_text(
-                "Give every unlocked slice an even share of the leftover. \
-                 Locked slices keep their exact width.",
+                "Equalise unlocked slices within each run between locks. \
+                 Locked slices keep their exact position and width; a \
+                 None-type gap keeps its width too.",
             )
             .clicked()
         {
-            even_out_unlocked(level);
+            let widths: Vec<f32> = build_view(level, meta)
+                .layout
+                .seats
+                .iter()
+                .take(level.len())
+                .map(|s| s.span_deg)
+                .collect();
+            even_out_runs(level, &widths);
+            mutated = true;
         }
         if ui
             .button("Mirror")
-            .on_hover_text("Flip this level left↔right; every slice keeps its width.")
+            .on_hover_text(
+                "Flip this level left↔right; every slice keeps its width. \
+                 Deliberately includes locked slices — the one whole-ring \
+                 transform besides ±15° that overrides a lock.",
+            )
             .clicked()
         {
+            mutated = true;
             mirror_slices(level);
             if at_top {
                 // Seat 0's center mirrors too: start → −start.
                 let flipped = (-meta.start.unwrap_or(0.0)).rem_euclid(360.0);
-                let new = if flipped.abs() < 1e-4 { None } else { Some(flipped) };
+                let new = if flipped.abs() < 1e-4 {
+                    None
+                } else {
+                    Some(flipped)
+                };
                 if new != meta.start {
                     meta.start = new;
                     *meta_save = Some((wheel_name.to_string(), meta.clone()));
@@ -2078,6 +3159,7 @@ fn render_wheel_designer(
                     )
                     .clicked()
                 {
+                    mutated = true;
                     level.retain(|s| !s.back);
                     *selected_slice = None;
                 }
@@ -2090,6 +3172,7 @@ fn render_wheel_designer(
                 )
                 .clicked()
             {
+                mutated = true;
                 level.push(WheelSlice {
                     label: "◂ Back".to_string(),
                     back: true,
@@ -2098,76 +3181,67 @@ fn render_wheel_designer(
                 *selected_slice = Some(level.len() - 1);
             }
         }
-        if at_top {
-            let mut rotate = 0.0f32;
-            if ui
-                .button("-15°")
-                .on_hover_text(
-                    "Rotate the whole ring 15° counter-clockwise (adjusts the \
-                     wheel's Start).",
-                )
-                .clicked()
-            {
-                rotate = -15.0;
-            }
-            if ui
-                .button("+15°")
-                .on_hover_text(
-                    "Rotate the whole ring 15° clockwise (adjusts the wheel's \
-                     Start).",
-                )
-                .clicked()
-            {
-                rotate = 15.0;
-            }
-            if rotate != 0.0 {
-                let norm = (meta.start.unwrap_or(0.0) + rotate).rem_euclid(360.0);
-                meta.start = if norm.abs() < 1e-4 { None } else { Some(norm) };
-                *meta_save = Some((wheel_name.to_string(), meta.clone()));
-            }
+        // ±15° rotate (F4b): the top level rotates via the wheel's `start`.
+        // Inside a folder the Back anchor owns the rotation (Back stays put
+        // across levels), so rotate is disabled there — unless the ring has
+        // no anchored Back (back_slice = none, or an explicit Back seat),
+        // where the user owns the geometry and `start` applies as usual.
+        let can_rotate = at_top || back_anchor == "none" || level.iter().any(|s| s.back);
+        let mut rotate = 0.0f32;
+        let rot_hint = if can_rotate {
+            "Rotate the whole ring 15° (adjusts the wheel's Start). \
+             Deliberately includes locked slices."
+        } else {
+            "This folder ring is anchored by its Back slice, which owns \
+             the rotation. Add an explicit Back (or set the Back anchor \
+             to none in Tuning) to rotate it."
+        };
+        if ui
+            .add_enabled(can_rotate, egui::Button::new("-15°"))
+            .on_hover_text(rot_hint)
+            .on_disabled_hover_text(rot_hint)
+            .clicked()
+        {
+            rotate = -15.0;
+        }
+        if ui
+            .add_enabled(can_rotate, egui::Button::new("+15°"))
+            .on_hover_text(rot_hint)
+            .on_disabled_hover_text(rot_hint)
+            .clicked()
+        {
+            rotate = 15.0;
+        }
+        if rotate != 0.0 {
+            mutated = true;
+            let norm = (meta.start.unwrap_or(0.0) + rotate).rem_euclid(360.0);
+            meta.start = if norm.abs() < 1e-4 { None } else { Some(norm) };
+            *meta_save = Some((wheel_name.to_string(), meta.clone()));
+        }
+        // §2a: undo the most recent structural edit. Ctrl+Z works too while
+        // no text field has focus (the canvas is the natural focus here).
+        let can_undo = !undo.is_empty();
+        if ui
+            .add_enabled(can_undo, egui::Button::new("Undo"))
+            .on_hover_text(
+                "Undo the last structural edit (split, merge, delete, drag, \
+                 reorder, Even out, Mirror, ±15°). Ctrl+Z. Label/command \
+                 text edits aren't tracked.",
+            )
+            .clicked()
+        {
+            undo_clicked = true;
+        }
+        if can_undo
+            && ui.ctx().memory(|m| m.focused().is_none())
+            && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z))
+        {
+            undo_clicked = true;
         }
     });
 
-    // Directed mirrors (top level only): keep the named half, replace the
-    // other with its reflection — the reference designer's mirror.
-    if at_top && !level.is_empty() {
-        ui.horizontal(|ui| {
-            let mirrors = [
-                // ▸ not →: the basic Arrows block (U+2190..) is missing from
-                // the bundled fallback fonts and renders as tofu.
-                ("Left ▸ right", MirrorKeep::Left),
-                ("Right ▸ left", MirrorKeep::Right),
-                ("Top ▸ bottom", MirrorKeep::Top),
-                ("Bottom ▸ top", MirrorKeep::Bottom),
-            ];
-            for (label, keep) in mirrors {
-                if ui
-                    .button(label)
-                    .on_hover_text(
-                        "Keep that half of the ring and replace the opposite half \
-                         with its mirror image (slices are cloned). A slice \
-                         crossing the axis isn't cut — it becomes symmetric \
-                         about it.",
-                    )
-                    .clicked()
-                {
-                    let view = build_view(level, meta);
-                    if let Some((mirrored, new_start)) =
-                        mirror_half(level, &view.layout, keep)
-                    {
-                        *level = mirrored;
-                        let norm = new_start.rem_euclid(360.0);
-                        let new = if norm.abs() < 1e-4 { None } else { Some(norm) };
-                        if new != meta.start {
-                            meta.start = new;
-                            *meta_save = Some((wheel_name.to_string(), meta.clone()));
-                        }
-                        *selected_slice = None;
-                    }
-                }
-            }
-        });
-    }
+    // (wheel v2: the four directional axis-mirror buttons are gone — the
+    // single Mirror covers flipping, and they confused layout design.)
 
     // Selected-slice panel: the shared field widgets plus the structural
     // buttons the numeric rows offer.
@@ -2180,14 +3254,16 @@ fn render_wheel_designer(
             let mut slice_path = designer_path.clone();
             slice_path.push(i);
             ui.horizontal(|ui| {
-                render_slice_fields(ui, &mut level[i], inner_ceiling);
+                render_slice_fields(ui, &mut level[i], inner_ceiling, default_fire);
                 let mut locked = level[i].locked;
                 if ui
                     .checkbox(&mut locked, "lock")
                     .on_hover_text(
-                        "Lock this slice's width: freezes it at its current \
-                         degrees and Even out leaves it alone. Unlocking keeps \
-                         the width; Even out returns it to the automatic share.",
+                        "Hold this slice in place: freezes its position and \
+                         width for this editing session. Neighbours reflow \
+                         around it; Even out, deletes, drags, and reorders \
+                         never move it. Mirror and ±15° still do (whole-ring \
+                         transforms). Locks aren't saved with the wheel.",
                     )
                     .changed()
                 {
@@ -2196,8 +3272,41 @@ fn render_wheel_designer(
                         level[i].span = Some(resolved_width);
                     }
                 }
-                if ui.small_button("^").on_hover_text("Move up").clicked() {
-                    ops.push(WheelOp::MoveUp(slice_path.clone()));
+                // F15: reorder reads the way it looks — < / > shift the
+                // slice around the ring, and the selection follows it.
+                let is_locked = level[i].locked;
+                let n = level.len();
+                let ccw_to = if i == 0 { n - 1 } else { i - 1 };
+                let cw_to = (i + 1) % n;
+                let reorder_hint = if is_locked {
+                    "Locked — unlock to move this slice."
+                } else {
+                    "Shift this slice one seat around the ring. It never \
+                     crosses a locked slice."
+                };
+                if ui
+                    .add_enabled(!is_locked && n > 1, egui::Button::new("<").small())
+                    .on_hover_text(reorder_hint)
+                    .on_disabled_hover_text(reorder_hint)
+                    .clicked()
+                {
+                    let to = clamp_move_target(level, i, ccw_to);
+                    if let Some(at) = move_slice(level, i, to) {
+                        mutated = true;
+                        *selected_slice = Some(at);
+                    }
+                }
+                if ui
+                    .add_enabled(!is_locked && n > 1, egui::Button::new(">").small())
+                    .on_hover_text(reorder_hint)
+                    .on_disabled_hover_text(reorder_hint)
+                    .clicked()
+                {
+                    let to = clamp_move_target(level, i, cw_to);
+                    if let Some(at) = move_slice(level, i, to) {
+                        mutated = true;
+                        *selected_slice = Some(at);
+                    }
                 }
                 if !level[i].back
                     && ui
@@ -2214,7 +3323,11 @@ fn render_wheel_designer(
             });
         }
         None => {
-            ui.weak("Click a wedge to edit it · drag a wedge to reorder.");
+            ui.weak(
+                "Click a wedge to edit it · drag a wedge to reorder · \
+                 right-click the ring to split a slice · right-click a \
+                 divider dot to merge.",
+            );
         }
     }
     if ui.button("+ Add slice").clicked() {
@@ -2223,6 +3336,16 @@ fn render_wheel_designer(
         *selected_slice = Some(level.len());
         ops.push(WheelOp::AddChild(designer_path.clone()));
     }
+
+    // §2a: a structural edit ran this frame — bank the pre-edit snapshot.
+    if mutated {
+        undo.push(undo_snapshot);
+        if undo.len() > WHEEL_UNDO_CAP {
+            let drop = undo.len() - WHEEL_UNDO_CAP;
+            undo.drain(..drop);
+        }
+    }
+    undo_clicked
 }
 
 /// Freeze every real slice at this level to its resolved width in the
@@ -2233,24 +3356,306 @@ fn render_wheel_designer(
 /// so a ghost Back seat stays auto — its width remains the remainder,
 /// exactly as at runtime — and the ring's geometry is unchanged by the
 /// freeze itself.
-fn materialize_spans(
-    level: &mut [WheelSlice],
-    layout: &super::super::gamepad::ResolvedLayout,
-) {
+fn materialize_spans(level: &mut [WheelSlice], layout: &super::super::gamepad::ResolvedLayout) {
     for (slice, seat) in level.iter_mut().zip(&layout.seats) {
         slice.span = Some(seat.span_deg);
     }
 }
 
-/// Even out the ring, honoring locks: every unlocked slice returns to the
-/// automatic even split of whatever the locked slices leave over. (The
-/// reference designer's rule — "evening out only respaces the gaps
-/// between locked slices" — expressed in span-list form.)
-fn even_out_unlocked(level: &mut [WheelSlice]) {
-    for s in level.iter_mut() {
-        if !s.locked {
+/// Even out the ring (wheel v2, run-based): locked slices are position
+/// anchors and None-type slices keep their width, so equalization happens
+/// within each maximal run of consecutive unlocked slices between locks —
+/// each run's total width is conserved, which is exactly what keeps every
+/// locked slice's angular position fixed. With no locks and no None
+/// slices this degrades to the legacy "everything back to auto" (all
+/// spans cleared), which keeps simple rings simple.
+///
+/// `widths` are the resolved spans of the real slices (materialized
+/// geometry) — required because run totals must be measured, not implied.
+fn even_out_runs(level: &mut [WheelSlice], widths: &[f32]) {
+    let n = level.len();
+    if n == 0 || widths.len() < n {
+        return;
+    }
+    let fixed = |s: &WheelSlice| s.locked || s.is_none_type();
+    if !level.iter().any(fixed) {
+        for s in level.iter_mut() {
             s.span = None;
         }
+        return;
+    }
+    // Freeze everything to concrete widths, then equalize the free
+    // members of each run between locks.
+    for (s, w) in level.iter_mut().zip(widths) {
+        s.span = Some(*w);
+    }
+    // Runs are delimited by LOCKED slices (None-type slices belong to a
+    // run but keep their width — "a None-type gap is left untouched").
+    // Walk circularly from the first locked slice; with no locked slice at
+    // all, the whole ring is one run.
+    let first_lock = level.iter().position(|s| s.locked);
+    let order: Vec<usize> = match first_lock {
+        Some(f) => (0..n).map(|k| (f + k) % n).collect(),
+        None => (0..n).collect(),
+    };
+    let mut run: Vec<usize> = Vec::new();
+    let mut flush = |run: &mut Vec<usize>, level: &mut [WheelSlice]| {
+        let free: Vec<usize> = run
+            .iter()
+            .copied()
+            .filter(|&i| !level[i].is_none_type())
+            .collect();
+        if !free.is_empty() {
+            let total: f32 = run
+                .iter()
+                .filter(|&&i| !level[i].is_none_type())
+                .map(|&i| level[i].span.unwrap_or(0.0))
+                .sum();
+            let share = total / free.len() as f32;
+            for &i in &free {
+                level[i].span = Some(share);
+            }
+        }
+        run.clear();
+    };
+    for &i in &order {
+        if level[i].locked {
+            flush(&mut run, level);
+        } else {
+            run.push(i);
+        }
+    }
+    flush(&mut run, level);
+}
+
+/// Outcome of a lock-aware slice deletion.
+#[derive(Debug, PartialEq)]
+enum RingDelete {
+    /// The slice was removed; its width went to the unlocked neighbour.
+    Removed,
+    /// Both neighbours are locked: the seat became a None-type dead zone
+    /// holding the exact wedge (F5a) — no locked slice moved.
+    BecameNone,
+}
+
+/// Delete seat `i` from a fully-materialized ring, honoring locks: the
+/// freed width goes to an unlocked neighbour (counter-clockwise/previous
+/// preferred), or — with both neighbours locked — the seat converts to a
+/// None-type dead zone in place. Every boundary outside the affected
+/// wedge(s) is untouched, so locked positions hold by construction.
+/// Returns the ring's new `start` alongside what happened; `start` moves
+/// only when seat 0's leading edge or width changed (same rule as the
+/// divider drag).
+fn ring_delete(level: &mut Vec<WheelSlice>, start: f32, i: usize) -> Option<(f32, RingDelete)> {
+    let n = level.len();
+    if i >= n {
+        return None;
+    }
+    if n == 1 {
+        level.clear();
+        return Some((start, RingDelete::Removed));
+    }
+    let w = |s: &WheelSlice| s.span.unwrap_or(0.0);
+    // Absolute leading edges of every seat (aim convention; resolve_spans
+    // centers seat 0 at `start`).
+    let leading: Vec<f32> = {
+        let mut acc = start - w(&level[0]) / 2.0;
+        level
+            .iter()
+            .map(|s| {
+                let l = acc;
+                acc += w(s);
+                l
+            })
+            .collect()
+    };
+    let prev = (i + n - 1) % n;
+    let next = (i + 1) % n;
+    let freed = w(&level[i]);
+    if level[prev].locked && level[next].locked {
+        // F5a: both neighbours locked (with n == 2 that's the same slice on
+        // both sides) — the wedge becomes a None-type dead zone holding the
+        // exact seat; no locked slice moves.
+        let seat = &mut level[i];
+        *seat = WheelSlice {
+            span: seat.span,
+            inner: seat.inner,
+            fire_type: Some("none".to_string()),
+            ..Default::default()
+        };
+        return Some((start, RingDelete::BecameNone));
+    }
+    // The unlocked side extends — previous (counter-clockwise) preferred,
+    // matching the merge identity rule. prev == next (n == 2) collapses to
+    // that one neighbour either way.
+    let absorber = if !level[prev].locked { prev } else { next };
+    // Growth direction decides whose leading edge survives: prev grows
+    // clockwise (keeps its own leading edge), next grows counter-clockwise
+    // (its leading edge becomes the deleted seat's).
+    let absorber_new_leading = if absorber == prev {
+        leading[absorber]
+    } else {
+        leading[i]
+    };
+    level[absorber].span = Some(w(&level[absorber]) + freed);
+    level.remove(i);
+    // Every boundary outside the union is untouched; restore `start` so
+    // the NEW seat 0's center sits where its wedge actually is.
+    let new_first_leading = if i == 0 {
+        // New seat 0 is old slice 1: either it absorbed backwards (its
+        // leading edge is old seat 0's) or it kept its own edge.
+        if absorber == next {
+            absorber_new_leading
+        } else {
+            leading[1]
+        }
+    } else if absorber == 0 {
+        // Seat 0 grew (forwards into seat 1's old spot, or backwards
+        // around the wrap): its recorded new leading edge is authoritative.
+        absorber_new_leading
+    } else {
+        leading[0]
+    };
+    let new_start = (new_first_leading + w(&level[0]) / 2.0).rem_euclid(360.0);
+    Some((new_start, RingDelete::Removed))
+}
+
+/// Split seat `seat` of a fully-materialized ring at the absolute aim
+/// angle `at_deg`, inserting the new (empty) slice clockwise of the kept
+/// part. Both halves must clear `WHEEL_MIN_SPAN_DEG`; returns the new
+/// slice's index (always `seat + 1`) with the ring's `start` adjusted so
+/// nothing else moves. None when there's no room or the angle isn't
+/// inside the seat.
+fn ring_split(
+    level: &mut Vec<WheelSlice>,
+    start: f32,
+    seat: usize,
+    at_deg: f32,
+) -> Option<(f32, usize)> {
+    let n = level.len();
+    if seat >= n {
+        return None;
+    }
+    let w = |s: &WheelSlice| s.span.unwrap_or(0.0);
+    let leading0 = start - w(&level[0]) / 2.0;
+    let seat_leading = leading0 + level[..seat].iter().map(w).sum::<f32>();
+    let width = w(&level[seat]);
+    let off = (at_deg - seat_leading).rem_euclid(360.0);
+    if off >= width {
+        return None;
+    }
+    if off < WHEEL_MIN_SPAN_DEG - 1e-3 || width - off < WHEEL_MIN_SPAN_DEG - 1e-3 {
+        return None;
+    }
+    level[seat].span = Some(off);
+    level.insert(
+        seat + 1,
+        WheelSlice {
+            span: Some(width - off),
+            ..Default::default()
+        },
+    );
+    // Seat 0's width may have changed (seat == 0); recenter start on the
+    // shrunk first wedge so every other boundary stays put.
+    let new_start = (leading0 + w(&level[0]) / 2.0).rem_euclid(360.0);
+    Some((new_start, seat + 1))
+}
+
+/// Merge the divider after seat `boundary` on a fully-materialized ring:
+/// the two adjacent seats become one wedge (their union). Identity — the
+/// counter-clockwise slice (the one listed above in the Numeric list)
+/// survives with its label/command/colour/type; the clockwise slice's
+/// settings are discarded. Exception: when the survivor-by-direction is
+/// locked and the other side isn't, the unlocked side survives instead
+/// (a lock's width must not grow as a side effect). Guards: a ring keeps
+/// at least 2 slices; both sides locked refuses. Returns (new_start,
+/// surviving index) or an error message for the status line.
+fn ring_merge(
+    level: &mut Vec<WheelSlice>,
+    start: f32,
+    boundary: usize,
+) -> Result<(f32, usize), &'static str> {
+    let n = level.len();
+    if boundary >= n {
+        return Err("no such divider");
+    }
+    if n <= 2 {
+        return Err("a wheel keeps at least 2 slices");
+    }
+    let a = boundary; // counter-clockwise side of the divider
+    let b = (boundary + 1) % n; // clockwise side
+    if level[a].locked && level[b].locked {
+        return Err("both slices are locked — unlock one to merge");
+    }
+    // Counter-clockwise survivor unless it's locked and the other isn't.
+    let (survivor, absorbed) = if level[a].locked { (b, a) } else { (a, b) };
+    let w = |s: &WheelSlice| s.span.unwrap_or(0.0);
+    let leading: Vec<f32> = {
+        let mut acc = start - w(&level[0]) / 2.0;
+        level
+            .iter()
+            .map(|s| {
+                let l = acc;
+                acc += w(s);
+                l
+            })
+            .collect()
+    };
+    // The union wedge always starts at seat a's leading edge.
+    let union_leading = leading[a];
+    let union_width = w(&level[a]) + w(&level[b]);
+    level[survivor].span = Some(union_width);
+    level.remove(absorbed);
+    let survivor_now = if absorbed < survivor {
+        survivor - 1
+    } else {
+        survivor
+    };
+    // Restore start: find the new seat 0's leading edge.
+    let new_first_leading = if survivor_now == 0 {
+        // The union owns seat 0 (survivor is first): wrap-merges start at
+        // the union's leading edge, in-line merges at seat 0's own edge.
+        if a == n - 1 || a == 0 {
+            union_leading
+        } else {
+            leading[0]
+        }
+    } else if absorbed == 0 {
+        // Old seat 0 was absorbed into the tail (wrap merge, survivor at
+        // the end): the new first slice is old slice 1.
+        leading[1]
+    } else {
+        leading[0]
+    };
+    let new_start = (new_first_leading + w(&level[0]) / 2.0).rem_euclid(360.0);
+    Ok((new_start.rem_euclid(360.0), survivor_now))
+}
+
+/// Clamp a reorder target so the moved slice never crosses a locked one:
+/// every slice that would shift (those strictly between `from` and `to`)
+/// must be unlocked. Returns the nearest reachable seat toward `to`.
+fn clamp_move_target(level: &[WheelSlice], from: usize, to: usize) -> usize {
+    if from >= level.len() || to >= level.len() || from == to {
+        return to.min(level.len().saturating_sub(1));
+    }
+    if to > from {
+        let mut reach = from;
+        for t in (from + 1)..=to {
+            if level[t].locked {
+                break;
+            }
+            reach = t;
+        }
+        reach
+    } else {
+        let mut reach = from;
+        for t in (to..from).rev() {
+            if level[t].locked {
+                break;
+            }
+            reach = t;
+        }
+        reach
     }
 }
 
@@ -2279,115 +3684,6 @@ fn mirror_slices(level: &mut [WheelSlice]) {
     if level.len() > 1 {
         level[1..].reverse();
     }
-}
-
-/// Which half of the ring a directed mirror keeps.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MirrorKeep {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-impl MirrorKeep {
-    /// The two angles (aim convention) where the mirror axis meets the
-    /// ring: the vertical axis (0/180) for left/right keeps, the
-    /// horizontal one (90/270) for top/bottom.
-    fn axis_points(self) -> [f32; 2] {
-        match self {
-            MirrorKeep::Left | MirrorKeep::Right => [0.0, 180.0],
-            MirrorKeep::Top | MirrorKeep::Bottom => [90.0, 270.0],
-        }
-    }
-
-    /// Reflect an angle across the mirror axis.
-    fn reflect(self, deg: f32) -> f32 {
-        match self {
-            MirrorKeep::Left | MirrorKeep::Right => (-deg).rem_euclid(360.0),
-            MirrorKeep::Top | MirrorKeep::Bottom => (180.0 - deg).rem_euclid(360.0),
-        }
-    }
-
-    /// Is an angle strictly inside the kept half (the axis itself is
-    /// neither side — axis-crossing slices are handled separately)?
-    fn keeps(self, deg: f32) -> bool {
-        let d = deg.rem_euclid(360.0);
-        match self {
-            MirrorKeep::Right => d > 0.0 && d < 180.0,
-            MirrorKeep::Left => d > 180.0 && d < 360.0,
-            MirrorKeep::Top => !(90.0..=270.0).contains(&d),
-            MirrorKeep::Bottom => d > 90.0 && d < 270.0,
-        }
-    }
-}
-
-/// The reference designer's directed mirror: keep the named half and
-/// replace the opposite half with its reflection. Kept slices project
-/// mirrored clones (labels, commands, folders and all) onto the other
-/// side; a slice whose wedge crosses the axis isn't cut — it recenters ON
-/// the axis, symmetric about it; the rest are dropped. The result is
-/// scaled uniformly to close the ring (which preserves the symmetry) and
-/// anchored at the axis, so the mirror is exact after normalization.
-/// Returns the new slice list (all spans explicit) plus the ring's new
-/// `start`; None only for an empty level.
-fn mirror_half(
-    level: &[WheelSlice],
-    layout: &super::super::gamepad::ResolvedLayout,
-    keep: MirrorKeep,
-) -> Option<(Vec<WheelSlice>, f32)> {
-    use super::super::gamepad::angular_gap;
-    let [p0, p1] = keep.axis_points();
-
-    // The surviving seats as (center, width, slice), pre-normalization.
-    let mut seats: Vec<(f32, f32, WheelSlice)> = Vec::new();
-    for (slice, seat) in level.iter().zip(&layout.seats) {
-        let center = seat.center_deg().rem_euclid(360.0);
-        let w = seat.span_deg;
-        let g0 = angular_gap(center, p0);
-        let g1 = angular_gap(center, p1);
-        if g0 < w / 2.0 || g1 < w / 2.0 {
-            // Crosses the axis: becomes symmetric about the nearer point.
-            let p = if g0 <= g1 { p0 } else { p1 };
-            seats.push((p, w, slice.clone()));
-        } else if keep.keeps(center) {
-            seats.push((center, w, slice.clone()));
-            seats.push((keep.reflect(center), w, slice.clone()));
-        }
-    }
-    if seats.is_empty() {
-        return None;
-    }
-
-    // Lay the symmetric set back out: sort clockwise from the axis and
-    // anchor there — a seat centered on the axis keeps its center on it,
-    // otherwise a boundary sits exactly on it. Uniform scaling keeps the
-    // palindrome (and thus the symmetry) intact.
-    seats.sort_by(|a, b| {
-        (a.0 - p0)
-            .rem_euclid(360.0)
-            .total_cmp(&(b.0 - p0).rem_euclid(360.0))
-    });
-    let total: f32 = seats.iter().map(|s| s.1).sum();
-    let scale = 360.0 / total;
-    let first_on_axis = angular_gap(seats[0].0, p0) < 1e-3;
-    let mut edge = if first_on_axis {
-        p0 - seats[0].1 * scale / 2.0
-    } else {
-        p0
-    };
-    let mut out = Vec::with_capacity(seats.len());
-    let mut start = 0.0;
-    for (i, (_, w, mut slice)) in seats.into_iter().enumerate() {
-        let w = w * scale;
-        if i == 0 {
-            start = edge + w / 2.0;
-        }
-        slice.span = Some(w);
-        out.push(slice);
-        edge += w;
-    }
-    Some((out, start.rem_euclid(360.0)))
 }
 
 /// A dragged floor radius → the slice's `inner` value: percent of full
@@ -2426,12 +3722,7 @@ fn inner_from_radius(
 /// leaving the dragged divider tracking the pointer and every other
 /// divider pinned. Trades not touching seat 0 return `start_deg`
 /// unchanged.
-fn apply_divider_drag(
-    widths: &mut [f32],
-    start_deg: f32,
-    boundary: usize,
-    new_deg: f32,
-) -> f32 {
+fn apply_divider_drag(widths: &mut [f32], start_deg: f32, boundary: usize, new_deg: f32) -> f32 {
     let n = widths.len();
     if n < 2 || boundary >= n {
         return start_deg;
@@ -2463,6 +3754,45 @@ fn apply_divider_drag(
 }
 
 #[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    fn wheel_form(button: &str, action: &str, modifier1: &str) -> ControllerFormState {
+        let mut form = ControllerFormState::empty();
+        form.button = button.to_string();
+        form.binding_type = BindingType::Action;
+        form.action = action.to_string();
+        form.modifier1 = modifier1.to_string();
+        form
+    }
+
+    /// Wheel openers bind bare buttons only: the runtime's held-wheel scan
+    /// never resolves modifier combos, so the form must refuse them.
+    #[test]
+    fn wheel_opener_rejects_modifiers() {
+        let form = wheel_form("r2", "controller_wheel:left2", "l1");
+        let err = form.build_binding().unwrap_err();
+        assert!(err.contains("bare button"), "unexpected error: {err}");
+    }
+
+    /// Both wheel action forms (bare default + named prefix) save from the
+    /// Action dropdown on a bare button.
+    #[test]
+    fn wheel_actions_accepted_on_bare_buttons() {
+        for action in ["controller_wheel", "controller_wheel:portals"] {
+            let (key, bind) = wheel_form("r2", action, MODIFIER_NONE)
+                .build_binding()
+                .expect("wheel action on a bare button must validate");
+            assert_eq!(key, "r2");
+            assert!(
+                matches!(&bind, KeyBindAction::Action(name) if name == action),
+                "expected wheel action bind for {action}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod designer_tests {
     use super::super::super::gamepad;
     use super::*;
@@ -2482,11 +3812,17 @@ mod designer_tests {
     }
 
     fn slice(span: Option<f32>) -> WheelSlice {
-        WheelSlice { span, ..Default::default() }
+        WheelSlice {
+            span,
+            ..Default::default()
+        }
     }
 
     fn labeled(name: &str) -> WheelSlice {
-        WheelSlice { label: name.to_string(), ..Default::default() }
+        WheelSlice {
+            label: name.to_string(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -2614,77 +3950,316 @@ mod designer_tests {
         }
     }
 
-    #[test]
-    fn directed_mirror_keeps_left_and_projects_it_right() {
-        // Even 4-ring a(0) b(90) c(180) d(270), keep Left: a and c cross
-        // the axis and recenter on it, d projects a clone to 90, b (right
-        // half) is replaced by it.
-        let level = vec![named("a", None), named("b", None), named("c", None), named("d", None)];
-        let layout = gamepad::resolve_spans(&[None, None, None, None], 0.0);
-        let (out, start) = mirror_half(&level, &layout, MirrorKeep::Left).unwrap();
-        let labels: Vec<&str> = out.iter().map(|s| s.label.as_str()).collect();
-        assert_eq!(labels, vec!["a", "d", "c", "d"]);
-        assert!(start.abs() < 1e-3);
-        for s in &out {
-            assert!((s.span.unwrap() - 90.0).abs() < 1e-3);
+    /// Absolute (leading, width) pairs of every seat — the geometry two
+    /// rings are compared by. Positions are what the lock guarantees.
+    fn seat_geometry(level: &[WheelSlice], start: f32) -> Vec<(f32, f32)> {
+        let w0 = level[0].span.unwrap();
+        let mut acc = (start - w0 / 2.0).rem_euclid(360.0);
+        level
+            .iter()
+            .map(|s| {
+                let w = s.span.unwrap();
+                let l = acc;
+                acc = (acc + w).rem_euclid(360.0);
+                (l, w)
+            })
+            .collect()
+    }
+
+    fn locked_named(label: &str, span: f32) -> WheelSlice {
+        WheelSlice {
+            label: label.to_string(),
+            span: Some(span),
+            locked: true,
+            ..Default::default()
         }
     }
 
     #[test]
-    fn directed_mirror_rescales_and_stays_symmetric() {
-        // Widths [60,120,90,90] from start 0 → centers 0/90/195/285.
-        // Keep Right: a crosses the top axis point, c (center 195) crosses
-        // the bottom one and recenters at 180, b is kept and cloned to the
-        // left, d is replaced. Total 390 → uniform rescale closes the ring
-        // without breaking the symmetry.
-        let level = vec![
-            named("a", Some(60.0)),
-            named("b", Some(120.0)),
+    fn ring_delete_gives_the_wedge_to_the_ccw_neighbour() {
+        // a(90) b(90) c(90) d(90), start 0. Delete c: b (counter-clockwise)
+        // absorbs; a and d must not move.
+        let mut level = vec![
+            named("a", Some(90.0)),
+            named("b", Some(90.0)),
             named("c", Some(90.0)),
             named("d", Some(90.0)),
         ];
-        let layout =
-            gamepad::resolve_spans(&[Some(60.0), Some(120.0), Some(90.0), Some(90.0)], 0.0);
-        let (out, start) = mirror_half(&level, &layout, MirrorKeep::Right).unwrap();
-        let labels: Vec<&str> = out.iter().map(|s| s.label.as_str()).collect();
-        assert_eq!(labels, vec!["a", "b", "c", "b"]);
-        assert!(start.abs() < 1e-3);
-        let spans: Vec<f32> = out.iter().map(|s| s.span.unwrap()).collect();
-        assert!((spans.iter().sum::<f32>() - 360.0).abs() < 1e-2);
-        // The two b wedges mirror each other exactly.
-        assert!((spans[1] - spans[3]).abs() < 1e-3);
-        // Proportions kept: b is still twice a's width... (120/60 = 2).
-        assert!((spans[1] / spans[0] - 2.0).abs() < 1e-3);
+        let before = seat_geometry(&level, 0.0);
+        let (start, out) = ring_delete(&mut level, 0.0, 2).unwrap();
+        assert_eq!(out, RingDelete::Removed);
+        let labels: Vec<&str> = level.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["a", "b", "d"]);
+        let after = seat_geometry(&level, start);
+        assert_eq!(after[0], before[0], "a untouched");
+        assert_eq!(after[1].0, before[1].0, "b's leading edge untouched");
+        assert!((after[1].1 - 180.0).abs() < 1e-3, "b holds the union");
+        assert_eq!(after[2], before[3], "d untouched");
     }
 
     #[test]
-    fn directed_mirror_single_slice_and_empty() {
-        // A one-slice ring covers the axis and survives unchanged.
-        let level = vec![named("solo", None)];
-        let layout = gamepad::resolve_spans(&[None], 0.0);
-        let (out, start) = mirror_half(&level, &layout, MirrorKeep::Top).unwrap();
-        assert_eq!(out.len(), 1);
-        assert!((out[0].span.unwrap() - 360.0).abs() < 1e-3);
-        assert!(start.abs() < 1e-3 || (start - 90.0).abs() < 1e-3);
-        // Empty rings have nothing to mirror.
-        let layout = gamepad::resolve_spans(&[], 0.0);
-        assert!(mirror_half(&[], &layout, MirrorKeep::Left).is_none());
+    fn ring_delete_prefers_unlocked_side_and_start_survives_seat0_edits() {
+        // Delete seat 0 (start-centered): the ring must not rotate.
+        let mut level = vec![
+            named("a", Some(90.0)),
+            named("b", Some(90.0)),
+            named("c", Some(90.0)),
+            named("d", Some(90.0)),
+        ];
+        let before = seat_geometry(&level, 0.0);
+        // d (ccw of a) locked → b absorbs backwards instead.
+        level[3].locked = true;
+        let (start, _) = ring_delete(&mut level, 0.0, 0).unwrap();
+        let labels: Vec<&str> = level.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["b", "c", "d"]);
+        let after = seat_geometry(&level, start);
+        // b's wedge = union of old a+b, starting at a's old leading edge.
+        assert!(
+            (gamepad::angular_gap(after[0].0, before[0].0)) < 1e-3,
+            "union starts at a's edge"
+        );
+        assert!((after[0].1 - 180.0).abs() < 1e-3);
+        assert_eq!(after[1], before[2], "c untouched");
+        assert_eq!(after[2], before[3], "locked d never moved");
+    }
+
+    #[test]
+    fn ring_delete_between_two_locks_becomes_a_dead_zone() {
+        let mut level = vec![
+            locked_named("a", 90.0),
+            named("b", Some(90.0)),
+            locked_named("c", 90.0),
+            named("d", Some(90.0)),
+        ];
+        let before = seat_geometry(&level, 0.0);
+        let (start, out) = ring_delete(&mut level, 0.0, 1).unwrap();
+        assert_eq!(out, RingDelete::BecameNone);
+        assert_eq!(start, 0.0, "nothing rotated");
+        assert_eq!(level.len(), 4, "seat survives as a dead zone");
+        assert!(level[1].is_none_type());
+        assert!(level[1].command.is_empty() && level[1].label.is_empty());
+        assert!(!level[1].locked, "the dead zone itself is unlocked");
+        assert_eq!(seat_geometry(&level, start), before, "geometry identical");
+    }
+
+    #[test]
+    fn ring_split_inserts_after_and_keeps_the_rest_pinned() {
+        let mut level = vec![
+            named("a", Some(120.0)),
+            named("b", Some(120.0)),
+            named("c", Some(120.0)),
+        ];
+        let before = seat_geometry(&level, 0.0);
+        // Seat 1 spans 60..180; split at 100°.
+        let (start, new_idx) = ring_split(&mut level, 0.0, 1, 100.0).unwrap();
+        assert_eq!(new_idx, 2);
+        let labels: Vec<&str> = level.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["a", "b", "", "c"]);
+        let after = seat_geometry(&level, start);
+        assert_eq!(after[0], before[0], "a untouched");
+        assert!((after[1].1 - 40.0).abs() < 1e-3, "b keeps the ccw part");
+        assert!(
+            (after[2].0 - 100.0).abs() < 1e-3,
+            "new slice starts at the cut"
+        );
+        assert!((after[2].1 - 80.0).abs() < 1e-3);
+        assert_eq!(after[3], before[2], "c untouched");
+
+        // No room: a 40° slice can't be split; neither can a cut leaving
+        // a sub-30° half.
+        let mut tiny = vec![named("a", Some(40.0)), named("b", Some(320.0))];
+        assert!(ring_split(&mut tiny, 0.0, 0, 0.0).is_none());
+        let mut wide = vec![named("a", Some(320.0)), named("b", Some(40.0))];
+        // Seat 0 spans -160..160; a cut at -150 leaves 10° on the ccw side.
+        assert!(ring_split(&mut wide, 0.0, 0, 210.0).is_none());
+    }
+
+    #[test]
+    fn ring_split_seat0_recenters_start() {
+        let mut level = vec![named("a", Some(180.0)), named("b", Some(180.0))];
+        let before = seat_geometry(&level, 0.0);
+        // Seat 0 spans -90..90 (i.e. 270..90 wrapped); cut at 30°.
+        let (start, _) = ring_split(&mut level, 0.0, 0, 30.0).unwrap();
+        let after = seat_geometry(&level, start);
+        assert!(
+            (gamepad::angular_gap(after[0].0, before[0].0)) < 1e-3,
+            "a's edge fixed"
+        );
+        assert!((after[0].1 - 120.0).abs() < 1e-3);
+        assert!(
+            (gamepad::angular_gap(after[2].0, before[1].0)) < 1e-3,
+            "b untouched"
+        );
+    }
+
+    #[test]
+    fn ring_merge_keeps_the_ccw_slice_and_its_identity() {
+        let mut level = vec![
+            named("a", Some(90.0)),
+            named("b", Some(90.0)),
+            named("c", Some(90.0)),
+            named("d", Some(90.0)),
+        ];
+        level[1].command = "keep me".to_string();
+        level[2].command = "discard".to_string();
+        let before = seat_geometry(&level, 0.0);
+        // Divider after b merges b+c → b survives.
+        let (start, survivor) = ring_merge(&mut level, 0.0, 1).unwrap();
+        assert_eq!(survivor, 1);
+        let labels: Vec<&str> = level.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["a", "b", "d"]);
+        assert_eq!(level[1].command, "keep me");
+        let after = seat_geometry(&level, start);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1].0, before[1].0);
+        assert!((after[1].1 - 180.0).abs() < 1e-3);
+        assert_eq!(after[2], before[3]);
+    }
+
+    #[test]
+    fn ring_merge_unlocked_side_survives_a_locked_ccw() {
+        let mut level = vec![
+            named("a", Some(90.0)),
+            locked_named("b", 90.0),
+            named("c", Some(90.0)),
+            named("d", Some(90.0)),
+        ];
+        level[2].command = "the unlocked one".to_string();
+        let before = seat_geometry(&level, 0.0);
+        let (start, survivor) = ring_merge(&mut level, 0.0, 1).unwrap();
+        assert_eq!(level[survivor].command, "the unlocked one");
+        let after = seat_geometry(&level, start);
+        // The union still spans b+c's old wedge; a and d pinned.
+        assert_eq!(after[0], before[0]);
+        assert!((after[survivor].0 - before[1].0).abs() < 1e-3);
+        assert!((after[survivor].1 - 180.0).abs() < 1e-3);
+        assert_eq!(after[2], before[3]);
+    }
+
+    #[test]
+    fn ring_merge_guards() {
+        // Two slices: the last divider can't be removed.
+        let mut two = vec![named("a", Some(180.0)), named("b", Some(180.0))];
+        assert!(ring_merge(&mut two, 0.0, 0).is_err());
+        // Both locked: refused.
+        let mut level = vec![
+            locked_named("a", 90.0),
+            locked_named("b", 90.0),
+            named("c", Some(180.0)),
+        ];
+        assert!(ring_merge(&mut level, 0.0, 0).is_err());
+        assert_eq!(level.len(), 3, "refused merge changes nothing");
+    }
+
+    #[test]
+    fn ring_merge_across_the_wrap() {
+        let mut level = vec![
+            named("a", Some(90.0)),
+            named("b", Some(90.0)),
+            named("c", Some(90.0)),
+            named("d", Some(90.0)),
+        ];
+        let before = seat_geometry(&level, 0.0);
+        // Divider after d (the wrap divider) merges d+a → d survives.
+        let (start, survivor) = ring_merge(&mut level, 0.0, 3).unwrap();
+        let labels: Vec<&str> = level.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels, vec!["b", "c", "d"]);
+        assert_eq!(survivor, 2);
+        let after = seat_geometry(&level, start);
+        assert_eq!(after[0], before[1], "b untouched");
+        assert_eq!(after[1], before[2], "c untouched");
+        assert!(
+            (gamepad::angular_gap(after[2].0, before[3].0)) < 1e-3,
+            "union starts at d's edge"
+        );
+        assert!((after[2].1 - 180.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn clamp_move_target_confines_to_the_unlocked_run() {
+        let mut level = vec![
+            named("a", None),
+            named("b", None),
+            locked_named("L", 90.0),
+            named("c", None),
+            named("d", None),
+        ];
+        // a can reach b but not cross L.
+        assert_eq!(clamp_move_target(&level, 0, 1), 1);
+        assert_eq!(clamp_move_target(&level, 0, 4), 1);
+        // d can walk back to c but not across L either.
+        assert_eq!(clamp_move_target(&level, 4, 3), 3);
+        assert_eq!(clamp_move_target(&level, 4, 0), 3);
+        // Without locks the full range opens up.
+        level[2].locked = false;
+        assert_eq!(clamp_move_target(&level, 0, 4), 4);
+    }
+
+    #[test]
+    fn even_out_runs_equalizes_between_locks_only() {
+        // lockA(60) b(50) c(130) lockD(60) e(60), start 0.
+        let mut level = vec![
+            locked_named("A", 60.0),
+            named("b", Some(50.0)),
+            named("c", Some(130.0)),
+            locked_named("D", 60.0),
+            named("e", Some(60.0)),
+        ];
+        let widths: Vec<f32> = level.iter().map(|s| s.span.unwrap()).collect();
+        let before = seat_geometry(&level, 0.0);
+        even_out_runs(&mut level, &widths);
+        let after = seat_geometry(&level, 0.0);
+        // Locks pinned exactly.
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[3], before[3]);
+        // b/c equalized within their run (180 total → 90 each).
+        assert!((level[1].span.unwrap() - 90.0).abs() < 1e-3);
+        assert!((level[2].span.unwrap() - 90.0).abs() < 1e-3);
+        // e's run is just e: unchanged.
+        assert!((level[4].span.unwrap() - 60.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn even_out_runs_leaves_none_gaps_and_falls_back_to_auto() {
+        // A None gap between two locks keeps its width.
+        let mut level = vec![
+            locked_named("A", 90.0),
+            named("", Some(60.0)),
+            locked_named("B", 90.0),
+            named("c", Some(70.0)),
+            named("d", Some(50.0)),
+        ];
+        level[1].fire_type = Some("none".to_string());
+        let widths: Vec<f32> = level.iter().map(|s| s.span.unwrap()).collect();
+        even_out_runs(&mut level, &widths);
+        assert!(
+            (level[1].span.unwrap() - 60.0).abs() < 1e-3,
+            "gap untouched"
+        );
+        assert!(
+            (level[3].span.unwrap() - 60.0).abs() < 1e-3,
+            "c/d equalized"
+        );
+        assert!((level[4].span.unwrap() - 60.0).abs() < 1e-3);
+
+        // No locks, no None slices: legacy behaviour — everything to auto.
+        let mut plain = vec![named("a", Some(100.0)), named("b", Some(260.0))];
+        let widths: Vec<f32> = plain.iter().map(|s| s.span.unwrap()).collect();
+        even_out_runs(&mut plain, &widths);
+        assert!(plain.iter().all(|s| s.span.is_none()));
     }
 
     #[test]
     fn even_out_spares_locked_slices() {
         let mut level = vec![slice(Some(120.0)), slice(Some(90.0)), slice(Some(150.0))];
         level[0].locked = true;
-        even_out_unlocked(&mut level);
-        // The locked width survives; the rest go back to auto and split
-        // the leftover evenly when resolved.
+        let widths: Vec<f32> = level.iter().map(|s| s.span.unwrap()).collect();
+        even_out_runs(&mut level, &widths);
+        // The locked slice keeps position AND width; the run between the
+        // lock's two sides (90 + 150 = 240) equalizes to 120 each.
         assert_eq!(level[0].span, Some(120.0));
-        assert_eq!(level[1].span, None);
-        assert_eq!(level[2].span, None);
-        let spans: Vec<Option<f32>> = level.iter().map(|s| s.span).collect();
-        let layout = gamepad::resolve_spans(&spans, 0.0);
-        assert_eq!(layout.seats[1].span_deg, 120.0);
-        assert_eq!(layout.seats[2].span_deg, 120.0);
+        assert_eq!(level[1].span, Some(120.0));
+        assert_eq!(level[2].span, Some(120.0));
     }
 
     #[test]

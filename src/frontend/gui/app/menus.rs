@@ -32,8 +32,6 @@ pub(super) struct GuiWindowMenuRequest {
 
 #[derive(Clone, Debug)]
 pub(super) enum GuiWindowMenuCommand {
-    /// Open the Window Editor on this window (title, streams, feed ids).
-    Edit,
     Hide,
     Detach,
     /// Send this floating window behind any windows it overlaps in its
@@ -46,6 +44,10 @@ pub(super) enum GuiWindowMenuCommand {
     /// Toggle the per-window position/size lock: locked windows ignore
     /// drag and resize gestures (Move Window above stays available).
     ToggleLock,
+    /// Forget this window's snap anchors (P-A1). Commit-on-detach: the
+    /// resolved rect is written into the store first, so the window stays
+    /// exactly where it is and simply stops following pane edges.
+    ReleaseAnchors,
     ToggleTitleBar,
     MoveTo(GuiShellZone),
     /// Per-window text size override; None reverts to the global size.
@@ -64,11 +66,31 @@ pub(super) enum GuiWindowMenuCommand {
     /// Per-window skin frame: a named `[frames.*]` entry, "none" for no
     /// frame, or None to revert to the skin's own per-window mapping.
     SetSkinFrame(Option<String>),
+    /// Per-window frame scale multiplier (live slider); None resets to 1.0x.
+    SetFrameScale(Option<f32>),
     /// Global injury doll image override (pool-relative path); None reverts
     /// to the active skin's doll.
     SetDollImage(Option<String>),
     /// Open the doll calibrator (injury doll windows).
     CalibrateDoll,
+    /// Open the frame calibrator (nine-slice geometry for pool frames).
+    CalibrateFrames,
+    /// Global decorative edge-overlay set (pool `edges/<set>/`); None
+    /// follows the skin, "none" strips edge art.
+    SetEdgeSet(Option<String>),
+    /// Global control-face assignment: a dialog control key rendered with
+    /// a pool frame; None reverts to the skin's `[controls]` art.
+    SetControlFrame {
+        control: String,
+        frame: Option<String>,
+    },
+    /// Open the creature calibrator (creature field windows): anchors,
+    /// footprint, world size, lift — saved to each image's sidecar.
+    CalibrateCreatures,
+    /// Per-window named doll set binding (stored on the shared layout
+    /// def): Some(name) renders `[injury_doll.sets.<name>]` art in this
+    /// window; None reverts to the default doll with condition variants.
+    SetDollSet(Option<String>),
     /// Open the hand-icons editor (hand windows): status-driven icon
     /// states (empty hand, held weapon, prepared spell, ...).
     EditHandIcons,
@@ -89,6 +111,11 @@ pub(super) enum GuiWindowMenuCommand {
     /// Per-window background: pool image path, "none" for no background,
     /// or None to revert to the skin's per-window mapping.
     SetBackground(Option<String>),
+    /// Fit mode for the window's EFFECTIVE background image ("stretch" |
+    /// "contain" | "tile" | "center"; None = the cover default). Saved to
+    /// the image's sidecar — fit is a property of the artwork, so every
+    /// window showing it (and any pack it ships in) follows.
+    SetBackgroundFit(Option<String>),
     /// Per-window title bar height; None reverts to the global setting.
     /// Keeps the menu open like SetTextSize.
     SetTitleBarHeight(Option<f32>),
@@ -104,6 +131,9 @@ pub(super) enum GuiWindowMenuCommand {
     /// Content alignment for the shared layout def ("center", "bottom-left",
     /// ...); None reverts to the default top-left flow.
     SetContentAlign(Option<String>),
+    /// Size role (P-A3): true = Fixed — the window keeps its width/height
+    /// through every proportional rescale (OS resize, zoom, zone squeeze).
+    SetFixedSize(bool),
     /// Lock this window together with another one.
     GroupWith(TabKey),
     /// Remove one specific member from this window's group.
@@ -118,7 +148,10 @@ pub(super) enum GuiWindowMenuCommand {
     /// Group layout: true = side by side, false = stacked.
     SetGroupOrientation(bool),
     /// Move a group member one step up/down in the group's render order.
-    MoveGroupMember { member: TabKey, up: bool },
+    MoveGroupMember {
+        member: TabKey,
+        up: bool,
+    },
     /// Toggle whether a member shares its predecessor's slot (stacking
     /// along the perpendicular axis) instead of opening its own.
     ToggleMemberMerge(TabKey),
@@ -126,15 +159,93 @@ pub(super) enum GuiWindowMenuCommand {
     /// the end of the perpendicular axis (bottom of a column).
     ToggleSlotAnchor(TabKey),
     /// Set a member's relative size weight along the group's stack axis.
-    SetMemberWeight { member: TabKey, weight: f32 },
+    SetMemberWeight {
+        member: TabKey,
+        weight: f32,
+    },
+    // ---- Window/widget config commands (the former Window Editor fields;
+    // see window_config.rs for the views, rendering, and appliers). All
+    // live-apply: the change hits the running window and the layout def
+    // immediately, persisted by the debounced autosave.
+    /// Rename the window (the core/stream title, via `.rename`).
+    Rename(String),
+    /// Per-window custom title-bar text; None/empty = automatic title.
+    SetCustomTitle(Option<String>),
+    /// Replace a text-list window's streams (raw comma-separated ids).
+    SetStreams(String),
+    /// Scrollback size for a text-list window (min 1).
+    SetBufferLines(usize),
+    /// Compact mode (condense known content; plain text windows).
+    SetCompact(bool),
+    /// Per-line timestamps (plain text windows).
+    SetTimestamps {
+        show: bool,
+        at_start: bool,
+    },
+    /// Read lines routed to this window aloud.
+    SetTtsSpeak(bool),
+    /// Countdown/progress feed binding (id, label, color, display flags).
+    SetFeed(super::window_config::FeedConfig),
+    /// ActiveEffects feed category.
+    SetEffectsCategory(String),
+    /// Room window section visibility.
+    SetRoomSections(super::window_config::RoomSections),
+    /// Targets window per-window display options.
+    SetTargetsConfig(super::window_config::TargetsConfig),
+    /// Creature field per-window display options.
+    SetCreatureFieldConfig(super::window_config::CreatureFieldConfig),
+    /// gs4_experience display toggles + bar colors.
+    SetExperienceConfig(super::window_config::ExperienceConfig),
+    /// Encumbrance display toggles.
+    SetMultiAccountConfig(super::window_config::MultiAccountConfig),
+    /// Move one multiaccount card row up or down.
+    MoveMultiAccountRow {
+        row: crate::config::CardRow,
+        up: bool,
+    },
+    SetEncumConfig(super::window_config::EncumConfig),
+    /// MiniVitals bar options (GuiUiSettings.vitals).
+    SetVitals(crate::frontend::gui::persistence::VitalsConfig),
+    /// Remove the window from the layout entirely (confirmed in the menu).
+    DeleteWindow,
+    /// Open the Tab Editor (tabbedtext windows).
+    EditTabs,
+    /// Open the hotbar editor (hotkeybar windows).
+    EditHotbar,
+    /// Open the indicator templates editor (indicator windows).
+    EditIndicators,
+    /// Jump to Settings ▸ Targets (global target_list.* settings).
+    OpenTargetsSettings,
+    /// Return a detached window to its zone (detached menu only).
+    Reattach,
+}
+
+/// Owned bundle for the DETACHED window menu: resolved with `&mut self`
+/// before the child viewport closure runs, consumed by
+/// `render_detached_window_menu` inside it.
+pub(super) struct DetachedWindowMenuData {
+    locked: bool,
+    config: Option<super::window_config::WindowConfigView>,
+    appearance: WindowAppearanceView,
 }
 
 /// Everything the window context menu needs to render, resolved up front so
 /// the menu body stays a static fn.
 struct WindowMenuView<'a> {
     zone: GuiShellZone,
+    /// Rendering inside a detached viewport: the flat actions swap Detach
+    /// for Reattach, and the zone-placement sections (Arrange, Group,
+    /// Send to Back) are omitted — they're meaningless in an OS window.
+    detached: bool,
     /// Position/size lock state, rendered as a checked row.
     locked: bool,
+    /// Window has at least one snap anchor; shows the release row.
+    anchored: bool,
+    /// Size role is Fixed (keeps its size through proportional rescales).
+    fixed_size: bool,
+    /// Window/widget config sections (the former Window Editor fields);
+    /// None when the tab no longer maps to a live window.
+    config: Option<super::window_config::WindowConfigView>,
     appearance: WindowAppearanceView,
     /// None = not grouped; Some(horizontal) = grouped with this orientation.
     group_horizontal: Option<bool>,
@@ -201,15 +312,32 @@ pub(super) struct WindowAppearanceView {
     skin_frames: Vec<String>,
     /// Per-window skin frame override; None follows the skin's mapping.
     skin_frame_override: Option<String>,
+    /// Per-window frame scale multiplier (live slider); None = 1.0x (the
+    /// frame's authored scale). Shown only when a frame is resolved.
+    frame_scale_override: Option<f32>,
     /// Whether the skin resolves a border for this window by default (so
     /// "None" is worth offering even without named frames).
     has_skin_border: bool,
     /// Injury doll widget: offer the pool doll picker + calibrator.
     is_doll: bool,
+    /// Creature field widget: offer the creature calibrator.
+    is_creature_field: bool,
+    /// Pool edge-overlay sets (global pick).
+    edge_sets: Vec<String>,
+    /// Global edge-set selection (None = skin default).
+    edge_set: Option<String>,
+    /// Global control-face assignments (control key -> pool frame stem).
+    control_frames: std::collections::HashMap<String, String>,
     /// Pool doll images as (pool-relative path, display stem, thumbnail).
     doll_images: Vec<(String, String, Option<(egui::TextureId, egui::Vec2)>)>,
     /// Global doll override (pool-relative path); None = skin default.
     doll_override: Option<String>,
+    /// Named doll sets the active skin offers (`[injury_doll.sets.*]` plus
+    /// variant names); empty hides the per-window set picker.
+    doll_sets: Vec<String>,
+    /// THIS window's named-set binding (layout def `doll_set`); None =
+    /// default doll.
+    doll_set_binding: Option<String>,
     /// Grayscale doll art toggle (global).
     doll_grayscale: bool,
     /// Compass widget: offer the pool compass-set picker.
@@ -234,6 +362,11 @@ pub(super) struct WindowAppearanceView {
     background_override: Option<String>,
     /// Whether the skin resolves a background for this window by default.
     has_skin_background: bool,
+    /// The background image this window actually shows (per-window
+    /// override, else the global default); None hides the fit control.
+    effective_background: Option<String>,
+    /// That image's sidecar-declared fit; None = the cover default.
+    background_fit: Option<crate::config::skins::BackgroundFit>,
     /// Per-window title bar height override; None follows the global.
     title_bar_height_override: Option<f32>,
     /// Global title bar height; 0 = derived from the title font.
@@ -243,8 +376,12 @@ pub(super) struct WindowAppearanceView {
     /// Border fields from the shared layout def; None when the window has
     /// no def (border controls are hidden then).
     border: Option<BorderView>,
-    /// Content alignment from the shared layout def (text-list widgets).
+    /// Content alignment from the shared layout def (text-list widgets;
+    /// active-effects windows apply it to the empty placeholder only).
     content_align: Option<String>,
+    /// Widgets showing the alignment control: text-list ones plus
+    /// active effects.
+    supports_content_align: bool,
 }
 
 /// Snapshot of a layout def's border configuration.
@@ -359,22 +496,113 @@ impl VellumGuiApp {
         }
     }
 
-    fn apply_window_menu_command(
+    /// Whether the window context menu stays open after `command` applies.
+    /// Live-adjustable settings keep it open so their controls stay usable
+    /// across repeated changes; one-shot actions (open/close/move/delete/
+    /// editor launches) dismiss it. Shared by the attached and detached
+    /// menus.
+    /// Whether the context menu stays open after this command applies.
+    /// EXHAUSTIVE on purpose (no wildcard arm): adding a variant must
+    /// declare its menu behavior here or the build fails — a forgotten
+    /// one-shot would otherwise silently leave the menu dangling open.
+    pub(super) fn window_menu_command_keeps_open(command: &GuiWindowMenuCommand) -> bool {
+        use GuiWindowMenuCommand as C;
+        match command {
+            // One-shot actions: the menu closes when they fire. Rename is
+            // here because it can change the tab key the open menu points
+            // at; close rather than dangle.
+            C::Hide
+            | C::Detach
+            | C::Reattach
+            | C::SendToBack
+            | C::StartMove
+            | C::MoveTo(_)
+            | C::GroupWith(_)
+            | C::DissolveGroup
+            | C::OpenMapExplorer
+            | C::CalibrateDoll
+            | C::CalibrateFrames
+            | C::CalibrateCreatures
+            | C::SetEdgeSet(_)
+            | C::SetControlFrame { .. }
+            | C::EditHandIcons
+            | C::EditDashboard
+            | C::EditTabs
+            | C::EditHotbar
+            | C::EditIndicators
+            | C::OpenTargetsSettings
+            | C::DeleteWindow
+            | C::Rename(_) => false,
+            // Live-apply controls: the menu stays up while the user tweaks
+            // (sliders and toggles emit these repeatedly).
+            C::ToggleLock
+            | C::ReleaseAnchors
+            | C::ToggleTitleBar
+            | C::SetTextSize(_)
+            | C::SetWrapText(_)
+            | C::SetFont(_)
+            | C::SetAccent(_)
+            | C::SetCornerRadius(_)
+            | C::SetSkinFrame(_)
+            | C::SetFrameScale(_)
+            | C::SetDollImage(_)
+            | C::SetDollSet(_)
+            | C::SetDollGrayscale(_)
+            | C::SetCompassSet(_)
+            | C::SetHandIcon { .. }
+            | C::SetBackground(_)
+            | C::SetBackgroundFit(_)
+            | C::SetTitleBarHeight(_)
+            | C::SetTitleBarAlign(_)
+            | C::SetShowBorder(_)
+            | C::SetBorderStyle(_)
+            | C::SetBorderSides(_)
+            | C::SetContentAlign(_)
+            | C::SetFixedSize(_)
+            | C::UngroupMember(_)
+            | C::SetMapZoom(_)
+            | C::SetGroupOrientation(_)
+            | C::MoveGroupMember { .. }
+            | C::ToggleMemberMerge(_)
+            | C::ToggleSlotAnchor(_)
+            | C::SetMemberWeight { .. }
+            | C::SetCustomTitle(_)
+            | C::SetStreams(_)
+            | C::SetBufferLines(_)
+            | C::SetCompact(_)
+            | C::SetTimestamps { .. }
+            | C::SetTtsSpeak(_)
+            | C::SetFeed(_)
+            | C::SetEffectsCategory(_)
+            | C::SetRoomSections(_)
+            | C::SetTargetsConfig(_)
+            | C::SetCreatureFieldConfig(_)
+            | C::SetExperienceConfig(_)
+            | C::SetEncumConfig(_)
+            | C::SetMultiAccountConfig(_)
+            | C::MoveMultiAccountRow { .. }
+            | C::SetVitals(_) => true,
+        }
+    }
+
+    /// The background image a window actually shows: its per-window
+    /// override when set, else the global default; the "none" sentinel
+    /// (either level) means no image at all.
+    fn effective_background_path(&self, tab_key: &TabKey) -> Option<String> {
+        self.tab_settings
+            .get(tab_key)
+            .and_then(|settings| settings.background_image.clone())
+            .or_else(|| self.ui_settings.default_background.clone())
+            .filter(|path| !path.eq_ignore_ascii_case("none"))
+    }
+
+    pub(super) fn apply_window_menu_command(
         &mut self,
         ctx: &egui::Context,
         request: &GuiWindowMenuRequest,
         command: GuiWindowMenuCommand,
     ) {
         match command {
-            GuiWindowMenuCommand::Edit => {
-                let window_name = self
-                    .available_tabs
-                    .get(&request.tab_key)
-                    .map(|tab| tab.window_name.clone());
-                if let Some(name) = window_name {
-                    self.open_window_editor(Some(&name));
-                }
-            }
             GuiWindowMenuCommand::Hide => {
                 // Hide IS the Windows-window uncheck (one visibility layer):
                 // core WindowVisibility flips, auto-spawn is suppressed, and
@@ -394,6 +622,7 @@ impl VellumGuiApp {
                 }
             }
             GuiWindowMenuCommand::Detach => self.detach_tab(request.tab_key.clone()),
+            GuiWindowMenuCommand::Reattach => self.reattach_tab(request.tab_key.clone()),
             GuiWindowMenuCommand::SendToBack => {
                 self.send_window_to_back(ctx, &request.tab_key);
             }
@@ -427,6 +656,18 @@ impl VellumGuiApp {
                         .add_system_message("This window has no layout entry to lock.");
                 }
             }
+            GuiWindowMenuCommand::ReleaseAnchors => {
+                self.release_window_anchors(&request.tab_key, request.zone);
+            }
+            GuiWindowMenuCommand::SetFixedSize(fixed) => {
+                if fixed {
+                    self.window_size_roles
+                        .insert(request.tab_key.clone(), super::dock::SizeRole::Fixed);
+                } else {
+                    self.window_size_roles.remove(&request.tab_key);
+                }
+                self.layout_dirty = true;
+            }
             GuiWindowMenuCommand::EditHandIcons => {
                 if let Some(name) = self
                     .available_tabs
@@ -446,6 +687,10 @@ impl VellumGuiApp {
                 }
             }
             GuiWindowMenuCommand::StartMove => {
+                // A move is a deliberate re-place: suspend any anchors
+                // (commit-on-detach inside) so the preview follows the
+                // pointer on every axis; Esc restores them.
+                let original_anchors = self.release_window_anchors(&request.tab_key, request.zone);
                 // Windows that were never repositioned have no stored rect;
                 // seed it from where the window actually rendered.
                 self.main_window_rects
@@ -454,6 +699,7 @@ impl VellumGuiApp {
                 self.window_move_state = Some(GuiWindowMoveState {
                     tab_key: request.tab_key.clone(),
                     original_rect: self.main_window_rects.get(&request.tab_key).copied(),
+                    original_anchors,
                     just_started: true,
                 });
             }
@@ -469,12 +715,19 @@ impl VellumGuiApp {
             | GuiWindowMenuCommand::SetAccent(_)
             | GuiWindowMenuCommand::SetCornerRadius(_)
             | GuiWindowMenuCommand::SetSkinFrame(_)
+            | GuiWindowMenuCommand::SetFrameScale(_)
             | GuiWindowMenuCommand::SetDollImage(_)
+            | GuiWindowMenuCommand::SetDollSet(_)
             | GuiWindowMenuCommand::CalibrateDoll
+            | GuiWindowMenuCommand::CalibrateFrames
+            | GuiWindowMenuCommand::CalibrateCreatures
+            | GuiWindowMenuCommand::SetEdgeSet(_)
+            | GuiWindowMenuCommand::SetControlFrame { .. }
             | GuiWindowMenuCommand::SetDollGrayscale(_)
             | GuiWindowMenuCommand::SetCompassSet(_)
             | GuiWindowMenuCommand::SetHandIcon { .. }
             | GuiWindowMenuCommand::SetBackground(_)
+            | GuiWindowMenuCommand::SetBackgroundFit(_)
             | GuiWindowMenuCommand::SetTitleBarHeight(_)
             | GuiWindowMenuCommand::SetTitleBarAlign(_)
             | GuiWindowMenuCommand::SetShowBorder(_)
@@ -553,15 +806,48 @@ impl VellumGuiApp {
                     .iter_mut()
                     .find(|group| group.members.contains(&member))
                 {
-                    if let Some(index) =
-                        group.end_anchored.iter().position(|key| *key == member)
-                    {
+                    if let Some(index) = group.end_anchored.iter().position(|key| *key == member) {
                         group.end_anchored.remove(index);
                     } else {
                         group.end_anchored.push(member);
                     }
                     self.layout_dirty = true;
                 }
+            }
+            GuiWindowMenuCommand::Rename(_)
+            | GuiWindowMenuCommand::SetCustomTitle(_)
+            | GuiWindowMenuCommand::SetStreams(_)
+            | GuiWindowMenuCommand::SetBufferLines(_)
+            | GuiWindowMenuCommand::SetCompact(_)
+            | GuiWindowMenuCommand::SetTimestamps { .. }
+            | GuiWindowMenuCommand::SetTtsSpeak(_)
+            | GuiWindowMenuCommand::SetFeed(_)
+            | GuiWindowMenuCommand::SetEffectsCategory(_)
+            | GuiWindowMenuCommand::SetRoomSections(_)
+            | GuiWindowMenuCommand::SetTargetsConfig(_)
+            | GuiWindowMenuCommand::SetCreatureFieldConfig(_)
+            | GuiWindowMenuCommand::SetExperienceConfig(_)
+            | GuiWindowMenuCommand::SetEncumConfig(_)
+            | GuiWindowMenuCommand::SetMultiAccountConfig(_)
+            | GuiWindowMenuCommand::MoveMultiAccountRow { .. }
+            | GuiWindowMenuCommand::SetVitals(_)
+            | GuiWindowMenuCommand::DeleteWindow => {
+                let tab_key = request.tab_key.clone();
+                self.apply_window_config_command(&tab_key, command);
+            }
+            GuiWindowMenuCommand::EditTabs => {
+                if let Some(name) = self
+                    .available_tabs
+                    .get(&request.tab_key)
+                    .map(|tab| tab.window_name.clone())
+                {
+                    self.open_tab_editor(name);
+                }
+            }
+            GuiWindowMenuCommand::EditHotbar => self.open_hotbar_editor(),
+            GuiWindowMenuCommand::EditIndicators => self.open_indicator_templates_editor(),
+            GuiWindowMenuCommand::OpenTargetsSettings => {
+                self.open_settings_editor_at("Targets");
             }
             GuiWindowMenuCommand::SetMemberWeight { member, weight } => {
                 if let Some(group) = self
@@ -628,8 +914,7 @@ impl VellumGuiApp {
                 self.tab_settings
                     .entry(tab_key.clone())
                     .or_default()
-                    .accent_color =
-                    color.map(|[r, g, b]| format!("#{:02x}{:02x}{:02x}", r, g, b));
+                    .accent_color = color.map(|[r, g, b]| format!("#{:02x}{:02x}{:02x}", r, g, b));
                 self.layout_dirty = true;
             }
             GuiWindowMenuCommand::SetCornerRadius(radius) => {
@@ -646,11 +931,53 @@ impl VellumGuiApp {
                     .skin_frame = frame;
                 self.layout_dirty = true;
             }
+            GuiWindowMenuCommand::SetFrameScale(scale) => {
+                self.tab_settings
+                    .entry(tab_key.clone())
+                    .or_default()
+                    .frame_scale = scale;
+                self.layout_dirty = true;
+            }
             GuiWindowMenuCommand::SetDollImage(image) => {
                 self.set_doll_image(image);
             }
             GuiWindowMenuCommand::CalibrateDoll => {
                 self.open_doll_calibration();
+            }
+            GuiWindowMenuCommand::CalibrateFrames => {
+                let current = self
+                    .tab_settings
+                    .get(tab_key)
+                    .and_then(|settings| settings.skin_frame.clone());
+                self.open_frame_calibration(current);
+            }
+            GuiWindowMenuCommand::CalibrateCreatures => {
+                self.open_creature_calibration();
+            }
+            GuiWindowMenuCommand::SetEdgeSet(set) => {
+                self.ui_settings.edge_set = set;
+                self.layout_dirty = true;
+                self.sync_appearance_from_ui_settings();
+            }
+            GuiWindowMenuCommand::SetControlFrame { control, frame } => {
+                let key = control.to_ascii_lowercase();
+                match frame {
+                    Some(stem) => {
+                        self.ui_settings.control_frames.insert(key, stem);
+                    }
+                    None => {
+                        self.ui_settings.control_frames.remove(&key);
+                    }
+                }
+                self.layout_dirty = true;
+                self.sync_appearance_from_ui_settings();
+            }
+            GuiWindowMenuCommand::SetDollSet(set) => {
+                self.with_layout_def_for_tab(tab_key, |def| {
+                    if let crate::config::WindowDef::InjuryDoll { data, .. } = def {
+                        data.doll_set = set;
+                    }
+                });
             }
             GuiWindowMenuCommand::SetDollGrayscale(gray) => {
                 self.ui_settings.doll_grayscale = gray;
@@ -680,6 +1007,30 @@ impl VellumGuiApp {
                     .or_default()
                     .background_image = background;
                 self.layout_dirty = true;
+            }
+            GuiWindowMenuCommand::SetBackgroundFit(fit) => {
+                if let Some(path) = self.effective_background_path(tab_key) {
+                    let root =
+                        crate::config::Config::global_images_dir().unwrap_or_default();
+                    let abs = crate::config::skins::resolve_image_path(&root, &path);
+                    // Rewrite only the fit; a pack-authored tile scale (or
+                    // any other sidecar content) survives untouched.
+                    let mut sidecar = crate::config::pool::read_sidecar::<
+                        crate::config::pool::BackgroundSidecar,
+                    >(&abs)
+                    .unwrap_or_default();
+                    sidecar.fit = fit;
+                    if let Err(err) =
+                        crate::config::pool::write_background_sidecar(&abs, &sidecar)
+                    {
+                        tracing::warn!(
+                            "cannot write background sidecar for '{path}': {err}"
+                        );
+                    }
+                    // Fit lives in the image's sidecar, not the appearance
+                    // state; force a reload pass so it re-reads.
+                    self.skin_state.force_reload();
+                }
             }
             GuiWindowMenuCommand::SetTitleBarHeight(height) => {
                 self.tab_settings
@@ -721,9 +1072,7 @@ impl VellumGuiApp {
                     .get(tab_key)
                     .map(|tab| tab.window_name.clone())
                 {
-                    if let Some(window) =
-                        self.app_core.ui_state.windows.get_mut(&window_name)
-                    {
+                    if let Some(window) = self.app_core.ui_state.windows.get_mut(&window_name) {
                         window.content_align = align;
                     }
                 }
@@ -767,6 +1116,11 @@ impl VellumGuiApp {
                     | WidgetType::Container
             )
         );
+        // Active-effects windows honor content alignment too — for the
+        // "No active X." placeholder only, never the bars — so they get
+        // the alignment control without the wrap toggle.
+        let supports_content_align =
+            supports_wrap || widget_type == Some(WidgetType::ActiveEffects);
         let is_doll = widget_type == Some(WidgetType::InjuryDoll);
         // Pool scan only for doll windows — no disk walk for every menu.
         let doll_images = if is_doll {
@@ -774,7 +1128,7 @@ impl VellumGuiApp {
                 .iter()
                 .map(|image| {
                     let thumb = self.skin_state.thumbnail(ctx, &image.pool_path);
-                    (image.pool_path.clone(), image.stem().to_string(), thumb)
+                    (image.pool_path.clone(), image.display_label(), thumb)
                 })
                 .collect()
         } else {
@@ -807,7 +1161,7 @@ impl VellumGuiApp {
                 .iter()
                 .map(|image| {
                     let thumb = self.skin_state.thumbnail(ctx, &image.pool_path);
-                    (image.pool_path.clone(), image.stem().to_string(), thumb)
+                    (image.pool_path.clone(), image.display_label(), thumb)
                 })
                 .collect()
         } else {
@@ -818,6 +1172,7 @@ impl VellumGuiApp {
             text_size_override: self.text_size_override_for_tab(tab_key),
             global_text_size: self.ui_settings.text_size,
             supports_wrap,
+            supports_content_align,
             is_map: widget_type == Some(WidgetType::Map),
             map_zoom: self
                 .tab_settings
@@ -833,29 +1188,45 @@ impl VellumGuiApp {
                 .tab_settings
                 .get(tab_key)
                 .and_then(|settings| settings.skin_frame.clone()),
-            has_skin_border: self
-                .available_tabs
+            frame_scale_override: self
+                .tab_settings
                 .get(tab_key)
-                .and_then(|tab| self.skin_state.border_for(&tab.window_name))
-                .is_some(),
+                .and_then(|settings| settings.frame_scale),
+            has_skin_border: self.skin_border_for_tab(tab_key).is_some(),
             is_doll,
+            is_creature_field: widget_type == Some(WidgetType::CreatureField),
+            edge_sets: crate::config::pool::set_names("edges"),
+            edge_set: self.ui_settings.edge_set.clone(),
+            control_frames: self.ui_settings.control_frames.clone(),
             doll_images,
             doll_override: self.ui_settings.doll_image.clone(),
+            doll_sets: if is_doll {
+                self.skin_state
+                    .widget_art()
+                    .map(|art| art.doll_set_names())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
+            doll_set_binding: self.layout_def_for_tab(tab_key).and_then(|def| match def {
+                crate::config::WindowDef::InjuryDoll { data, .. } => data.doll_set.clone(),
+                _ => None,
+            }),
             doll_grayscale: self.ui_settings.doll_grayscale,
             is_compass,
             is_dashboard: widget_type == Some(WidgetType::Dashboard),
             compass_sets,
             compass_override: self.ui_settings.compass_set.clone(),
-            hand_icon_override: hand_id.as_ref().and_then(|id| {
-                self.ui_settings.status_icons.overrides.get(id).cloned()
-            }),
+            hand_icon_override: hand_id
+                .as_ref()
+                .and_then(|id| self.ui_settings.status_icons.overrides.get(id).cloned()),
             hand_id,
             hand_images,
             background_images: crate::config::pool::list_category("backgrounds")
                 .iter()
                 .map(|image| {
                     let thumb = self.skin_state.thumbnail(ctx, &image.pool_path);
-                    (image.pool_path.clone(), image.stem().to_string(), thumb)
+                    (image.pool_path.clone(), image.display_label(), thumb)
                 })
                 .collect(),
             background_override: self
@@ -863,10 +1234,13 @@ impl VellumGuiApp {
                 .get(tab_key)
                 .and_then(|settings| settings.background_image.clone()),
             has_skin_background: self
-                .available_tabs
-                .get(tab_key)
-                .and_then(|tab| self.skin_state.background_for(&tab.window_name))
+                .widget_render_settings(tab_key)
+                .background
                 .is_some(),
+            background_fit: self
+                .effective_background_path(tab_key)
+                .and_then(|path| self.skin_state.pool_background_fit(&path)),
+            effective_background: self.effective_background_path(tab_key),
             title_bar_height_override: self
                 .tab_settings
                 .get(tab_key)
@@ -894,6 +1268,14 @@ impl VellumGuiApp {
         let Some(request) = self.window_context_menu.clone() else {
             return;
         };
+
+        // Fresh menu, fresh Delete confirmation — a dismissed menu must
+        // never reopen with the destructive second step pre-armed.
+        if self.window_context_menu_just_opened {
+            if let Some(tab) = self.available_tabs.get(&request.tab_key) {
+                Self::disarm_window_delete(ctx, &tab.window_name.clone());
+            }
+        }
 
         let detached_tabs = self.detached_tab_keys();
         let mut group_candidates: Vec<(TabKey, String)> = self
@@ -933,7 +1315,15 @@ impl VellumGuiApp {
             .unwrap_or_default();
         let view = WindowMenuView {
             zone: request.zone,
+            detached: false,
             locked: self.window_locked(&request.tab_key),
+            anchored: self
+                .window_anchors
+                .get(&request.tab_key)
+                .is_some_and(|anchors| !anchors.is_free()),
+            fixed_size: self.window_size_roles.get(&request.tab_key).copied()
+                == Some(super::dock::SizeRole::Fixed),
+            config: self.window_config_view_for_tab(&request.tab_key),
             appearance: self.appearance_view_for_tab(ctx, &request.tab_key),
             group_horizontal: self
                 .group_for_tab(&request.tab_key)
@@ -958,36 +1348,7 @@ impl VellumGuiApp {
             });
 
         if let Some(command) = selected_command {
-            // Live-adjustable settings keep the menu open so their controls
-            // stay usable across repeated changes.
-            let keep_open = matches!(
-                command,
-                GuiWindowMenuCommand::SetTextSize(_)
-                    | GuiWindowMenuCommand::SetMapZoom(_)
-                    | GuiWindowMenuCommand::SetWrapText(_)
-                    | GuiWindowMenuCommand::SetAccent(_)
-                    | GuiWindowMenuCommand::ToggleTitleBar
-                    | GuiWindowMenuCommand::SetGroupOrientation(_)
-                    | GuiWindowMenuCommand::MoveGroupMember { .. }
-                    | GuiWindowMenuCommand::UngroupMember(_)
-                    | GuiWindowMenuCommand::ToggleMemberMerge(_)
-                    | GuiWindowMenuCommand::ToggleSlotAnchor(_)
-                    | GuiWindowMenuCommand::SetMemberWeight { .. }
-                    | GuiWindowMenuCommand::SetCornerRadius(_)
-                    | GuiWindowMenuCommand::SetSkinFrame(_)
-                    | GuiWindowMenuCommand::SetDollImage(_)
-                    | GuiWindowMenuCommand::SetDollGrayscale(_)
-                    | GuiWindowMenuCommand::SetCompassSet(_)
-                    | GuiWindowMenuCommand::SetHandIcon { .. }
-                    | GuiWindowMenuCommand::SetBackground(_)
-                    | GuiWindowMenuCommand::SetTitleBarHeight(_)
-                    | GuiWindowMenuCommand::SetTitleBarAlign(_)
-                    | GuiWindowMenuCommand::SetShowBorder(_)
-                    | GuiWindowMenuCommand::SetBorderStyle(_)
-                    | GuiWindowMenuCommand::SetBorderSides(_)
-                    | GuiWindowMenuCommand::SetContentAlign(_)
-                    | GuiWindowMenuCommand::SetFont(_)
-            );
+            let keep_open = Self::window_menu_command_keeps_open(&command);
             self.apply_window_menu_command(ctx, &request, command);
             if !keep_open {
                 self.window_context_menu = None;
@@ -1044,21 +1405,18 @@ impl VellumGuiApp {
                     // Flat full-width rows like the settings window, not
                     // framed buttons; the keyboard cursor uses the same
                     // selection highlight as everywhere else.
-                    ui.with_layout(
-                        egui::Layout::top_down_justified(egui::Align::Min),
-                        |ui| {
-                            for (index, item) in menu.get_items().iter().enumerate() {
-                                let selected = keyboard_active && index == selected_index;
-                                let row = egui::Button::selectable(selected, item.text.as_str());
-                                let response = ui
-                                    .add_enabled(!item.disabled, row)
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if response.clicked() {
-                                    clicked_command = Some(item.command.clone());
-                                }
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                        for (index, item) in menu.get_items().iter().enumerate() {
+                            let selected = keyboard_active && index == selected_index;
+                            let row = egui::Button::selectable(selected, item.text.as_str());
+                            let response = ui
+                                .add_enabled(!item.disabled, row)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if response.clicked() {
+                                clicked_command = Some(item.command.clone());
                             }
-                        },
-                    );
+                        }
+                    });
                 });
             });
         let layer_rect = area_response.response.rect;
@@ -1147,15 +1505,14 @@ impl VellumGuiApp {
     /// TOML cell layouts, which don't apply here, so this lists the GUI's
     /// JSON checkpoints from the same shared ~/.vellum-fe/layouts/ pool.
     fn build_gui_layouts_submenu(&self) -> Vec<crate::data::ui_state::PopupMenuItem> {
-        let mut items: Vec<crate::data::ui_state::PopupMenuItem> =
-            list_named_layouts()
-                .into_iter()
-                .map(|name| crate::data::ui_state::PopupMenuItem {
-                    text: name.clone(),
-                    command: format!("action:layout:load:{}", name),
-                    disabled: false,
-                })
-                .collect();
+        let mut items: Vec<crate::data::ui_state::PopupMenuItem> = list_named_layouts()
+            .into_iter()
+            .map(|name| crate::data::ui_state::PopupMenuItem {
+                text: name.clone(),
+                command: format!("action:layout:load:{}", name),
+                disabled: false,
+            })
+            .collect();
         if items.is_empty() {
             items.push(crate::data::ui_state::PopupMenuItem {
                 text: "No layouts found (.savelayout <name>)".to_string(),
@@ -1259,7 +1616,7 @@ impl VellumGuiApp {
         }
 
         if command == "__SUBMENU_INDICATORS" {
-            let templates = crate::config::Config::get_addable_templates_by_category(
+            let templates = crate::core::local_catalog::addable_by_category(
                 &self.app_core.layout,
                 self.app_core.game_type(),
             )
@@ -1287,11 +1644,11 @@ impl VellumGuiApp {
             // "Custom (blank)" menu items carry a widget type, not a template
             // name. Route to the matching `*_custom` blank template — its
             // add path drops the user into the window editor to configure it.
-            let template = crate::config::Config::list_window_templates()
+            let template = crate::core::local_catalog::all_seed_keys()
                 .into_iter()
                 .find(|name| {
                     name.ends_with("_custom")
-                        && crate::config::Config::get_window_template(name)
+                        && crate::core::local_catalog::seed(name)
                             .is_some_and(|t| t.widget_type().eq_ignore_ascii_case(widget_type))
                 });
             match template {
@@ -1317,8 +1674,10 @@ impl VellumGuiApp {
 
         // Internal (double-underscore) menu commands must never reach the server.
         if command.starts_with("__") {
-            self.app_core
-                .add_system_message(&format!("GUI menu command not implemented yet: {}", command));
+            self.app_core.add_system_message(&format!(
+                "GUI menu command not implemented yet: {}",
+                command
+            ));
             self.close_menus_restore();
             return;
         }
@@ -1444,117 +1803,186 @@ impl VellumGuiApp {
                 return;
             }
         }
-        let (clicked_command, should_close) =
-            Self::render_popup_menu_layers(ctx, &self.app_core);
+        let (clicked_command, should_close) = Self::render_popup_menu_layers(ctx, &self.app_core);
         self.apply_popup_menu_layer_result(clicked_command, should_close);
+    }
+
+    /// Resolve everything the DETACHED window menu needs, before the child
+    /// viewport closure runs (view building needs `&mut self`, which the
+    /// closure can't have — it only borrows `AppCore`).
+    pub(super) fn detached_window_menu_data(
+        &mut self,
+        ctx: &egui::Context,
+        tab_key: &TabKey,
+    ) -> DetachedWindowMenuData {
+        DetachedWindowMenuData {
+            locked: self.window_locked(tab_key),
+            config: self.window_config_view_for_tab(tab_key),
+            appearance: self.appearance_view_for_tab(ctx, tab_key),
+        }
+    }
+
+    /// Render the full sectioned window menu inside a detached viewport.
+    /// Same body as the attached menu with the zone-placement parts
+    /// (Arrange, Group, Send to Back) swapped out and Detach replaced by
+    /// Reattach.
+    pub(super) fn render_detached_window_menu(
+        ui: &mut egui::Ui,
+        data: DetachedWindowMenuData,
+    ) -> Option<GuiWindowMenuCommand> {
+        let view = WindowMenuView {
+            // Zone is only read by zone-gated rows, all skipped when
+            // detached; Center is an inert placeholder.
+            zone: GuiShellZone::Center,
+            detached: true,
+            locked: data.locked,
+            anchored: false,
+            fixed_size: false,
+            config: data.config,
+            appearance: data.appearance,
+            group_horizontal: None,
+            group_members: &[],
+            group_merged: &[],
+            group_end_anchored: &[],
+            group_weights: &[],
+            group_candidates: &[],
+        };
+        Self::render_window_context_menu(ui, &view)
     }
 
     fn render_window_context_menu(
         ui: &mut egui::Ui,
         view: &WindowMenuView<'_>,
     ) -> Option<GuiWindowMenuCommand> {
-        // Action rows are flat selectable labels (hover highlight only);
-        // framed buttons read as noisy chips here.
-        if ui.selectable_label(false, "Edit Window…").clicked() {
-            return Some(GuiWindowMenuCommand::Edit);
-        }
-        // Widget tools sit next to Edit: they open something, unlike the
-        // settings grouped under Appearance.
-        if view.appearance.is_map
-            && ui.selectable_label(false, "Open Map Explorer").clicked()
-        {
-            return Some(GuiWindowMenuCommand::OpenMapExplorer);
-        }
-        if view.appearance.is_doll
-            && ui.selectable_label(false, "Calibrate doll…").clicked()
-        {
-            return Some(GuiWindowMenuCommand::CalibrateDoll);
-        }
-        if view.appearance.is_dashboard
-            && ui
-                .selectable_label(false, "Edit dashboard…")
-                .on_hover_text("Which statuses to show, plus layout and spacing")
-                .clicked()
-        {
-            return Some(GuiWindowMenuCommand::EditDashboard);
-        }
-        if view.appearance.hand_id.is_some()
-            && ui
-                .selectable_label(false, "Hand icons…")
-                .on_hover_text(
-                    "Status-driven icons: empty hand, held weapon, prepared spell, ...",
-                )
-                .clicked()
-        {
-            return Some(GuiWindowMenuCommand::EditHandIcons);
-        }
+        // Flat quick actions: the genuine one-click operations. Action rows
+        // are flat selectable labels (hover highlight only); framed buttons
+        // read as noisy chips here.
         if ui.selectable_label(false, "Hide").clicked() {
             return Some(GuiWindowMenuCommand::Hide);
         }
-        if ui.selectable_label(false, "Detach").clicked() {
+        if view.detached {
+            if ui
+                .selectable_label(false, "Reattach")
+                .on_hover_text("Return this window to its zone in the main window")
+                .clicked()
+            {
+                return Some(GuiWindowMenuCommand::Reattach);
+            }
+        } else if ui.selectable_label(false, "Detach").clicked() {
             return Some(GuiWindowMenuCommand::Detach);
         }
         // Stacking matters wherever windows float freely and can overlap —
-        // every zone except the packed sidebars.
-        if matches!(
-            view.zone,
-            GuiShellZone::Center | GuiShellZone::Header | GuiShellZone::Footer
-        ) && ui
-            .selectable_label(false, "Send to Back")
-            .on_hover_text("Drop this window behind any it overlaps")
-            .clicked()
+        // every zone except the packed sidebars (and never in an OS window).
+        if !view.detached
+            && matches!(
+                view.zone,
+                GuiShellZone::Center | GuiShellZone::Header | GuiShellZone::Footer
+            )
+            && ui
+                .selectable_label(false, "Send to Back")
+                .on_hover_text("Drop this window behind any it overlaps")
+                .clicked()
         {
             return Some(GuiWindowMenuCommand::SendToBack);
-        }
-        if ui
-            .selectable_label(
-                view.locked,
-                if view.locked { "Unlock Window" } else { "Lock Window" },
-            )
-            .on_hover_text(
-                "Locked windows ignore dragging and resizing. \
-                 Arrange ▸ Move Window still works deliberately.",
-            )
-            .clicked()
-        {
-            return Some(GuiWindowMenuCommand::ToggleLock);
         }
         ui.separator();
         // Everything below folds into sections so the menu opens short.
         // Commands are collected instead of returned early so the layout
         // stays stable while a slider or palette inside a section is in use.
         let mut command = None;
-        ui.collapsing("Arrange", |ui| {
-            if ui.selectable_label(false, "Move Window").clicked() {
-                command = Some(GuiWindowMenuCommand::StartMove);
-            }
-            ui.label("Move to");
-            for target in GuiShellZone::all() {
-                let is_current = target == view.zone;
-                let label = if is_current {
-                    format!("{} (current)", target.label())
-                } else {
-                    target.label().to_string()
-                };
-                if ui.selectable_label(is_current, label).clicked() {
-                    command = Some(GuiWindowMenuCommand::MoveTo(target));
+        if let Some(config) = &view.config {
+            ui.collapsing("Window", |ui| {
+                if let Some(window_command) = Self::render_window_section(ui, config, view.locked) {
+                    command = Some(window_command);
                 }
+            });
+            // Widget-specific section, named for the widget: config rows
+            // (feed ids, display toggles, editor links) plus the widget's
+            // appearance controls (art pickers, map zoom).
+            if let Some(label) = config.widget_label {
+                ui.collapsing(label, |ui| {
+                    if let Some(widget_command) = Self::render_widget_config_controls(ui, config) {
+                        command = Some(widget_command);
+                    }
+                    if let Some(widget_command) =
+                        Self::render_widget_appearance_controls(ui, &view.appearance)
+                    {
+                        command = Some(widget_command);
+                    }
+                });
             }
-        });
+        }
+        if !view.detached {
+            ui.collapsing("Arrange", |ui| {
+                if ui.selectable_label(false, "Move Window").clicked() {
+                    command = Some(GuiWindowMenuCommand::StartMove);
+                }
+                ui.label("Move to");
+                for target in GuiShellZone::all() {
+                    let is_current = target == view.zone;
+                    let label = if is_current {
+                        format!("{} (current)", target.label())
+                    } else {
+                        target.label().to_string()
+                    };
+                    if ui.selectable_label(is_current, label).clicked() {
+                        command = Some(GuiWindowMenuCommand::MoveTo(target));
+                    }
+                }
+                // Always visible so users can SEE whether anchors exist; a
+                // hidden row read as "there's no remove-anchor option" when a
+                // window misbehaved for unrelated reasons.
+                let release = ui.add_enabled(
+                    view.anchored,
+                    egui::Button::selectable(false, "Release Anchors"),
+                );
+                let release = if view.anchored {
+                    release.on_hover_text(
+                        "Forget this window's snap anchors. It stays exactly \
+                     where it is and stops following the pane edges. \
+                     (Dragging it away from a snap does the same thing.)",
+                    )
+                } else {
+                    release.on_disabled_hover_text(
+                        "No snap anchors on this window. Anchors form when a \
+                     snapped drop shows a guide line; they make the window \
+                     follow the edge it snapped to.",
+                    )
+                };
+                if release.clicked() {
+                    command = Some(GuiWindowMenuCommand::ReleaseAnchors);
+                }
+                ui.collapsing("Advanced", |ui| {
+                    let mut fixed = view.fixed_size;
+                    if ui
+                        .checkbox(&mut fixed, "Fixed size")
+                        .on_hover_text(
+                            "Keep this window's exact width and height when the app \
+                         window resizes, zooms, or a zone squeezes the layout — \
+                         only its position adapts. Good for HUD widgets like the \
+                         compass or hands.",
+                        )
+                        .changed()
+                    {
+                        command = Some(GuiWindowMenuCommand::SetFixedSize(fixed));
+                    }
+                });
+            });
+        }
         ui.collapsing("Appearance", |ui| {
             if let Some(appearance) = Self::render_appearance_controls(ui, &view.appearance) {
                 command = Some(appearance);
             }
         });
-        if view.group_horizontal.is_some() || !view.group_candidates.is_empty() {
+        if !view.detached && (view.group_horizontal.is_some() || !view.group_candidates.is_empty())
+        {
             ui.collapsing("Group", |ui| {
                 if let Some(horizontal) = view.group_horizontal {
                     ui.horizontal(|ui| {
                         if ui.selectable_label(!horizontal, "Stacked").clicked() && horizontal {
                             command = Some(GuiWindowMenuCommand::SetGroupOrientation(false));
                         }
-                        if ui.selectable_label(horizontal, "Side by side").clicked()
-                            && !horizontal
+                        if ui.selectable_label(horizontal, "Side by side").clicked() && !horizontal
                         {
                             command = Some(GuiWindowMenuCommand::SetGroupOrientation(true));
                         }
@@ -1607,9 +2035,9 @@ impl VellumGuiApp {
                                     };
                                     let mut flag = merged;
                                     if ui.checkbox(&mut flag, label).changed() {
-                                        command = Some(
-                                            GuiWindowMenuCommand::ToggleMemberMerge(key.clone()),
-                                        );
+                                        command = Some(GuiWindowMenuCommand::ToggleMemberMerge(
+                                            key.clone(),
+                                        ));
                                     }
                                 }
                                 if horizontal && !merged {
@@ -1622,9 +2050,9 @@ impl VellumGuiApp {
                                         )
                                         .changed()
                                     {
-                                        command = Some(
-                                            GuiWindowMenuCommand::ToggleSlotAnchor(key.clone()),
-                                        );
+                                        command = Some(GuiWindowMenuCommand::ToggleSlotAnchor(
+                                            key.clone(),
+                                        ));
                                     }
                                 }
                                 // Relative size weight along the stack axis:
@@ -1696,20 +2124,58 @@ impl VellumGuiApp {
         command
     }
 
-    /// Per-window appearance controls: widget-specific settings first (map
-    /// zoom, doll, compass, hand icon), then Text / Title bar / Frame
-    /// subsections. The context menu is their only home (attached and
-    /// detached windows both route here). Returns a command to run through
-    /// `apply_appearance_command`; live controls (sliders, swatches) emit
-    /// one every frame their value changes.
-    pub(super) fn render_appearance_controls(
+    /// Widget-specific appearance controls (map zoom + explorer, doll art +
+    /// calibrator, compass art, hand icons, dashboard editor). Rendered
+    /// inside the widget section of the context menu, next to the widget's
+    /// config rows from `render_widget_config_controls`.
+    pub(super) fn render_widget_appearance_controls(
         ui: &mut egui::Ui,
         view: &WindowAppearanceView,
     ) -> Option<GuiWindowMenuCommand> {
         let mut command = None;
-        // Widget-specific settings surface first — for a map or doll window
-        // they are the reason the menu was opened. General settings follow,
-        // grouped into Text / Title bar / Frame subsections.
+        if view.is_map && ui.selectable_label(false, "Open Map Explorer").clicked() {
+            command = Some(GuiWindowMenuCommand::OpenMapExplorer);
+        }
+        if view.is_doll && ui.selectable_label(false, "Calibrate doll…").clicked() {
+            command = Some(GuiWindowMenuCommand::CalibrateDoll);
+        }
+        if view.is_creature_field
+            && ui
+                .selectable_label(false, "Calibrate creatures…")
+                .on_hover_text(
+                    "Anchors, footprint, world size and lift for pool creature art — \
+                     saved to each image's sidecar",
+                )
+                .clicked()
+        {
+            command = Some(GuiWindowMenuCommand::CalibrateCreatures);
+        }
+        if ui
+            .selectable_label(false, "Calibrate frames…")
+            .on_hover_text(
+                "Nine-slice geometry for pool frame images; uncalibrated frames \
+                 don't appear in the frame picker until saved here",
+            )
+            .clicked()
+        {
+            command = Some(GuiWindowMenuCommand::CalibrateFrames);
+        }
+        if view.is_dashboard
+            && ui
+                .selectable_label(false, "Edit dashboard…")
+                .on_hover_text("Which statuses to show, plus layout and spacing")
+                .clicked()
+        {
+            command = Some(GuiWindowMenuCommand::EditDashboard);
+        }
+        if view.hand_id.is_some()
+            && ui
+                .selectable_label(false, "Hand icons…")
+                .on_hover_text("Status-driven icons: empty hand, held weapon, prepared spell, ...")
+                .clicked()
+        {
+            command = Some(GuiWindowMenuCommand::EditHandIcons);
+        }
         if view.is_map {
             let mut has_override = view.map_zoom.is_some();
             if ui.checkbox(&mut has_override, "Custom map zoom").changed() {
@@ -1759,9 +2225,8 @@ impl VellumGuiApp {
                             .on_hover_text("No doll art; draw the built-in vector body")
                             .clicked()
                         {
-                            command = Some(GuiWindowMenuCommand::SetDollImage(Some(
-                                "none".to_string(),
-                            )));
+                            command =
+                                Some(GuiWindowMenuCommand::SetDollImage(Some("none".to_string())));
                         }
                         for (path, stem, thumb) in &view.doll_images {
                             let selected = view.doll_override.as_deref() == Some(path.as_str());
@@ -1774,6 +2239,80 @@ impl VellumGuiApp {
             });
             if view.doll_images.is_empty() {
                 ui.weak("No dolls in the pool — install some with .jinx list / .jinx install");
+            }
+            // Per-window binding: a skin's named set, or any pool doll by
+            // its path — two doll windows can show two different dolls
+            // with no skin. Also shown when this window carries a
+            // (possibly stale) binding so it can still be cleared.
+            if !view.doll_sets.is_empty()
+                || !view.doll_images.is_empty()
+                || view.doll_set_binding.is_some()
+            {
+                ui.horizontal(|ui| {
+                    ui.label("Doll set");
+                    let selected_label = view.doll_set_binding.as_deref().unwrap_or("Default");
+                    egui::ComboBox::from_id_salt("gui_window_doll_set")
+                        .selected_text(selected_label)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(view.doll_set_binding.is_none(), "Default")
+                                .on_hover_text("The skin's default doll, with condition variants")
+                                .clicked()
+                            {
+                                command = Some(GuiWindowMenuCommand::SetDollSet(None));
+                            }
+                            for name in &view.doll_sets {
+                                let selected = view
+                                    .doll_set_binding
+                                    .as_deref()
+                                    .is_some_and(|bound| bound.eq_ignore_ascii_case(name));
+                                if ui.selectable_label(selected, name).clicked() {
+                                    command =
+                                        Some(GuiWindowMenuCommand::SetDollSet(Some(name.clone())));
+                                }
+                            }
+                            // Pool dolls bind by path — no skin required.
+                            if !view.doll_sets.is_empty() && !view.doll_images.is_empty() {
+                                ui.separator();
+                            }
+                            for (path, stem, _) in &view.doll_images {
+                                let selected = view
+                                    .doll_set_binding
+                                    .as_deref()
+                                    .is_some_and(|bound| bound.eq_ignore_ascii_case(path));
+                                if ui
+                                    .selectable_label(selected, stem)
+                                    .on_hover_text(
+                                        "Pool doll for THIS window only (anchors from its \
+                                         sidecar); the global doll pick above is untouched",
+                                    )
+                                    .clicked()
+                                {
+                                    command =
+                                        Some(GuiWindowMenuCommand::SetDollSet(Some(path.clone())));
+                                }
+                            }
+                            // A binding nothing resolves anymore (deleted
+                            // set or doll): keep it listed so it's visible
+                            // and clearable.
+                            if let Some(bound) = view.doll_set_binding.as_deref() {
+                                let known = view
+                                    .doll_sets
+                                    .iter()
+                                    .any(|name| name.eq_ignore_ascii_case(bound))
+                                    || view
+                                        .doll_images
+                                        .iter()
+                                        .any(|(path, _, _)| path.eq_ignore_ascii_case(bound));
+                                if !known {
+                                    ui.selectable_label(true, bound).on_hover_text(
+                                        "Not resolvable right now — this window shows the \
+                                         default doll until the set or doll exists again",
+                                    );
+                                }
+                            }
+                        });
+                });
             }
             let mut gray = view.doll_grayscale;
             if ui
@@ -1859,10 +2398,8 @@ impl VellumGuiApp {
                                 icon: None,
                             });
                         }
-                        let none_selected = matches!(
-                            &view.hand_icon_override,
-                            Some(crate::data::IconRef::None)
-                        );
+                        let none_selected =
+                            matches!(&view.hand_icon_override, Some(crate::data::IconRef::None));
                         if ui
                             .selectable_label(none_selected, "None")
                             .on_hover_text("No icon art; show the text fallback")
@@ -1882,9 +2419,7 @@ impl VellumGuiApp {
                             if thumbed_row(ui, selected, stem, *thumb) {
                                 command = Some(GuiWindowMenuCommand::SetHandIcon {
                                     hand_id: hand_id.clone(),
-                                    icon: Some(crate::data::IconRef::Image {
-                                        path: path.clone(),
-                                    }),
+                                    icon: Some(crate::data::IconRef::Image { path: path.clone() }),
                                 });
                             }
                         }
@@ -1894,6 +2429,19 @@ impl VellumGuiApp {
                 ui.weak("No hand icons in the pool — install with .jinx");
             }
         }
+        command
+    }
+
+    /// General per-window appearance controls, grouped into Text / Title
+    /// bar / Frame subsections with the rarely-touched knobs under
+    /// Advanced. The context menu is their only home. Returns a command to
+    /// run through `apply_appearance_command`; live controls (sliders,
+    /// swatches) emit one every frame their value changes.
+    pub(super) fn render_appearance_controls(
+        ui: &mut egui::Ui,
+        view: &WindowAppearanceView,
+    ) -> Option<GuiWindowMenuCommand> {
+        let mut command = None;
         ui.collapsing("Text", |ui| {
             ui.collapsing("Font", |ui| {
                 // Filter box: system font lists run to hundreds of families.
@@ -1927,8 +2475,7 @@ impl VellumGuiApp {
                             }
                             let selected = view.current_font.as_deref() == Some(family.as_str());
                             if ui.selectable_label(selected, family).clicked() {
-                                command =
-                                    Some(GuiWindowMenuCommand::SetFont(Some(family.clone())));
+                                command = Some(GuiWindowMenuCommand::SetFont(Some(family.clone())));
                             }
                         }
                     });
@@ -1958,6 +2505,8 @@ impl VellumGuiApp {
                 if ui.checkbox(&mut wrap, "Word wrap").changed() {
                     command = Some(GuiWindowMenuCommand::SetWrapText(wrap));
                 }
+            }
+            if view.supports_content_align {
                 ui.horizontal(|ui| {
                     ui.label("Content alignment");
                     const ALIGNS: [(Option<&str>, &str); 10] = [
@@ -2023,31 +2572,6 @@ impl VellumGuiApp {
                         }
                     });
             });
-            let mut tb_enabled = view.title_bar_height_override.is_some();
-            if ui
-                .checkbox(&mut tb_enabled, "Custom title bar height")
-                .changed()
-            {
-                command = Some(GuiWindowMenuCommand::SetTitleBarHeight(if tb_enabled {
-                    let seed = if view.global_title_bar_height > 0.0 {
-                        view.global_title_bar_height
-                    } else {
-                        18.0
-                    };
-                    Some(view.title_bar_height_override.unwrap_or(seed))
-                } else {
-                    None
-                }));
-            }
-            if let Some(current) = view.title_bar_height_override {
-                let mut value = current;
-                if ui
-                    .add(egui::Slider::new(&mut value, 12.0..=32.0).step_by(1.0))
-                    .changed()
-                {
-                    command = Some(GuiWindowMenuCommand::SetTitleBarHeight(Some(value)));
-                }
-            }
         });
         ui.collapsing("Frame", |ui| {
             if let Some(border) = &view.border {
@@ -2075,43 +2599,11 @@ impl VellumGuiApp {
                         .show_ui(ui, |ui| {
                             for (key, label) in BORDER_STYLES {
                                 if ui.selectable_label(current == key, label).clicked() {
-                                    command = Some(GuiWindowMenuCommand::SetBorderStyle(
-                                        key.to_string(),
-                                    ));
+                                    command =
+                                        Some(GuiWindowMenuCommand::SetBorderStyle(key.to_string()));
                                 }
                             }
                         });
-                    ui.horizontal(|ui| {
-                        let mut sides = border.sides.clone();
-                        let mut changed = false;
-                        changed |= ui.checkbox(&mut sides.top, "Top").changed();
-                        changed |= ui.checkbox(&mut sides.bottom, "Bottom").changed();
-                        changed |= ui.checkbox(&mut sides.left, "Left").changed();
-                        changed |= ui.checkbox(&mut sides.right, "Right").changed();
-                        if changed {
-                            command = Some(GuiWindowMenuCommand::SetBorderSides(sides));
-                        }
-                    });
-                }
-            }
-            let mut radius_enabled = view.corner_radius_override.is_some();
-            if ui
-                .checkbox(&mut radius_enabled, "Custom corner radius")
-                .changed()
-            {
-                command = Some(GuiWindowMenuCommand::SetCornerRadius(if radius_enabled {
-                    Some(view.corner_radius_override.unwrap_or(view.global_corner_radius))
-                } else {
-                    None
-                }));
-            }
-            if let Some(current) = view.corner_radius_override {
-                let mut value = current;
-                if ui
-                    .add(egui::Slider::new(&mut value, 0.0..=12.0).step_by(0.5))
-                    .changed()
-                {
-                    command = Some(GuiWindowMenuCommand::SetCornerRadius(Some(value)));
                 }
             }
             ui.label("Accent color");
@@ -2121,8 +2613,7 @@ impl VellumGuiApp {
                     let selected = view.accent_color == Some(fill);
                     let mut button = egui::Button::new("  ").fill(fill);
                     if selected {
-                        button =
-                            button.stroke(egui::Stroke::new(2.0, ui.visuals().text_color()));
+                        button = button.stroke(egui::Stroke::new(2.0, ui.visuals().text_color()));
                     }
                     if ui.add(button).clicked() {
                         command = Some(GuiWindowMenuCommand::SetAccent(Some(color)));
@@ -2151,8 +2642,8 @@ impl VellumGuiApp {
                             {
                                 command = Some(GuiWindowMenuCommand::SetSkinFrame(None));
                             }
-                            let none_selected = current
-                                .is_some_and(|name| name.eq_ignore_ascii_case(NO_FRAME));
+                            let none_selected =
+                                current.is_some_and(|name| name.eq_ignore_ascii_case(NO_FRAME));
                             if ui.selectable_label(none_selected, "None").clicked() {
                                 command = Some(GuiWindowMenuCommand::SetSkinFrame(Some(
                                     NO_FRAME.to_string(),
@@ -2214,6 +2705,226 @@ impl VellumGuiApp {
                                 }
                             }
                         });
+                });
+                // Fit for the effective image (saved to its sidecar, so it
+                // follows the artwork everywhere); hidden with no image.
+                if view.effective_background.is_some() {
+                    use crate::config::skins::BackgroundFit as Fit;
+                    ui.horizontal(|ui| {
+                        ui.label("Background fit");
+                        let current = view.background_fit;
+                        let selected_label = match current {
+                            None => "Default (cover)",
+                            Some(Fit::Stretch) => "Stretch",
+                            Some(Fit::Cover) => "Cover",
+                            Some(Fit::Contain) => "Contain",
+                            Some(Fit::Tile) => "Tile",
+                            Some(Fit::Center) => "Center",
+                        };
+                        egui::ComboBox::from_id_salt("gui_window_background_fit")
+                            .selected_text(selected_label)
+                            .show_ui(ui, |ui| {
+                                let default_selected =
+                                    matches!(current, None | Some(Fit::Cover));
+                                if ui
+                                    .selectable_label(default_selected, "Default (cover)")
+                                    .clicked()
+                                {
+                                    command =
+                                        Some(GuiWindowMenuCommand::SetBackgroundFit(None));
+                                }
+                                for (label, value, fit) in [
+                                    ("Stretch", "stretch", Fit::Stretch),
+                                    ("Contain", "contain", Fit::Contain),
+                                    ("Tile", "tile", Fit::Tile),
+                                    ("Center", "center", Fit::Center),
+                                ] {
+                                    if ui
+                                        .selectable_label(current == Some(fit), label)
+                                        .clicked()
+                                    {
+                                        command = Some(GuiWindowMenuCommand::SetBackgroundFit(
+                                            Some(value.to_string()),
+                                        ));
+                                    }
+                                }
+                            });
+                    });
+                }
+            }
+            // Global decorative edge overlays (pool sets; all windows).
+            if !view.edge_sets.is_empty() || view.edge_set.is_some() {
+                ui.horizontal(|ui| {
+                    ui.label("Edge décor");
+                    let selected_label = match view.edge_set.as_deref() {
+                        None => "Skin default",
+                        Some(set) if set.eq_ignore_ascii_case("none") => "None",
+                        Some(set) => set,
+                    };
+                    egui::ComboBox::from_id_salt("gui_window_edge_set")
+                        .selected_text(selected_label)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(view.edge_set.is_none(), "Skin default")
+                                .clicked()
+                            {
+                                command = Some(GuiWindowMenuCommand::SetEdgeSet(None));
+                            }
+                            let none_selected = view
+                                .edge_set
+                                .as_deref()
+                                .is_some_and(|set| set.eq_ignore_ascii_case("none"));
+                            if ui.selectable_label(none_selected, "None").clicked() {
+                                command = Some(GuiWindowMenuCommand::SetEdgeSet(Some(
+                                    "none".to_string(),
+                                )));
+                            }
+                            for set in &view.edge_sets {
+                                let selected = view
+                                    .edge_set
+                                    .as_deref()
+                                    .is_some_and(|value| value.eq_ignore_ascii_case(set));
+                                if ui.selectable_label(selected, set).clicked() {
+                                    command =
+                                        Some(GuiWindowMenuCommand::SetEdgeSet(Some(set.clone())));
+                                }
+                            }
+                        });
+                });
+            }
+            // Global control faces: dialog buttons/tabs/etc. rendered with
+            // a pool frame (all windows; wins over the skin's [controls]).
+            if !view.skin_frames.is_empty() {
+                ui.collapsing("Control faces", |ui| {
+                    for control in
+                        ["button", "tab", "dropdown", "link", "progressbar", "titlebar"]
+                    {
+                        ui.horizontal(|ui| {
+                            ui.label(control);
+                            let current = view.control_frames.get(control).map(String::as_str);
+                            egui::ComboBox::from_id_salt(format!("gui_control_face_{control}"))
+                                .selected_text(current.unwrap_or("Skin default"))
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(current.is_none(), "Skin default")
+                                        .clicked()
+                                    {
+                                        command = Some(GuiWindowMenuCommand::SetControlFrame {
+                                            control: control.to_string(),
+                                            frame: None,
+                                        });
+                                    }
+                                    for name in &view.skin_frames {
+                                        let selected = current
+                                            .is_some_and(|value| value.eq_ignore_ascii_case(name));
+                                        if ui.selectable_label(selected, name).clicked() {
+                                            command =
+                                                Some(GuiWindowMenuCommand::SetControlFrame {
+                                                    control: control.to_string(),
+                                                    frame: Some(name.clone()),
+                                                });
+                                        }
+                                    }
+                                });
+                        });
+                    }
+                });
+            }
+        });
+        ui.collapsing("Advanced", |ui| {
+            let mut tb_enabled = view.title_bar_height_override.is_some();
+            if ui
+                .checkbox(&mut tb_enabled, "Custom title bar height")
+                .changed()
+            {
+                command = Some(GuiWindowMenuCommand::SetTitleBarHeight(if tb_enabled {
+                    let seed = if view.global_title_bar_height > 0.0 {
+                        view.global_title_bar_height
+                    } else {
+                        18.0
+                    };
+                    Some(view.title_bar_height_override.unwrap_or(seed))
+                } else {
+                    None
+                }));
+            }
+            if let Some(current) = view.title_bar_height_override {
+                let mut value = current;
+                if ui
+                    .add(egui::Slider::new(&mut value, 12.0..=32.0).step_by(1.0))
+                    .changed()
+                {
+                    command = Some(GuiWindowMenuCommand::SetTitleBarHeight(Some(value)));
+                }
+            }
+            if let Some(border) = &view.border {
+                if border.show_border {
+                    ui.label("Border sides");
+                    ui.horizontal(|ui| {
+                        let mut sides = border.sides.clone();
+                        let mut changed = false;
+                        changed |= ui.checkbox(&mut sides.top, "Top").changed();
+                        changed |= ui.checkbox(&mut sides.bottom, "Bottom").changed();
+                        changed |= ui.checkbox(&mut sides.left, "Left").changed();
+                        changed |= ui.checkbox(&mut sides.right, "Right").changed();
+                        if changed {
+                            command = Some(GuiWindowMenuCommand::SetBorderSides(sides));
+                        }
+                    });
+                }
+            }
+            let mut radius_enabled = view.corner_radius_override.is_some();
+            if ui
+                .checkbox(&mut radius_enabled, "Custom corner radius")
+                .changed()
+            {
+                command = Some(GuiWindowMenuCommand::SetCornerRadius(if radius_enabled {
+                    Some(
+                        view.corner_radius_override
+                            .unwrap_or(view.global_corner_radius),
+                    )
+                } else {
+                    None
+                }));
+            }
+            if let Some(current) = view.corner_radius_override {
+                let mut value = current;
+                if ui
+                    .add(egui::Slider::new(&mut value, 0.0..=12.0).step_by(0.5))
+                    .changed()
+                {
+                    command = Some(GuiWindowMenuCommand::SetCornerRadius(Some(value)));
+                }
+            }
+            // Live frame-size slider: multiplies the frame's authored scale
+            // (and its content inset, in lockstep). Only meaningful when a
+            // frame actually draws.
+            let frame_off = view
+                .skin_frame_override
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(crate::config::skins::NO_FRAME));
+            if view.has_skin_border && !frame_off {
+                ui.horizontal(|ui| {
+                    ui.label("Frame size");
+                    let mut scale = view.frame_scale_override.unwrap_or(1.0);
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut scale, 0.25..=4.0)
+                                .fixed_decimals(2)
+                                .suffix("x"),
+                        )
+                        .changed()
+                    {
+                        command = Some(GuiWindowMenuCommand::SetFrameScale(Some(scale)));
+                    }
+                    if view.frame_scale_override.is_some()
+                        && ui
+                            .small_button("✕")
+                            .on_hover_text("Reset to 1.0x")
+                            .clicked()
+                    {
+                        command = Some(GuiWindowMenuCommand::SetFrameScale(None));
+                    }
                 });
             }
         });

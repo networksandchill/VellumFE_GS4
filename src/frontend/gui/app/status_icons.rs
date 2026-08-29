@@ -197,10 +197,7 @@ pub(super) fn paint(
             for index in 0..8 {
                 let angle = index as f32 * std::f32::consts::FRAC_PI_4 + 0.4;
                 let dir = Vec2::new(angle.cos(), angle.sin());
-                painter.line_segment(
-                    [center + dir * s * 0.24, center + dir * s * 0.40],
-                    thin,
-                );
+                painter.line_segment([center + dir * s * 0.24, center + dir * s * 0.40], thin);
             }
             painter.circle_filled(at(0.44, 0.46), s * 0.05, bg);
             painter.circle_filled(at(0.58, 0.56), s * 0.04, bg);
@@ -241,7 +238,7 @@ mod tests {
         // Run one headless egui frame and paint each icon; catches geometry
         // panics (bad polygons, zero-size strokes) without a GPU.
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(24.0));
                 for id in SUPPORTED {
@@ -259,5 +256,7 @@ mod tests {
                 ));
             });
         });
+        // egui 0.36 debug-asserts the TexturesDelta is applied before drop.
+        output.textures_delta.clear();
     }
 }

@@ -85,8 +85,7 @@ impl RawLogger {
 
         let dir = config.logging.resolve_dir(config.character.as_deref())?;
         let buffer_lines = config.logging.buffer_lines.max(1);
-        let flush_interval =
-            StdDuration::from_millis(config.logging.flush_interval_ms.max(1));
+        let flush_interval = StdDuration::from_millis(config.logging.flush_interval_ms.max(1));
         let max_lines_per_file = config.logging.max_lines_per_file.max(1);
         let timestamps = config.logging.timestamps;
 
@@ -139,33 +138,18 @@ fn run_log_writer(
             Ok(line) => {
                 buffer.push(line);
                 if buffer.len() >= settings.buffer_lines {
-                    flush_log_buffer(
-                        &mut writer,
-                        &mut buffer,
-                        &mut lines_written,
-                        &settings,
-                    )?;
+                    flush_log_buffer(&mut writer, &mut buffer, &mut lines_written, &settings)?;
                 }
             }
             Err(std_mpsc::RecvTimeoutError::Timeout) => {
                 if !buffer.is_empty() {
-                    flush_log_buffer(
-                        &mut writer,
-                        &mut buffer,
-                        &mut lines_written,
-                        &settings,
-                    )?;
+                    flush_log_buffer(&mut writer, &mut buffer, &mut lines_written, &settings)?;
                 }
                 report_dropped(&dropped);
             }
             Err(std_mpsc::RecvTimeoutError::Disconnected) => {
                 if !buffer.is_empty() {
-                    flush_log_buffer(
-                        &mut writer,
-                        &mut buffer,
-                        &mut lines_written,
-                        &settings,
-                    )?;
+                    flush_log_buffer(&mut writer, &mut buffer, &mut lines_written, &settings)?;
                 }
                 report_dropped(&dropped);
                 writer.flush().ok();
@@ -279,7 +263,9 @@ impl DirectConnectConfig {
                     rpassword::prompt_password(prompt).context("Failed to read password")?
                 }
                 #[cfg(not(feature = "desktop"))]
-                anyhow::bail!("Password required for account {account} (no prompt available in this build)")
+                anyhow::bail!(
+                    "Password required for account {account} (no prompt available in this build)"
+                )
             }
         };
 
@@ -315,6 +301,43 @@ impl DirectConnectConfig {
 /// Direct connector that authenticates via eAccess and establishes the game socket.
 pub struct DirectConnection;
 
+/// Normalize a user-entered Lich host and reject values that can never be
+/// dialed. Users copy hosts out of launch lines and browser bars, so this
+/// accepts the common contaminations (scheme prefix, trailing slash,
+/// whitespace) and turns the unfixable ones (listen addresses, an embedded
+/// port) into instructions instead of a cryptic instant connect failure.
+pub fn normalize_lich_host(raw: &str) -> Result<String, String> {
+    let mut host = raw.trim();
+    for scheme in ["http://", "https://", "telnet://", "tcp://"] {
+        if host.len() >= scheme.len() && host[..scheme.len()].eq_ignore_ascii_case(scheme) {
+            host = &host[scheme.len()..];
+        }
+    }
+    let host = host.trim_end_matches('/').trim();
+    if host.is_empty() {
+        return Err("Enter the Lich machine's IP address or hostname".to_string());
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if ip.is_unspecified() {
+            return Err(format!(
+                "{host} is a listen address, not a destination - enter the Lich machine's \
+                 actual IP (e.g. 192.168.1.50)"
+            ));
+        }
+        return Ok(host.to_string());
+    }
+    // "192.168.1.50:8000" pasted into the host field: exactly one colon with a
+    // numeric tail. IPv6 literals have multiple colons and parsed above.
+    if let Some((name, port)) = host.split_once(':') {
+        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && !name.contains(':') {
+            return Err(format!(
+                "The host field contains a port - enter {name} as the host and {port} as the port"
+            ));
+        }
+    }
+    Ok(host.to_string())
+}
+
 impl LichConnection {
     /// Connect to Lich, spawn read loop, and forward commands supplied via the provided channel.
     ///
@@ -329,6 +352,7 @@ impl LichConnection {
         command_rx: mpsc::UnboundedReceiver<String>,
         raw_logger: Option<RawLogger>,
     ) -> Result<()> {
+        let host = normalize_lich_host(host).map_err(anyhow::Error::msg)?;
         info!("Connecting to Lich at {}:{}...", host, port);
 
         let mut stream = TcpStream::connect(format!("{}:{}", host, port))
@@ -418,9 +442,7 @@ impl DirectConnection {
                         break;
                     }
                     Ok(Err(e)) => last_err = Some(anyhow::Error::from(e)),
-                    Err(_) => {
-                        last_err = Some(anyhow::anyhow!("connect to {addr} timed out"))
-                    }
+                    Err(_) => last_err = Some(anyhow::anyhow!("connect to {addr} timed out")),
                 }
             }
             connected
@@ -454,6 +476,43 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
+/// Decode one wire line into a String. Valid UTF-8 passes through untouched
+/// (no copy — the buffer becomes the String); anything else is decoded as
+/// Windows-1252, the game's true stream encoding. The fallback is reliable
+/// because a stray CP1252 high byte (e.g. 0x92 in Membrach's Greed discern
+/// text, lich-5 #430) is structurally invalid UTF-8, so it can't be
+/// misclassified. This covers Lich sending UTF-8 (today), Lich sending
+/// CP1252 (lich-5 #1533), and direct connections reading the game's own
+/// CP1252 bytes — the old `read_line`-into-String path returned
+/// Err(InvalidData) on any non-UTF-8 byte and we hard-disconnected.
+fn decode_wire_line(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => decode_cp1252(&e.into_bytes()),
+    }
+}
+
+/// Windows-1252 to Unicode: identical to Latin-1 except 0x80–0x9F, which map
+/// to typographic characters per the WHATWG windows-1252 table (the five
+/// undefined bytes pass through as their C1 control codepoints).
+fn decode_cp1252(bytes: &[u8]) -> String {
+    const CP1252_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}',
+        '\u{2020}', '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}',
+        '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}',
+        '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}',
+        '\u{017E}', '\u{0178}',
+    ];
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9F => CP1252_80_9F[(b - 0x80) as usize],
+            _ => b as char,
+        })
+        .collect()
+}
+
 async fn run_stream(
     stream: TcpStream,
     server_tx: mpsc::Sender<ServerMessage>,
@@ -469,14 +528,17 @@ async fn run_stream(
     let server_tx_clone = server_tx.clone();
     let read_handle = tokio::spawn(async move {
         loop {
-            let mut line = String::new();
-            match reader.read_line(&mut line).await {
+            // Read raw bytes, not a String: `read_line` fails the whole read
+            // on any non-UTF-8 byte, and the game stream is really CP1252.
+            let mut buf = Vec::new();
+            match reader.read_until(b'\n', &mut buf).await {
                 Ok(0) => {
                     info!("Connection closed by server");
                     let _ = server_tx_clone.send(ServerMessage::Disconnected).await;
                     break;
                 }
                 Ok(_) => {
+                    let mut line = decode_wire_line(buf);
                     let trimmed_len = line.trim_end_matches(['\r', '\n']).len();
                     line.truncate(trimmed_len);
                     if let Some(logger) = &raw_logger {
@@ -507,6 +569,17 @@ async fn run_stream(
     let mut read_handle = AbortOnDrop(read_handle);
     let write_loop = async {
         while let Some(cmd) = command_rx.recv().await {
+            // Strip emoji before anything reaches the game. Emoji (and the
+            // :grin: shortcodes that render as emoji) are a Vellum-side display
+            // convenience; sending them as speech/thoughts/whispers in a
+            // roleplaying MUD can get a player warned or banned. This is the
+            // single socket-write seam, so every frontend and every
+            // internally-generated command is covered here, unbypassable.
+            let cmd = match crate::core::emoji::strip_outbound_emoji(&cmd) {
+                Some(stripped) => std::borrow::Cow::Owned(stripped),
+                None => std::borrow::Cow::Borrowed(&cmd),
+            };
+
             // Build the complete message: command prefix + command + newline.
             // The prefix is mode-dependent (see call sites): "<c>" when we talk
             // Stormfront protocol ourselves (direct / Lich-launched), empty for
@@ -603,8 +676,11 @@ async fn send_direct_handshake(
     stream.write_all(key.as_bytes()).await?;
     stream.write_all(b"\n").await?;
 
+    // Saga's banner (from the reconstructed saga-archive source): the server
+    // keys the extended feed (inventoryManager, pulse, cmdlist/cmdtimestamp)
+    // off this FE name/version pair.
     let fe_string = format!(
-        "/FE:WIZARD /VERSION:1.0.1.22 /P:{} /XML",
+        "/FE:WRAYTH /VERSION:1.0.1.28 /P:{} /XML",
         std::env::consts::OS
     );
     stream.write_all(fe_string.as_bytes()).await?;
@@ -881,7 +957,12 @@ mod eaccess {
         let bytes_read = stream.read(&mut buf)?;
 
         if bytes_read == 0 {
-            return Ok(String::new());
+            // EOF: the server closed the connection mid-exchange. This is a
+            // transient DROP, not a credential rejection — it must NOT surface
+            // as AuthFailed, or the headless reconnect supervisor treats it as
+            // "bad credentials, stop retrying" (runtime.rs) and strands the
+            // session. Return a plain error so callers retry with backoff.
+            anyhow::bail!("eAccess closed the connection during authentication (transient)");
         }
 
         // Truncate to actual bytes read
@@ -1215,6 +1296,48 @@ mod eaccess {
 mod tests {
     use super::*;
 
+    // ========== decode_wire_line tests ==========
+
+    #[test]
+    fn test_decode_wire_line_ascii_passthrough() {
+        assert_eq!(decode_wire_line(b"You swing a broadsword!".to_vec()), "You swing a broadsword!");
+    }
+
+    #[test]
+    fn test_decode_wire_line_valid_utf8_passthrough() {
+        // A curly apostrophe as genuine UTF-8 (what Lich scripts emit today)
+        // must survive untouched, not be re-interpreted as CP1252.
+        let utf8 = "Membrach\u{2019}s Greed".as_bytes().to_vec();
+        assert_eq!(decode_wire_line(utf8), "Membrach\u{2019}s Greed");
+    }
+
+    #[test]
+    fn test_decode_wire_line_cp1252_apostrophe() {
+        // The exact lich-5 #430 byte: 0x92 = CP1252 right single quote.
+        // Previously this killed the connection.
+        let mut bytes = b"Membrach".to_vec();
+        bytes.push(0x92);
+        bytes.extend_from_slice(b"s Greed");
+        assert_eq!(decode_wire_line(bytes), "Membrach\u{2019}s Greed");
+    }
+
+    #[test]
+    fn test_decode_wire_line_cp1252_punctuation_sweep() {
+        // Quotes, em/en dash, ellipsis, euro — the 0x80–0x9F remap range.
+        let bytes = vec![0x93, 0x94, 0x96, 0x97, 0x85, 0x80];
+        assert_eq!(
+            decode_wire_line(bytes),
+            "\u{201C}\u{201D}\u{2013}\u{2014}\u{2026}\u{20AC}"
+        );
+    }
+
+    #[test]
+    fn test_decode_wire_line_latin1_range() {
+        // 0xA0+ bytes are the same codepoint in CP1252 and Latin-1: é = 0xE9.
+        let bytes = vec![b'c', b'a', b'f', 0xE9];
+        assert_eq!(decode_wire_line(bytes), "caf\u{E9}");
+    }
+
     // ========== fix_game_host_port tests ==========
 
     #[test]
@@ -1265,6 +1388,43 @@ mod tests {
         let (host, port) = fix_game_host_port("gs3.simutronics.net", 9999);
         assert_eq!(host, "gs3.simutronics.net");
         assert_eq!(port, 9999);
+    }
+
+    // ========== normalize_lich_host tests ==========
+
+    #[test]
+    fn test_normalize_host_passthrough() {
+        assert_eq!(normalize_lich_host("192.168.1.50").unwrap(), "192.168.1.50");
+        assert_eq!(normalize_lich_host("my-vm.local").unwrap(), "my-vm.local");
+        assert_eq!(normalize_lich_host("fe80::1").unwrap(), "fe80::1");
+    }
+
+    #[test]
+    fn test_normalize_host_cleans_contamination() {
+        assert_eq!(normalize_lich_host("  192.168.1.50 ").unwrap(), "192.168.1.50");
+        assert_eq!(normalize_lich_host("http://192.168.1.50").unwrap(), "192.168.1.50");
+        assert_eq!(normalize_lich_host("HTTPS://192.168.1.50/").unwrap(), "192.168.1.50");
+    }
+
+    #[test]
+    fn test_normalize_host_rejects_listen_addresses() {
+        assert!(normalize_lich_host("0.0.0.0").unwrap_err().contains("listen address"));
+        assert!(normalize_lich_host("::").unwrap_err().contains("listen address"));
+        assert!(normalize_lich_host("http://0.0.0.0/").is_err());
+    }
+
+    #[test]
+    fn test_normalize_host_rejects_embedded_port() {
+        let err = normalize_lich_host("192.168.1.50:8000").unwrap_err();
+        assert!(err.contains("192.168.1.50"), "{err}");
+        assert!(err.contains("8000"), "{err}");
+    }
+
+    #[test]
+    fn test_normalize_host_rejects_empty() {
+        assert!(normalize_lich_host("").is_err());
+        assert!(normalize_lich_host("   ").is_err());
+        assert!(normalize_lich_host("http://").is_err());
     }
 
     // ========== ServerMessage tests ==========

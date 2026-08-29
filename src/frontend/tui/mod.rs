@@ -3,6 +3,7 @@
 //! This module implements the Frontend trait for terminal rendering.
 
 mod active_effects;
+mod alert_overlay;
 mod betrayer;
 pub mod color_form;
 pub mod color_palette_browser;
@@ -11,6 +12,7 @@ mod command_input;
 mod command_line;
 mod compass;
 mod container_window;
+mod containers_window;
 mod countdown;
 pub mod crossterm_bridge;
 mod dashboard;
@@ -37,10 +39,14 @@ mod list_widget;
 pub mod map_pane;
 pub mod menu_actions;
 pub mod menu_builders;
+pub mod menu_keybind_editor;
 mod minivitals;
+mod missing_spells;
+pub mod pack_editor;
 mod perception;
 mod performance_stats;
 mod players;
+mod quests_window;
 mod popup_menu;
 mod progress_bar;
 mod quickbar;
@@ -50,13 +56,12 @@ mod room_window_ops;
 mod runtime;
 mod scrollable_container;
 mod search;
-pub mod pack_editor;
 pub mod settings_editor;
 mod spacer;
-pub mod menu_keybind_editor;
 pub mod spell_color_browser;
 pub mod spell_color_form;
 mod spells_window;
+pub mod status_abbrev_editor;
 mod sync;
 mod tabbed_text_window;
 mod targets;
@@ -68,6 +73,7 @@ mod theme_cache;
 pub mod theme_editor;
 mod title_position;
 pub mod uicolors_browser;
+mod webui_window;
 mod widget_manager;
 pub mod window_editor;
 
@@ -118,6 +124,8 @@ pub struct TuiFrontend {
     pub spell_color_form: Option<spell_color_form::SpellColorFormWidget>,
     /// Active menu keybind editor (if any)
     pub menu_keybind_editor: Option<menu_keybind_editor::MenuKeybindEditor>,
+    /// Active status abbreviation editor (if any)
+    pub status_abbrev_editor: Option<status_abbrev_editor::StatusAbbrevEditor>,
     /// Active theme browser (if any)
     pub theme_browser: Option<theme_browser::ThemeBrowser>,
     /// Active theme editor (if any)
@@ -272,8 +280,7 @@ impl TuiFrontend {
         // records already carry keypad identity) keep today's input path
         // untouched. Pushed after EnterAlternateScreen so the flags live on
         // the alternate screen's stack and die with it even on a crash.
-        let kitty_keyboard =
-            crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
+        let kitty_keyboard = crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false);
         if kitty_keyboard {
             use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
             execute!(
@@ -308,6 +315,7 @@ impl TuiFrontend {
             spell_color_browser: None,
             spell_color_form: None,
             menu_keybind_editor: None,
+            status_abbrev_editor: None,
             theme_browser: None,
             theme_editor: None,
             settings_editor: None,
@@ -433,6 +441,16 @@ impl TuiFrontend {
                 active_effects.scroll_up(lines as usize);
             } else if lines < 0 {
                 active_effects.scroll_down((-lines) as usize);
+            }
+            return;
+        }
+
+        // Try quests widget
+        if let Some(quests) = self.widget_manager.quests_widgets.get_mut(window_name) {
+            if lines > 0 {
+                quests.scroll_up(lines as usize);
+            } else if lines < 0 {
+                quests.scroll_down((-lines) as usize);
             }
             return;
         }

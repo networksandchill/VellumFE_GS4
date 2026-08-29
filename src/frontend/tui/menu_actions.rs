@@ -96,13 +96,68 @@ pub fn handle_ui_action(
             app_core.list_layouts();
             app_core.needs_render = true;
         }
-        UiAction::ResizeLayout => {
+        UiAction::ResizeLayout(None) => {
             let (width, height) = frontend.size();
             app_core.resize_windows(width, height);
             app_core.needs_render = true;
         }
-        UiAction::SaveSkin(_) => {
-            gui_only(app_core, "Saving a skin from the current appearance (.saveskin)")
+        UiAction::ResizeLayout(Some(_)) => {
+            // The TUI reflows its cell grid natively; adopting a saved
+            // layout's pixel geometry is a GUI concept.
+            gui_only(
+                app_core,
+                "Adopting a saved layout's geometry (.resize <name>)",
+            )
+        }
+        UiAction::SaveSkin(_) => gui_only(
+            app_core,
+            "Saving a skin from the current appearance (.saveskin)",
+        ),
+        UiAction::AnchorInfer => {
+            // Snap anchors are pixel-geometry docking; the TUI cell grid
+            // has no equivalent.
+            gui_only(app_core, "Inferring snap anchors (.anchorinfer)")
+        }
+        UiAction::Reconnect => {
+            // The runtime loop owns the network channels; flag it and let
+            // the next tick do the actual reconnect.
+            app_core.reconnect_requested = true;
+            app_core.needs_render = true;
+        }
+        UiAction::Launch(character) => {
+            // Same hand-off as reconnect: the runtime loop owns the network,
+            // so stash the character and let the next tick run the flow.
+            let character = character.trim().to_string();
+            if character.is_empty() {
+                app_core.add_system_message(
+                    "Usage: .launch <character>. Launcher config lives in ssh-launcher.toml.",
+                );
+            } else if crate::launcher::config::LauncherConfig::load()
+                .ok()
+                .and_then(|c| c.character(&character).cloned())
+                .is_none()
+            {
+                app_core.add_system_message(&format!(
+                    "No launcher entry for '{character}' in ssh-launcher.toml."
+                ));
+            } else {
+                app_core.add_system_message(&format!("Launching {character}…"));
+                app_core.launch_requested = Some(character);
+            }
+            app_core.needs_render = true;
+        }
+        UiAction::LauncherEditor => {
+            // The rich editor is GUI-only; in the TUI, point at the config file.
+            match crate::launcher::config::LauncherConfig::path() {
+                Ok(path) => app_core.add_system_message(&format!(
+                    "SSH launcher config: {} (GUI editor available with .launcher there).",
+                    path.display()
+                )),
+                Err(err) => {
+                    app_core.add_system_message(&format!("Launcher config path error: {err:#}"))
+                }
+            }
+            app_core.needs_render = true;
         }
         UiAction::UiExport(args) => {
             // The plain core pack; the GUI adds its live layout on top.
@@ -122,7 +177,7 @@ pub fn handle_ui_action(
             // Safeguard: prevent opening if a window editor is already open
             if frontend.window_editor.is_some() {
                 tracing::debug!("Window editor already open, ignoring createwindow request");
-            } else if let Some(_template) = config::Config::get_window_template(&widget_type) {
+            } else if let Some(_template) = crate::core::local_catalog::seed(&widget_type) {
                 // Open window editor with template (proper defaults + marked as new)
                 // Use new_window_with_layout for spacers to enable auto-naming
                 frontend.window_editor = Some(
@@ -377,8 +432,7 @@ pub fn handle_ui_action(
         UiAction::Keybinds => {
             // Open keybind browser with source tracking ([G]/[C] indicators)
             // Load global and character keybinds separately to show their origin
-            let global_keybinds =
-                crate::config::Config::load_common_keybinds().unwrap_or_default();
+            let global_keybinds = crate::config::Config::load_common_keybinds().unwrap_or_default();
             let character_keybinds = crate::config::Config::load_character_keybinds_only(
                 app_core.config.character.as_deref(),
             )
@@ -405,6 +459,17 @@ pub fn handle_ui_action(
             );
             close_all_menus(&mut app_core.ui_state);
             app_core.ui_state.input_mode = InputMode::MenuKeybindEditor;
+        }
+        UiAction::EditStatusAbbrev => {
+            // Standalone editor for the global target_list.status_abbrev map
+            // (full status name -> short tag), seeded from live config.
+            frontend.status_abbrev_editor = Some(
+                crate::frontend::tui::status_abbrev_editor::StatusAbbrevEditor::new(
+                    &app_core.config.target_list.status_abbrev,
+                ),
+            );
+            close_all_menus(&mut app_core.ui_state);
+            app_core.ui_state.input_mode = InputMode::StatusAbbrevEditor;
         }
         // The GUI's Streams & Custom Windows panel and the TUI's
         // `.streams` menu are the same surface.
@@ -437,9 +502,9 @@ pub fn handle_ui_action(
         }
         UiAction::Hotbars => {
             // Open the hotbar editor (bars -> buttons -> button form)
-            frontend.hotbar_editor = Some(
-                crate::frontend::tui::hotbar_editor::HotbarEditor::new(&app_core.config),
-            );
+            frontend.hotbar_editor = Some(crate::frontend::tui::hotbar_editor::HotbarEditor::new(
+                &app_core.config,
+            ));
             close_all_menus(&mut app_core.ui_state);
             app_core.ui_state.input_mode = InputMode::HotbarEditor;
         }
@@ -474,8 +539,7 @@ pub fn handle_ui_action(
         }
         UiAction::AddColor => {
             // Open color form for creating new palette color
-            frontend.color_form =
-                Some(crate::frontend::tui::color_form::ColorForm::new_create());
+            frontend.color_form = Some(crate::frontend::tui::color_form::ColorForm::new_create());
             close_all_menus(&mut app_core.ui_state);
             app_core.ui_state.input_mode = InputMode::ColorForm;
         }
@@ -535,27 +599,47 @@ pub fn handle_ui_action(
                     close_all_menus(&mut app_core.ui_state);
                     app_core.ui_state.input_mode = InputMode::PackEditor;
                 }
-                Err(e) => {
-                    app_core.add_system_message(&format!("Pack editor unavailable: {e}"))
-                }
+                Err(e) => app_core.add_system_message(&format!("Pack editor unavailable: {e}")),
             }
             app_core.needs_render = true;
         }
         UiAction::Themes => {
             // Open theme browser (includes built-in and custom themes)
-            frontend.theme_browser =
-                Some(crate::frontend::tui::theme_browser::ThemeBrowser::new(
-                    app_core.config.active_theme.clone(),
-                    app_core.config.character.as_deref(),
-                ));
+            frontend.theme_browser = Some(crate::frontend::tui::theme_browser::ThemeBrowser::new(
+                app_core.config.active_theme.clone(),
+                app_core.config.character.as_deref(),
+            ));
             close_all_menus(&mut app_core.ui_state);
             app_core.ui_state.input_mode = InputMode::ThemeBrowser;
         }
         UiAction::SetTheme(theme_id) => {
-            // Update frontend theme cache when theme changes via .settheme command
-            let theme = app_core.config.get_theme();
-            frontend.update_theme_cache(theme_id, theme);
-            app_core.needs_render = true;
+            // Validate the requested theme, set it as active, save, THEN fetch
+            // it. Previously this fetched get_theme() (which reads the CURRENT
+            // active_theme) and cached that unchanged theme under the new id —
+            // so `.settheme X` was a no-op that never switched anything.
+            let presets =
+                crate::theme::ThemePresets::all_with_custom(app_core.config.character.as_deref());
+            if !presets.contains_key(&theme_id) {
+                let mut names: Vec<&String> = presets.keys().collect();
+                names.sort();
+                let list = names
+                    .iter()
+                    .map(|n| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                app_core.add_system_message(&format!(
+                    "Unknown theme '{}'. Available: {}",
+                    theme_id, list
+                ));
+            } else {
+                app_core.config.active_theme = theme_id.clone();
+                if let Err(err) = app_core.config.save(app_core.config.character.as_deref()) {
+                    tracing::warn!("Failed to save config after theme switch: {}", err);
+                }
+                let theme = app_core.config.get_theme();
+                frontend.update_theme_cache(theme_id, theme);
+                app_core.needs_render = true;
+            }
         }
         UiAction::EditTheme => {
             // Open theme editor with current theme
@@ -612,10 +696,8 @@ pub fn handle_ui_action(
                     .iter()
                     .filter(|c| c.slot.is_some())
                     .count();
-                app_core.add_system_message(&format!(
-                    "Loaded {} colors into terminal palette",
-                    count
-                ));
+                app_core
+                    .add_system_message(&format!("Loaded {} colors into terminal palette", count));
             }
             app_core.needs_render = true;
         }
@@ -640,6 +722,28 @@ pub fn handle_ui_action(
             );
             app_core.needs_render = true;
         }
+        UiAction::AlertPacks => {
+            // The browser panel is GUI-only, but the trust gate is fully
+            // usable here: .alertpacks show prints the same digest the
+            // panel does, so a TUI user is never asked to approve
+            // something they cannot read.
+            app_core.add_system_message(
+                "The alert-pack browser is GUI-only. Use .alertpacks to list, \
+                 .alertpacks show <name> to review what a pack can change, and \
+                 .alertpacks on|off|approve|revoke <name>.",
+            );
+            app_core.needs_render = true;
+        }
+        UiAction::RoomImagesEdit => {
+            // The grouped image->rooms editor is GUI-only for now; the
+            // dot-command covers the whole workflow in the TUI.
+            app_core.add_system_message(
+                "The room-art editor is GUI-only for now. Use .roomimages \
+                 set <image> while standing in a room, .roomimages clear, \
+                 and .roomimages list.",
+            );
+            app_core.needs_render = true;
+        }
         UiAction::SorterEdit => {
             // TUI parity for the structured editor (rules/order/renames)
             // is planned; the scalar toggles already ride the registry.
@@ -653,9 +757,10 @@ pub fn handle_ui_action(
         // Deliberately GUI-only surfaces — say so instead of the old
         // silent log (four commands died unnoticed behind that silence).
         UiAction::Controller => gui_only(app_core, "The controller editor"),
-        UiAction::JinxPanel => {
-            gui_only(app_core, "The Jinx asset panel (.jinx gui) — use .jinx list/install in the TUI")
-        }
+        UiAction::JinxPanel => gui_only(
+            app_core,
+            "The Jinx asset panel (.jinx gui) — use .jinx list/install in the TUI",
+        ),
         UiAction::WebUiPicker | UiAction::WebUiOff | UiAction::WebUiOpen(_) => {
             gui_only(app_core, "The Lich WebUI bridge (.webui)")
         }

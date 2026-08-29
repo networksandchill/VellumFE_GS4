@@ -32,8 +32,14 @@ pub struct WidgetManager {
     pub indicator_widgets: HashMap<String, super::indicator::Indicator>,
     /// Cache of Targets widgets per window name (component-based from room objs)
     pub targets_widgets: HashMap<String, super::targets::Targets>,
+    /// Cache of Quests (objectives feed) widgets per window name
+    pub quests_widgets: HashMap<String, super::quests_window::QuestsWindow>,
     /// Cache of Players widgets per window name
     pub players_widgets: HashMap<String, super::players::Players>,
+    /// Cache of MissingSpells widgets per window name
+    pub missing_spells_widgets: HashMap<String, super::missing_spells::MissingSpells>,
+    /// Cache of Containers (managed-inventory tree) widgets per window name
+    pub containers_widgets: HashMap<String, super::containers_window::ContainersWindow>,
     /// Cache of Items widgets per window name (room objects, non-creatures)
     pub items_widgets: HashMap<String, super::items::Items>,
     /// Cache of ContainerWindow widgets per window name
@@ -92,7 +98,10 @@ impl WidgetManager {
             spacer_widgets: HashMap::new(),
             indicator_widgets: HashMap::new(),
             targets_widgets: HashMap::new(),
+            quests_widgets: HashMap::new(),
             players_widgets: HashMap::new(),
+            missing_spells_widgets: HashMap::new(),
+            containers_widgets: HashMap::new(),
             items_widgets: HashMap::new(),
             container_widgets: HashMap::new(),
             dashboard_widgets: HashMap::new(),
@@ -128,7 +137,10 @@ impl WidgetManager {
         self.spacer_widgets.clear();
         self.indicator_widgets.clear();
         self.targets_widgets.clear();
+        self.quests_widgets.clear();
         self.players_widgets.clear();
+        self.missing_spells_widgets.clear();
+        self.containers_widgets.clear();
         self.items_widgets.clear();
         self.container_widgets.clear();
         self.dashboard_widgets.clear();
@@ -163,7 +175,10 @@ impl WidgetManager {
         self.spacer_widgets.remove(name);
         self.indicator_widgets.remove(name);
         self.targets_widgets.remove(name);
+        self.quests_widgets.remove(name);
         self.players_widgets.remove(name);
+        self.missing_spells_widgets.remove(name);
+        self.containers_widgets.remove(name);
         self.items_widgets.remove(name);
         self.container_widgets.remove(name);
         self.dashboard_widgets.remove(name);
@@ -180,6 +195,14 @@ impl WidgetManager {
         self.minivitals_widgets.remove(name);
         self.betrayer_widgets.remove(name);
         self.last_synced_generation.remove(name);
+        // Tabbed windows track sync progress under per-tab composite keys
+        // (`name:tab`, see sync.rs). Removing only `name` left those behind, so
+        // after an edit the rebuilt-empty TabbedTextWindow's `current_gen >
+        // last_synced_gen` gate stayed false and no lines were re-added —
+        // every tab rendered blank until new lines arrived. Prune them too.
+        let tab_prefix = format!("{name}:");
+        self.last_synced_generation
+            .retain(|key, _| !key.starts_with(&tab_prefix));
         self.widget_data_generation.remove(name);
     }
 }
@@ -187,5 +210,36 @@ impl WidgetManager {
 impl Default for WidgetManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_widget_prunes_per_tab_generation_keys() {
+        let mut wm = WidgetManager::new();
+        // A tabbed window "combat" with two tabs, plus an unrelated window.
+        wm.last_synced_generation.insert("combat".to_string(), 5);
+        wm.last_synced_generation
+            .insert("combat:melee".to_string(), 3);
+        wm.last_synced_generation
+            .insert("combat:ranged".to_string(), 4);
+        wm.last_synced_generation.insert("thoughts".to_string(), 9);
+        // A window whose name is a prefix of another must not over-match:
+        // "combat" removal must NOT touch "combative".
+        wm.last_synced_generation.insert("combative".to_string(), 1);
+
+        wm.remove_widget_from_all_caches("combat");
+
+        assert!(!wm.last_synced_generation.contains_key("combat"));
+        assert!(!wm.last_synced_generation.contains_key("combat:melee"));
+        assert!(!wm.last_synced_generation.contains_key("combat:ranged"));
+        assert!(wm.last_synced_generation.contains_key("thoughts"));
+        assert!(
+            wm.last_synced_generation.contains_key("combative"),
+            "prefix-only match must not remove a different window"
+        );
     }
 }

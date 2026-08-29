@@ -17,6 +17,21 @@ pub struct SoundTrigger {
     pub volume: Option<f32>,
 }
 
+/// An overlay alert raised by a highlight match. Carries the authored spec
+/// plus the resolved identity used for cooldown bookkeeping, so the core
+/// alert state does not have to re-derive it. The banner text is expanded
+/// here (while capture groups are still in scope) rather than downstream.
+#[derive(Clone, Debug)]
+pub struct AlertTrigger {
+    /// Cooldown/dedupe identity: the authored `alert.id` when present, else
+    /// the pattern text.
+    pub key: String,
+    /// The authored presentation + discipline settings.
+    pub spec: crate::config::AlertSpec,
+    /// `spec.banner` with capture groups expanded against the match.
+    pub banner: Option<String>,
+}
+
 /// A replacement that was deferred because it targets a specific window
 #[derive(Clone, Debug)]
 pub struct DeferredReplacement {
@@ -42,6 +57,10 @@ pub struct HighlightResult {
     pub rumbles: Vec<String>,
     /// Custom-status changes triggered by matches (set/clear).
     pub status_actions: Vec<StatusAction>,
+    /// Overlay alerts raised by matches. At most one per rule per line: a
+    /// pattern matching five times on one line is one event to the user, not
+    /// five stacked overlays.
+    pub alerts: Vec<AlertTrigger>,
     /// Replacements that target specific windows (applied during routing)
     pub deferred_replacements: Vec<DeferredReplacement>,
     /// True if the ENTIRE line was covered by silent_prompt patterns (suppress prompt)
@@ -60,8 +79,7 @@ pub struct StatusAction {
 }
 
 /// Character-level style information for highlight processing
-#[derive(Clone)]
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CharStyle {
     fg: Option<String>,
     bg: Option<String>,
@@ -92,8 +110,15 @@ struct MatchInfo {
 pub struct CoreHighlightEngine {
     highlights: Vec<HighlightPattern>,
     highlight_regexes: Vec<Option<Regex>>,
+    /// Case-SENSITIVE literal automaton, and the map from its pattern ids
+    /// back to highlight indices.
     fast_matcher: Option<AhoCorasick>,
     fast_pattern_map: Vec<usize>,
+    /// Case-INSENSITIVE literal automaton. A separate automaton because
+    /// `ascii_case_insensitive` is a builder-wide flag, not per pattern —
+    /// rules opt in individually, so they can't share one matcher.
+    fast_matcher_ci: Option<AhoCorasick>,
+    fast_pattern_map_ci: Vec<usize>,
     replace_enabled: bool,
     /// Hash of the highlights for change detection (see update_if_changed)
     highlights_hash: u64,
@@ -112,6 +137,7 @@ impl CoreHighlightEngine {
             h.bg.hash(&mut hasher);
             h.bold.hash(&mut hasher);
             h.fast_parse.hash(&mut hasher);
+            h.case_insensitive.hash(&mut hasher);
             h.color_entire_line.hash(&mut hasher);
             h.replace.hash(&mut hasher);
             // Every field apply_highlights reads must be hashed, or an edit
@@ -126,6 +152,19 @@ impl CoreHighlightEngine {
             h.set_status.hash(&mut hasher);
             h.status_duration.map(f32::to_bits).hash(&mut hasher);
             h.clear_status.hash(&mut hasher);
+            // Alerts are read by apply_highlights (three match sites call
+            // `alert_for`), so per the rule above they must be hashed or
+            // editing ONLY a rule's alert would keep serving the old one.
+            // AlertSpec isn't Hash (it carries f32s and a Condition tree), so
+            // hash its serialized form — correctness over elegance, and it
+            // costs nothing on the common None path.
+            match h.alert.as_ref() {
+                None => 0u8.hash(&mut hasher),
+                Some(alert) => {
+                    1u8.hash(&mut hasher);
+                    toml::to_string(alert).unwrap_or_default().hash(&mut hasher);
+                }
+            }
         }
         hasher.finish()
     }
@@ -147,9 +186,13 @@ impl CoreHighlightEngine {
     ///
     /// This compiles regexes and builds the Aho-Corasick automaton for fast matching.
     pub fn new(highlights: Vec<HighlightPattern>) -> Self {
-        // Separate fast_parse patterns from regex patterns
+        // Separate fast_parse patterns from regex patterns. Literals split
+        // by case sensitivity: one automaton each, since the insensitivity
+        // flag is builder-wide.
         let mut fast_patterns: Vec<String> = Vec::new();
         let mut fast_map: Vec<usize> = Vec::new();
+        let mut fast_patterns_ci: Vec<String> = Vec::new();
+        let mut fast_map_ci: Vec<usize> = Vec::new();
 
         // Build regex list and collect fast_parse patterns
         let highlight_regexes = highlights
@@ -157,35 +200,58 @@ impl CoreHighlightEngine {
             .enumerate()
             .map(|(i, h)| {
                 if h.fast_parse {
-                    // Split pattern on | and add to Aho-Corasick
+                    // Split pattern on | and add to the matching automaton
+                    let (patterns, map) = if h.case_insensitive {
+                        (&mut fast_patterns_ci, &mut fast_map_ci)
+                    } else {
+                        (&mut fast_patterns, &mut fast_map)
+                    };
                     for literal in h.pattern.split('|') {
                         let literal = literal.trim();
                         if !literal.is_empty() {
-                            fast_patterns.push(literal.to_string());
-                            fast_map.push(i); // Map this pattern back to highlight index
+                            patterns.push(literal.to_string());
+                            map.push(i); // Map this pattern back to highlight index
                         }
                     }
                     None // Don't compile as regex
+                } else if h.pattern.is_empty() {
+                    // Condition-driven alerts carry no pattern. An empty
+                    // regex matches every line, so it must never be compiled
+                    // — this rule has no text trigger at all.
+                    None
                 } else {
-                    // Regular regex pattern (reuse compiled regex when available)
+                    // Regular regex pattern (reuse compiled regex when
+                    // available — it was built with this rule's
+                    // case_insensitive flag already applied).
                     if let Some(regex) = h.compiled_regex.clone() {
                         Some(regex)
                     } else {
-                        Regex::new(&h.pattern).ok()
+                        regex::RegexBuilder::new(&h.pattern)
+                            .case_insensitive(h.case_insensitive)
+                            .build()
+                            .ok()
                     }
                 }
             })
             .collect();
 
-        // Build Aho-Corasick matcher for fast_parse patterns
-        let (fast_matcher, fast_pattern_map) = if !fast_patterns.is_empty() {
-            let matcher = AhoCorasickBuilder::new()
+        // Build Aho-Corasick matchers for fast_parse patterns
+        let build = |patterns: &[String], insensitive: bool| {
+            AhoCorasickBuilder::new()
                 .match_kind(MatchKind::Standard)
-                .build(&fast_patterns)
-                .ok();
-            (matcher, fast_map)
-        } else {
+                .ascii_case_insensitive(insensitive)
+                .build(patterns)
+                .ok()
+        };
+        let (fast_matcher, fast_pattern_map) = if fast_patterns.is_empty() {
             (None, Vec::new())
+        } else {
+            (build(&fast_patterns, false), fast_map)
+        };
+        let (fast_matcher_ci, fast_pattern_map_ci) = if fast_patterns_ci.is_empty() {
+            (None, Vec::new())
+        } else {
+            (build(&fast_patterns_ci, true), fast_map_ci)
         };
 
         let highlights_hash = Self::compute_hash(&highlights);
@@ -194,6 +260,8 @@ impl CoreHighlightEngine {
             highlight_regexes,
             fast_matcher,
             fast_pattern_map,
+            fast_matcher_ci,
+            fast_pattern_map_ci,
             replace_enabled: true,
             highlights_hash,
         }
@@ -206,6 +274,8 @@ impl CoreHighlightEngine {
             highlight_regexes: Vec::new(),
             fast_matcher: None,
             fast_pattern_map: Vec::new(),
+            fast_matcher_ci: None,
+            fast_pattern_map_ci: Vec::new(),
             replace_enabled: true,
             highlights_hash: Self::compute_hash(&[]),
         }
@@ -225,17 +295,14 @@ impl CoreHighlightEngine {
     ///
     /// This is the main entry point called from MessageProcessor.
     /// Returns the segments with colors applied and any sounds to trigger.
-    pub fn apply_highlights(
-        &self,
-        segments: &[TextSegment],
-        stream: &str,
-    ) -> HighlightResult {
+    pub fn apply_highlights(&self, segments: &[TextSegment], stream: &str) -> HighlightResult {
         self.apply_highlights_impl(segments, stream)
             .unwrap_or_else(|| HighlightResult {
                 segments: segments.to_vec(),
                 sounds: Vec::new(),
                 rumbles: Vec::new(),
                 status_actions: Vec::new(),
+                alerts: Vec::new(),
                 deferred_replacements: Vec::new(),
                 line_is_silent: false,
             })
@@ -275,6 +342,15 @@ impl CoreHighlightEngine {
             return None;
         }
 
+        // Inline images: the rebuild below reassembles segments from a flat
+        // char-style map, which cannot carry the image reference — a
+        // highlighted line would silently lose its picture. Feed-injected
+        // art is not prose worth matching against, so leave the whole line
+        // alone rather than half-styling it.
+        if segments.iter().any(|seg| seg.inline_image.is_some()) {
+            return None;
+        }
+
         // STEP 2: Build full text for pattern matching
         let mut full_text: String = segments.iter().map(|s| s.text.as_str()).collect();
 
@@ -287,6 +363,7 @@ impl CoreHighlightEngine {
         let mut sounds: Vec<SoundTrigger> = Vec::new();
         let mut rumbles: Vec<String> = Vec::new();
         let mut status_actions: Vec<StatusAction> = Vec::new();
+        let mut alerts: Vec<AlertTrigger> = Vec::new();
         // Shared by the three match sites below.
         let status_action_for = |highlight: &crate::config::HighlightPattern| {
             (highlight.set_status.is_some() || highlight.clear_status.is_some()).then(|| {
@@ -300,8 +377,50 @@ impl CoreHighlightEngine {
             })
         };
 
-        // Try Aho-Corasick fast patterns (with word boundary checking)
-        if let Some(ref matcher) = self.fast_matcher {
+        // Build the alert for a matching rule, if it authored one. Returns
+        // None when the rule has no alert OR when this rule already fired on
+        // this line: the regex sites below iterate every occurrence, and one
+        // line mentioning a creature five times is still one warning to the
+        // player. Cross-LINE rate limiting is the core's cooldown; this is
+        // only the within-line collapse, which must happen here because
+        // downstream has no notion of "same line".
+        let alert_for = |highlight: &crate::config::HighlightPattern,
+                         caps: Option<&regex::Captures>,
+                         out: &mut Vec<AlertTrigger>| {
+            let Some(spec) = highlight.alert.as_ref() else {
+                return;
+            };
+            let key = spec.id.clone().unwrap_or_else(|| highlight.pattern.clone());
+            if out.iter().any(|a| a.key == key) {
+                return;
+            }
+            // Expand $1/$2 against the match while captures are still in
+            // scope. Without captures (fast-parse literals) the template is
+            // taken verbatim.
+            let banner = spec.banner.as_ref().map(|template| match caps {
+                Some(caps) => {
+                    let mut expanded = String::new();
+                    caps.expand(template, &mut expanded);
+                    expanded
+                }
+                None => template.clone(),
+            });
+            out.push(AlertTrigger {
+                key,
+                spec: spec.clone(),
+                banner,
+            });
+        };
+
+        // Try Aho-Corasick fast patterns (with word boundary checking).
+        // Both automata run the same body: the case-sensitive one, then the
+        // case-insensitive one, each with its own pattern-id map.
+        let fast_passes = [
+            (self.fast_matcher.as_ref(), &self.fast_pattern_map),
+            (self.fast_matcher_ci.as_ref(), &self.fast_pattern_map_ci),
+        ];
+        for (matcher, pattern_map) in fast_passes {
+            let Some(matcher) = matcher else { continue };
             for mat in matcher.find_iter(&full_text) {
                 let start = mat.start();
                 let end = mat.end();
@@ -322,8 +441,7 @@ impl CoreHighlightEngine {
                 };
 
                 if is_word_start && is_word_end {
-                    if let Some(&highlight_idx) = self.fast_pattern_map.get(mat.pattern().as_usize())
-                    {
+                    if let Some(&highlight_idx) = pattern_map.get(mat.pattern().as_usize()) {
                         if let Some(highlight) = self.highlights.get(highlight_idx) {
                             // Check stream filter
                             if let Some(ref required_stream) = highlight.stream {
@@ -345,6 +463,7 @@ impl CoreHighlightEngine {
                             if let Some(action) = status_action_for(highlight) {
                                 status_actions.push(action);
                             }
+                            alert_for(highlight, None, &mut alerts);
 
                             matches.push(MatchInfo {
                                 start_byte: start,
@@ -396,6 +515,7 @@ impl CoreHighlightEngine {
                                 if let Some(action) = status_action_for(highlight) {
                                     status_actions.push(action);
                                 }
+                                alert_for(highlight, Some(&caps), &mut alerts);
 
                                 // Expand capture groups
                                 let mut expanded = String::new();
@@ -429,6 +549,21 @@ impl CoreHighlightEngine {
                         if let Some(action) = status_action_for(highlight) {
                             status_actions.push(action);
                         }
+                        if highlight.alert.is_some() {
+                            // `find_iter` discards capture groups. Re-run the
+                            // regex over just this match ONLY when the alert
+                            // actually references a group — the common case
+                            // (plain banner text) pays nothing.
+                            let wants_caps = highlight
+                                .alert
+                                .as_ref()
+                                .and_then(|a| a.banner.as_deref())
+                                .is_some_and(|b| b.contains('$'));
+                            let caps = wants_caps
+                                .then(|| regex.captures(&full_text[m.start()..m.end()]))
+                                .flatten();
+                            alert_for(highlight, caps.as_ref(), &mut alerts);
+                        }
 
                         matches.push(MatchInfo {
                             start_byte: m.start(),
@@ -451,7 +586,10 @@ impl CoreHighlightEngine {
         // so they cannot be lost here.
         if matches.is_empty() {
             debug_assert!(
-                sounds.is_empty() && rumbles.is_empty() && status_actions.is_empty()
+                sounds.is_empty()
+                    && rumbles.is_empty()
+                    && status_actions.is_empty()
+                    && alerts.is_empty()
             );
             return None;
         }
@@ -500,8 +638,7 @@ impl CoreHighlightEngine {
                 let mut silent_covered = vec![false; full_text_chars.len()];
                 for m in matches.iter() {
                     if m.silent_prompt {
-                        let start_char =
-                            byte_to_char.get(m.start_byte).map_or(0, |&c| c as usize);
+                        let start_char = byte_to_char.get(m.start_byte).map_or(0, |&c| c as usize);
                         let end_char = byte_to_char
                             .get(m.end_byte)
                             .map_or(full_text_chars.len(), |&c| c as usize);
@@ -673,6 +810,8 @@ impl CoreHighlightEngine {
                 mono: current_style.mono,
                 span_type: current_style.span_type,
                 link_data: current_link,
+                custom_emoji: None,
+                inline_image: None,
             });
         }
 
@@ -681,6 +820,7 @@ impl CoreHighlightEngine {
             sounds,
             rumbles,
             status_actions,
+            alerts,
             deferred_replacements,
             line_is_silent,
         })
@@ -694,8 +834,14 @@ impl CoreHighlightEngine {
             return None;
         }
 
-        // Try Aho-Corasick fast patterns first
-        if let Some(ref matcher) = self.fast_matcher {
+        // Try Aho-Corasick fast patterns first — both automata, so a
+        // case-insensitive literal colors widget rows like any other rule.
+        let fast_passes = [
+            (self.fast_matcher.as_ref(), &self.fast_pattern_map),
+            (self.fast_matcher_ci.as_ref(), &self.fast_pattern_map_ci),
+        ];
+        for (matcher, pattern_map) in fast_passes {
+            let Some(matcher) = matcher else { continue };
             for mat in matcher.find_iter(text) {
                 let start = mat.start();
                 let end = mat.end();
@@ -716,8 +862,7 @@ impl CoreHighlightEngine {
                 };
 
                 if is_word_start && is_word_end {
-                    if let Some(&highlight_idx) = self.fast_pattern_map.get(mat.pattern().as_usize())
-                    {
+                    if let Some(&highlight_idx) = pattern_map.get(mat.pattern().as_usize()) {
                         if let Some(highlight) = self.highlights.get(highlight_idx) {
                             if let Some(ref fg) = highlight.fg {
                                 return Some(fg.clone());
@@ -810,6 +955,8 @@ pub fn apply_deferred_for_window(
         mono: false,
         span_type: SpanType::Normal,
         link_data: None,
+        custom_emoji: None,
+        inline_image: None,
     });
 
     vec![TextSegment {
@@ -820,6 +967,8 @@ pub fn apply_deferred_for_window(
         mono: first_style.mono,
         span_type: first_style.span_type,
         link_data: None,
+        custom_emoji: None,
+        inline_image: None,
     }]
 }
 
@@ -837,6 +986,7 @@ mod tests {
             bold: false,
             color_entire_line: false,
             fast_parse: false,
+            case_insensitive: false,
             sound: None,
             sound_volume: None,
             rumble: None,
@@ -851,8 +1001,108 @@ mod tests {
             set_status: None,
             status_duration: None,
             clear_status: None,
+            alert: None,
             compiled_regex: None,
         }
+    }
+
+    #[test]
+    fn case_insensitive_flag_applies_to_literal_and_regex_rules() {
+        // A literal (fast_parse) rule and a regex rule, both opting in.
+        let mut literal = make_pattern("Troll");
+        literal.fast_parse = true;
+        literal.case_insensitive = true;
+        literal.fg = Some("#ff0000".to_string());
+
+        let mut rx = make_pattern(r"gob\w+");
+        rx.case_insensitive = true;
+        rx.fg = Some("#00ff00".to_string());
+
+        let engine = CoreHighlightEngine::new(vec![literal, rx]);
+
+        // Literal matches regardless of the case the game sent.
+        assert_eq!(
+            engine.get_first_match_color("a TROLL appears"),
+            Some("#ff0000".to_string()),
+            "case-insensitive literal must match upper case"
+        );
+        assert_eq!(
+            engine.get_first_match_color("a troll appears"),
+            Some("#ff0000".to_string())
+        );
+        // Regex likewise.
+        assert_eq!(
+            engine.get_first_match_color("a GOBLIN appears"),
+            Some("#00ff00".to_string()),
+            "case-insensitive regex must match upper case"
+        );
+    }
+
+    #[test]
+    fn case_sensitive_rules_are_unchanged_by_default() {
+        // Default (flag absent) must preserve today's exact behavior, so no
+        // existing highlights.toml starts matching more than it used to.
+        let mut literal = make_pattern("Troll");
+        literal.fast_parse = true;
+        literal.fg = Some("#ff0000".to_string());
+        let mut rx = make_pattern(r"gob\w+");
+        rx.fg = Some("#00ff00".to_string());
+
+        let engine = CoreHighlightEngine::new(vec![literal, rx]);
+        assert_eq!(
+            engine.get_first_match_color("a Troll appears"),
+            Some("#ff0000".to_string()),
+            "exact case still matches"
+        );
+        assert_eq!(
+            engine.get_first_match_color("a TROLL appears"),
+            None,
+            "case-sensitive literal must NOT match a different case"
+        );
+        assert_eq!(
+            engine.get_first_match_color("a GOBLIN appears"),
+            None,
+            "case-sensitive regex must NOT match a different case"
+        );
+    }
+
+    #[test]
+    fn sensitive_and_insensitive_literals_coexist_in_one_engine() {
+        // The two automata are separate; a rule in one must not leak its
+        // case behavior into the other.
+        let mut sensitive = make_pattern("Bob");
+        sensitive.fast_parse = true;
+        sensitive.fg = Some("#111111".to_string());
+        let mut insensitive = make_pattern("kobold");
+        insensitive.fast_parse = true;
+        insensitive.case_insensitive = true;
+        insensitive.fg = Some("#222222".to_string());
+
+        let engine = CoreHighlightEngine::new(vec![sensitive, insensitive]);
+        assert_eq!(engine.get_first_match_color("bob waves"), None);
+        assert_eq!(
+            engine.get_first_match_color("Bob waves"),
+            Some("#111111".to_string())
+        );
+        assert_eq!(
+            engine.get_first_match_color("a KOBOLD lunges"),
+            Some("#222222".to_string())
+        );
+    }
+
+    #[test]
+    fn toggling_case_insensitive_rebuilds_the_engine() {
+        // compute_hash must cover the flag, or editing ONLY the checkbox
+        // would keep serving the stale matcher.
+        let mut rule = make_pattern("Troll");
+        rule.fast_parse = true;
+        let mut engine = CoreHighlightEngine::new(vec![rule.clone()]);
+
+        rule.case_insensitive = true;
+        assert!(
+            engine.update_if_changed(vec![rule]),
+            "flipping case_insensitive must rebuild"
+        );
     }
 
     // Helper to create a text segment
@@ -865,6 +1115,8 @@ mod tests {
             mono: false,
             span_type: SpanType::Normal,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         }
     }
 
@@ -887,7 +1139,10 @@ mod tests {
         let segments = vec![make_segment("The troll’s wounds bleed. 傷が痛む")];
         let result = engine.apply_highlights(&segments, "main");
 
-        assert_eq!(segments_to_text(&result.segments), "The troll’s wounds bleed. 傷が痛む");
+        assert_eq!(
+            segments_to_text(&result.segments),
+            "The troll’s wounds bleed. 傷が痛む"
+        );
         // The matched word carries the color; surrounding text does not
         let colored: String = result
             .segments
@@ -906,7 +1161,10 @@ mod tests {
         let segments = vec![make_segment("’’’ the wound may bleed badly")];
         let result = engine.apply_highlights(&segments, "main");
 
-        assert_eq!(segments_to_text(&result.segments), "’’’ the wound may BLEED badly");
+        assert_eq!(
+            segments_to_text(&result.segments),
+            "’’’ the wound may BLEED badly"
+        );
     }
 
     #[test]
@@ -1455,6 +1713,8 @@ mod tests {
             mono: false,
             span_type: SpanType::Link,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         }];
 
         let result = engine.apply_highlights(&segments, "main");
@@ -1495,6 +1755,8 @@ mod tests {
             mono: false,
             span_type: SpanType::System,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         }];
 
         let result = engine.apply_highlights(&segments, "main");
@@ -1611,8 +1873,7 @@ mod tests {
         clear.clear_status = Some("POISONED".to_string());
         let engine = CoreHighlightEngine::new(vec![set, clear]);
 
-        let result =
-            engine.apply_highlights(&[make_segment("You feel poison coursing")], "main");
+        let result = engine.apply_highlights(&[make_segment("You feel poison coursing")], "main");
         assert_eq!(result.status_actions.len(), 1);
         assert_eq!(
             result.status_actions[0].set,
@@ -1627,6 +1888,149 @@ mod tests {
         // No match, no actions.
         let result = engine.apply_highlights(&[make_segment("nothing here")], "main");
         assert!(result.status_actions.is_empty());
+    }
+
+    // ===========================================
+    // Alert collection tests
+    // ===========================================
+
+    fn alert_pattern(pattern: &str, banner: &str) -> crate::config::HighlightPattern {
+        let mut p = make_pattern(pattern);
+        p.alert = Some(crate::config::AlertSpec {
+            banner: Some(banner.to_string()),
+            ..Default::default()
+        });
+        p
+    }
+
+    #[test]
+    fn alert_collected_on_match_and_absent_otherwise() {
+        let engine = CoreHighlightEngine::new(vec![alert_pattern("stunned", "STUNNED")]);
+
+        let result = engine.apply_highlights(&[make_segment("You are stunned!")], "main");
+        assert_eq!(result.alerts.len(), 1);
+        assert_eq!(result.alerts[0].banner.as_deref(), Some("STUNNED"));
+
+        let result = engine.apply_highlights(&[make_segment("You feel fine")], "main");
+        assert!(result.alerts.is_empty());
+    }
+
+    #[test]
+    fn alert_key_prefers_authored_id_over_pattern() {
+        let mut p = alert_pattern("web.*you", "WEBBED");
+        p.alert.as_mut().expect("alert").id = Some("web".to_string());
+        let engine = CoreHighlightEngine::new(vec![p]);
+
+        let result = engine.apply_highlights(&[make_segment("webs entangle you")], "main");
+        assert_eq!(result.alerts.len(), 1);
+        // The stable id, not the regex source, is the cooldown identity.
+        assert_eq!(result.alerts[0].key, "web");
+    }
+
+    #[test]
+    fn one_rule_matching_many_times_yields_one_alert_per_line() {
+        // The heavy-scroll case: a rule hitting repeatedly on a single line is
+        // one event to the player, not one overlay per occurrence.
+        let engine = CoreHighlightEngine::new(vec![alert_pattern("kobold", "KOBOLD")]);
+        let result = engine.apply_highlights(
+            &[make_segment(
+                "A kobold, a kobold, and another kobold arrive.",
+            )],
+            "main",
+        );
+        assert_eq!(result.alerts.len(), 1);
+    }
+
+    #[test]
+    fn alert_banner_expands_capture_groups() {
+        let engine =
+            CoreHighlightEngine::new(vec![alert_pattern(r"(\w+) gestures", "$1 is casting!")]);
+        let result = engine.apply_highlights(&[make_segment("Grishnak gestures broadly")], "main");
+        assert_eq!(result.alerts.len(), 1);
+        assert_eq!(
+            result.alerts[0].banner.as_deref(),
+            Some("Grishnak is casting!")
+        );
+    }
+
+    #[test]
+    fn alert_respects_stream_filter() {
+        let mut p = alert_pattern("whisper", "PSST");
+        p.stream = Some("thoughts".to_string());
+        let engine = CoreHighlightEngine::new(vec![p]);
+
+        assert!(engine
+            .apply_highlights(&[make_segment("a whisper")], "main")
+            .alerts
+            .is_empty());
+        assert_eq!(
+            engine
+                .apply_highlights(&[make_segment("a whisper")], "thoughts")
+                .alerts
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn editing_only_the_alert_still_rebuilds_the_engine() {
+        // compute_hash gates rebuilds. A field apply_highlights READS but
+        // does not hash is invisible to update_if_changed, so the engine
+        // keeps serving the stale value forever. `alert` was exactly that.
+        let base = alert_pattern("stunned", "OLD");
+        let mut engine = CoreHighlightEngine::new(vec![base.clone()]);
+
+        let mut edited = base.clone();
+        edited.alert.as_mut().expect("alert").banner = Some("NEW".to_string());
+        assert!(
+            engine.update_if_changed(vec![edited]),
+            "an alert-only edit must rebuild"
+        );
+
+        let result = engine.apply_highlights(&[make_segment("You are stunned")], "main");
+        assert_eq!(result.alerts[0].banner.as_deref(), Some("NEW"));
+    }
+
+    #[test]
+    fn adding_or_removing_an_alert_changes_the_hash() {
+        let plain = make_pattern("kobold");
+        let alerting = alert_pattern("kobold", "KOBOLD");
+        assert_ne!(
+            CoreHighlightEngine::compute_hash(&[plain.clone()]),
+            CoreHighlightEngine::compute_hash(&[alerting.clone()]),
+            "gaining an alert is a change"
+        );
+        assert_eq!(
+            CoreHighlightEngine::compute_hash(&[plain.clone()]),
+            CoreHighlightEngine::compute_hash(&[plain]),
+            "identical rules still hash equal"
+        );
+    }
+
+    #[test]
+    fn a_pattern_less_condition_rule_never_matches_text() {
+        // Condition-driven alerts have an empty pattern. An empty regex is
+        // valid and matches EVERY line, so without an explicit guard such a
+        // rule would fire its alert (and apply its colors) on all game text.
+        let mut p = alert_pattern("", "SHOULD NOT FIRE");
+        p.fg = Some("#ff0000".to_string());
+        let engine = CoreHighlightEngine::new(vec![p]);
+
+        let result = engine.apply_highlights(&[make_segment("any ordinary line")], "main");
+        assert!(
+            result.alerts.is_empty(),
+            "a rule with no pattern has no text trigger"
+        );
+    }
+
+    #[test]
+    fn patterns_without_alerts_produce_none() {
+        // Plain coloring rules must not manufacture alerts.
+        let mut p = make_pattern("ordinary");
+        p.fg = Some("#FF0000".to_string());
+        let engine = CoreHighlightEngine::new(vec![p]);
+        let result = engine.apply_highlights(&[make_segment("ordinary text")], "main");
+        assert!(result.alerts.is_empty());
     }
 
     // ===========================================
@@ -1787,6 +2191,8 @@ mod tests {
                 mono: false,
                 span_type: SpanType::Normal,
                 link_data: None,
+                custom_emoji: None,
+                inline_image: None,
             },
             TextSegment {
                 text: "red text".to_string(),
@@ -1796,6 +2202,8 @@ mod tests {
                 mono: false,
                 span_type: SpanType::Normal,
                 link_data: None,
+                custom_emoji: None,
+                inline_image: None,
             },
         ];
 
@@ -1826,6 +2234,8 @@ mod tests {
             mono: false,
             span_type: SpanType::Normal,
             link_data: None,
+            custom_emoji: None,
+            inline_image: None,
         }];
 
         let result = engine.apply_highlights(&segments, "main");

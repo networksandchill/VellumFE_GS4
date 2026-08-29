@@ -35,6 +35,8 @@ pub enum WidgetType {
     InjuryDoll,
     Hand,
     ActiveEffects,
+    /// Saga quest panel (objectives feed). Reads from GameState.objectives.
+    Quests,
     Targets, // New component-based (default)
     Players,
     Items, // Room objects (non-creatures)
@@ -57,6 +59,25 @@ pub enum WidgetType {
     /// A resident game dialog panel (combat, befriend, ...) rendered from
     /// the accumulated dialog store by its id.
     DialogPanel,
+    /// Watched spells currently NOT active in ActiveSpells/Buffs.
+    /// Reads from GameState (character.watched_spells + effects).
+    MissingSpells,
+    /// Status cards for every other VellumFE instance on this machine,
+    /// clustered by group. Reads from the MultiAccountHub on the GUI app,
+    /// not from GameState.
+    MultiAccount,
+    /// Structured inventory tree from the extended feed's managed snapshot
+    /// (`.invsync`): containers with capacities and open/closed state,
+    /// items nested under their real parents. Reads
+    /// `GameState.managed_inventory`.
+    Containers,
+    /// Bestiary browser (GUI: search/filter/entry pages over the bundled
+    /// codex; TUI points at .bestiary).
+    BestiaryView,
+    /// Sprite-based creature field: the room's hostiles as cards on a
+    /// perspective floor, placed by the core solver. Reads
+    /// `AppCore.creature_field` + `GameState.room_creatures`.
+    CreatureField,
 }
 
 impl WidgetType {
@@ -86,8 +107,13 @@ impl WidgetType {
             "dashboard" => Some(WidgetType::Dashboard),
             "hand" => Some(WidgetType::Hand),
             "active_effects" => Some(WidgetType::ActiveEffects),
+            "quests" => Some(WidgetType::Quests),
             "targets" => Some(WidgetType::Targets), // Component-based (default)
             "players" => Some(WidgetType::Players),
+            "missingspells" => Some(WidgetType::MissingSpells),
+            "containers" => Some(WidgetType::Containers),
+            "bestiaryview" => Some(WidgetType::BestiaryView),
+            "multiaccount" => Some(WidgetType::MultiAccount),
             "items" => Some(WidgetType::Items),
             "spells" => Some(WidgetType::Spells),
             "perception" => Some(WidgetType::Perception),
@@ -101,6 +127,7 @@ impl WidgetType {
             "hotkeybar" => Some(WidgetType::Hotkeybar),
             "minivitals" => Some(WidgetType::MiniVitals),
             "betrayer" => Some(WidgetType::Betrayer),
+            "creaturefield" | "creature_field" => Some(WidgetType::CreatureField),
             "webui" | "lichui" => Some(WidgetType::WebUi),
             "map" => Some(WidgetType::Map),
             "dialogpanel" | "dialog_panel" => Some(WidgetType::DialogPanel),
@@ -124,9 +151,14 @@ impl WidgetType {
         "dashboard",
         "hand",
         "active_effects",
+        "quests",
         "targets",
         "players",
         "spells",
+        "missingspells",
+        "containers",
+        "bestiaryview",
+        "multiaccount",
         "perception",
         "performance",
         "spacer",
@@ -138,6 +170,7 @@ impl WidgetType {
         "hotkeybar",
         "minivitals",
         "betrayer",
+        "creaturefield",
         "webui",
         "map",
         "dialogpanel",
@@ -172,6 +205,9 @@ pub enum WindowContent {
     },
     Spells(TextContent), // Spells window - similar to Inventory but with link caching
     ActiveEffects(ActiveEffectsContent), // Active effects (buffs, debuffs, cooldowns, active spells)
+    /// Saga quest panel (objectives feed)
+    /// Reads from GameState.objectives
+    Quests,
     /// Component-based target list (room objs)
     /// Reads from GameState.room_creatures
     Targets,
@@ -181,6 +217,23 @@ pub enum WindowContent {
     /// Component-based items list (room objs, non-creatures)
     /// Reads from GameState.room_objects
     Items,
+    /// Multi-account status cards: one per sibling VellumFE instance on
+    /// this machine, grouped by `core::multiaccount::cluster_peers`. Carries
+    /// no data -- the peer table lives on the GUI app (MultiAccountHub is
+    /// neither Clone nor Debug) and arrives via WidgetRenderSettings.
+    MultiAccount,
+    /// Missing-spells watchlist (watched spells not currently active).
+    /// Reads from GameState.character.watched_spells + effects.
+    MissingSpells,
+    /// Managed-inventory container tree (extended feed snapshot).
+    /// Reads from GameState.managed_inventory (no data stored here).
+    Containers,
+    /// Bestiary browser; data comes from the bundled codex, view state
+    /// lives frontend-side.
+    BestiaryView,
+    /// Creature field: no data stored here — placement lives on
+    /// `AppCore.creature_field`, roster on `GameState.room_creatures`.
+    CreatureField,
     Dashboard {
         indicators: Vec<(String, u8)>, // (id, value) pairs
     },
@@ -663,7 +716,16 @@ mod tests {
     /// Move floors the origin at (0,0) — dragging past the top-left edge.
     #[test]
     fn apply_window_drag_move_floors_at_origin() {
-        let out = apply_window_drag(DragOperation::Move, pos(2, 2, 20, 8), -10, -10, 5, 3, 100, 40);
+        let out = apply_window_drag(
+            DragOperation::Move,
+            pos(2, 2, 20, 8),
+            -10,
+            -10,
+            5,
+            3,
+            100,
+            40,
+        );
         assert_eq!((out.x.get(), out.y.get()), (0, 0));
     }
 
@@ -671,16 +733,32 @@ mod tests {
     #[test]
     fn apply_window_drag_move_clamps_to_stay_onscreen() {
         // term 100x40, window 20x8 -> max origin (80, 32). Drag far right/down.
-        let out =
-            apply_window_drag(DragOperation::Move, pos(50, 20, 20, 8), 1000, 1000, 5, 3, 100, 40);
+        let out = apply_window_drag(
+            DragOperation::Move,
+            pos(50, 20, 20, 8),
+            1000,
+            1000,
+            5,
+            3,
+            100,
+            40,
+        );
         assert_eq!((out.x.get(), out.y.get()), (80, 32));
     }
 
     /// ResizeRight grows the width by dx; origin and height untouched.
     #[test]
     fn apply_window_drag_resize_right_grows_width() {
-        let out =
-            apply_window_drag(DragOperation::ResizeRight, pos(10, 5, 20, 8), 15, 0, 5, 3, 100, 40);
+        let out = apply_window_drag(
+            DragOperation::ResizeRight,
+            pos(10, 5, 20, 8),
+            15,
+            0,
+            5,
+            3,
+            100,
+            40,
+        );
         assert_eq!(
             (out.x.get(), out.y.get(), out.width.get(), out.height.get()),
             (10, 5, 35, 8)
@@ -707,16 +785,32 @@ mod tests {
     #[test]
     fn apply_window_drag_resize_right_clamps_to_terminal_edge() {
         // x=90 in a 100-wide terminal -> max width 10.
-        let out =
-            apply_window_drag(DragOperation::ResizeRight, pos(90, 5, 5, 8), 1000, 0, 3, 3, 100, 40);
+        let out = apply_window_drag(
+            DragOperation::ResizeRight,
+            pos(90, 5, 5, 8),
+            1000,
+            0,
+            3,
+            3,
+            100,
+            40,
+        );
         assert_eq!(out.width.get(), 10);
     }
 
     /// ResizeBottom grows height by dy, floored at min, clamped to term-y.
     #[test]
     fn apply_window_drag_resize_bottom() {
-        let grow =
-            apply_window_drag(DragOperation::ResizeBottom, pos(0, 10, 20, 8), 0, 12, 5, 3, 100, 40);
+        let grow = apply_window_drag(
+            DragOperation::ResizeBottom,
+            pos(0, 10, 20, 8),
+            0,
+            12,
+            5,
+            3,
+            100,
+            40,
+        );
         assert_eq!(grow.height.get(), 20);
         // Clamp: y=35 in 40-tall term -> max height 5.
         let clamp = apply_window_drag(
