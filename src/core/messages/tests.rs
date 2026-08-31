@@ -1823,6 +1823,116 @@ fn test_room_desc_clears_on_empty_component() {
     assert_eq!(game_state.room_description_generation, 2);
 }
 
+/// A tabbed window whose tab subscribes to the `Spells` stream must be
+/// filled from the spells buffer. The stream is diverted out of normal text
+/// routing (element.rs accumulates it instead of emitting segments), so a
+/// tab that merely subscribes would otherwise render empty forever — which
+/// is exactly what a layout with the spells widget hidden looked like.
+#[test]
+fn spells_stream_fills_a_subscribed_tab() {
+    let mut parser = crate::parser::XmlParser::new();
+    let mut processor = create_test_processor();
+    let mut game_state = GameState::new();
+    let mut ui_state = UiState::default();
+
+    let mut main = crate::data::window::WindowState::new_text("main", 100);
+    main.content = WindowContent::TabbedText(crate::data::TabbedTextContent::new(
+        vec![
+            (
+                "Story".to_string(),
+                vec!["main".to_string()],
+                false,
+                false,
+                crate::config::TimestampPosition::End,
+            ),
+            (
+                "Spells".to_string(),
+                vec!["Spells".to_string()],
+                false,
+                true,
+                crate::config::TimestampPosition::End,
+            ),
+        ],
+        100,
+    ));
+    ui_state.windows.insert("main".to_string(), main);
+    processor.update_text_stream_subscribers(&ui_state);
+
+    let feed = |processor: &mut MessageProcessor,
+                parser: &mut crate::parser::XmlParser,
+                game_state: &mut GameState,
+                ui_state: &mut UiState,
+                lines: &[&str]| {
+        for line in lines {
+            for element in parser.parse_line(line) {
+                processor.process_element(
+                    &element,
+                    game_state,
+                    ui_state,
+                    &mut std::collections::HashMap::new(),
+                    &mut None,
+                    &mut false,
+                    &mut None,
+                    &mut None,
+                    &mut None,
+                    None,
+                );
+            }
+        }
+    };
+
+    feed(
+        &mut processor,
+        &mut parser,
+        &mut game_state,
+        &mut ui_state,
+        &[
+            "<clearStream id='Spells'/>",
+            "<pushStream id='Spells'/>Elemental Defense III (503)   00:14:59",
+            "<popStream/>",
+            "<pushStream id='Spells'/>Mana Leech (516)   00:29:42",
+            "<popStream/>",
+            "<prompt time='1700000000'>&gt;</prompt>",
+        ],
+    );
+
+    let tab_lines = |ui_state: &UiState| -> Vec<String> {
+        let WindowContent::TabbedText(tabbed) = &ui_state.windows["main"].content else {
+            panic!("not tabbed");
+        };
+        tabbed.tabs[1]
+            .content
+            .lines
+            .iter()
+            .map(|l| l.segments.iter().map(|s| s.text.as_str()).collect())
+            .collect()
+    };
+
+    let lines = tab_lines(&ui_state);
+    assert_eq!(lines.len(), 2, "spells tab must hold both lines: {lines:?}");
+    assert!(lines[0].contains("Elemental Defense III"), "{lines:?}");
+    assert!(lines[1].contains("Mana Leech"), "{lines:?}");
+
+    // A second snapshot replaces the tab rather than appending to it —
+    // spells are full state, not a scrolling feed.
+    feed(
+        &mut processor,
+        &mut parser,
+        &mut game_state,
+        &mut ui_state,
+        &[
+            "<clearStream id='Spells'/>",
+            "<pushStream id='Spells'/>Mana Leech (516)   00:28:11",
+            "<popStream/>",
+            "<prompt time='1700000001'>&gt;</prompt>",
+        ],
+    );
+
+    let lines = tab_lines(&ui_state);
+    assert_eq!(lines.len(), 1, "resend must replace, not append: {lines:?}");
+    assert!(lines[0].contains("00:28:11"), "{lines:?}");
+}
+
 #[test]
 fn test_spellbook_mirrors_to_game_state_on_prompt_flush() {
     // Drive a real Spells stream + prompt the way the game sends it: each

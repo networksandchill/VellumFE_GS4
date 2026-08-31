@@ -126,7 +126,12 @@ impl MessageProcessor {
         self.reserve_buffer.clear();
     }
 
-    /// Flush spells buffer to all Spells windows (only if content changed)
+    /// Flush spells buffer to every spells sink (only if content changed):
+    /// `spells` widgets, and tabs of a tabbed window that subscribe to the
+    /// `Spells` stream. The stream never reaches a window as ordinary text
+    /// (element.rs diverts it into this buffer), so a tab has to be filled
+    /// from here or it renders empty.
+    ///
     /// Unlike inventory, spells buffer is NOT cleared after flushing because spells
     /// are sent once at login and must persist for newly created windows
     pub fn flush_spells_buffer(&mut self, ui_state: &mut UiState) {
@@ -165,6 +170,39 @@ impl MessageProcessor {
                         content.lines.len()
                     );
                     updated_count += 1;
+                }
+                // A "Spells" tab in a tabbed window is an ordinary text tab
+                // that no text ever reaches, so paint the snapshot into it
+                // the same way. Clearing and bumping the generation before
+                // the refill is what tells the frontend sync to resync the
+                // whole tab instead of appending the lines a second time.
+                if let WindowContent::TabbedText(ref mut tabbed) = window.content {
+                    for tab in tabbed.tabs.iter_mut() {
+                        if !tab
+                            .definition
+                            .streams
+                            .iter()
+                            .any(|s| s.eq_ignore_ascii_case("Spells"))
+                        {
+                            continue;
+                        }
+                        tab.content.lines.clear();
+                        tab.content.generation = tab.content.generation.wrapping_add(1);
+                        for line_segments in &self.spells_buffer {
+                            tab.content.add_line(StyledLine {
+                                segments: line_segments.clone(),
+                                stream: String::from("Spells"),
+                                timestamp: None,
+                            });
+                        }
+                        tracing::debug!(
+                            "Updated spells tab '{}' in window '{}' with {} lines",
+                            tab.definition.name,
+                            name,
+                            tab.content.lines.len()
+                        );
+                        updated_count += 1;
+                    }
                 }
             }
 

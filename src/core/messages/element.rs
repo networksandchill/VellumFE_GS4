@@ -312,10 +312,29 @@ impl MessageProcessor {
                         self.spells_buffer.clear();
                         self.spells_line_buffer.clear();
                         self.previous_spells.clear();
-                        // Clear the window content
+                        // Clear the window content — spells widgets and any
+                        // tab subscribed to the stream, which is filled from
+                        // the same buffer (see flush_spells_buffer).
                         for window in ui_state.windows.values_mut() {
-                            if let WindowContent::Spells(ref mut content) = window.content {
-                                content.lines.clear();
+                            match &mut window.content {
+                                WindowContent::Spells(ref mut content) => {
+                                    content.lines.clear();
+                                }
+                                WindowContent::TabbedText(ref mut tabbed) => {
+                                    for tab in tabbed.tabs.iter_mut() {
+                                        if tab
+                                            .definition
+                                            .streams
+                                            .iter()
+                                            .any(|s| s.eq_ignore_ascii_case("Spells"))
+                                        {
+                                            tab.content.lines.clear();
+                                            tab.content.generation =
+                                                tab.content.generation.wrapping_add(1);
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                         tracing::debug!("ClearStream Spells - cleared buffer and window(s)");
