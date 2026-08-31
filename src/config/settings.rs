@@ -103,11 +103,27 @@ pub struct ConnectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game: Option<String>,
 
-    /// Shell command `.connect` runs to restart Lich when nothing is
-    /// listening on host:port (Lich exits with the game). `.connect` waits
-    /// for the port to start accepting, then attaches.
+    /// Shell command `.connect` runs when Lich is nowhere to be found (it
+    /// exits with the game). `.connect` then waits for Lich to come back and
+    /// attaches to whatever port it bound — the relaunched Lich need not
+    /// land on the port this session started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relaunch_command: Option<String>,
+
+    /// Port this session was actually launched against (`--port`), which is
+    /// not a setting: Lich hands out a fresh detachable-client port per
+    /// instance, so persisting it would pin the profile to a port that dies
+    /// with that Lich. Never serialized; read through `effective_port`.
+    #[serde(skip)]
+    pub runtime_port: Option<u16>,
+}
+
+impl ConnectionConfig {
+    /// The port to dial: the one this session was launched with, falling
+    /// back to the configured setting.
+    pub fn effective_port(&self) -> u16 {
+        self.runtime_port.unwrap_or(self.port)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -34,10 +34,10 @@ impl Config {
             config.sorter.enabled = true;
         }
 
-        // Override port from command line (if specified)
-        if let Some(port) = port_override {
-            config.connection.port = port;
-        }
+        // Port from the command line applies to this session only: it is a
+        // per-run address, not a setting, and writing it back would pin the
+        // profile to a dead port once that Lich exits.
+        config.connection.runtime_port = port_override;
 
         // Store character name for later saves
         config.character = character.map(|s| s.to_string());
@@ -570,10 +570,10 @@ impl Config {
             config.sorter.enabled = true;
         }
 
-        // Override port from command line (if specified)
-        if let Some(port) = port_override {
-            config.connection.port = port;
-        }
+        // Port from the command line applies to this session only: it is a
+        // per-run address, not a setting, and writing it back would pin the
+        // profile to a dead port once that Lich exits.
+        config.connection.runtime_port = port_override;
 
         // Store character name for later saves
         config.character = character.map(|s| s.to_string());
@@ -752,6 +752,7 @@ impl Default for Config {
                 password: None,
                 game: None,
                 relaunch_command: None,
+                runtime_port: None,
             },
             ui: UiConfig {
                 buffer_size: default_buffer_size(),

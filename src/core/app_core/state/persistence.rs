@@ -598,7 +598,13 @@ impl AppCore {
                 match toml::from_str::<crate::config::Config>(&contents) {
                     Ok(new_config) => {
                         // Update only the settings sections, preserve character name and runtime state
+                        // The session's `--port` is runtime state, not a
+                        // setting, and the file never states it: carry it
+                        // across or a reload would drop the connection back
+                        // to whatever port the profile happens to name.
+                        let runtime_port = self.config.connection.runtime_port;
                         self.config.connection = new_config.connection;
+                        self.config.connection.runtime_port = runtime_port;
                         self.config.ui = new_config.ui;
                         self.config.sound = new_config.sound;
                         self.config.event_patterns = new_config.event_patterns;

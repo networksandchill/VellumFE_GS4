@@ -844,7 +844,7 @@ impl VellumGuiApp {
         }
 
         let host = app_core.config.connection.host.clone();
-        let port = app_core.config.connection.port;
+        let port = app_core.config.connection.effective_port();
 
         // Retain everything a later `.reconnect` needs. `server_tx` feeds the
         // forwarder that wakes egui; keep a clone so a reconnect can spawn a

@@ -766,7 +766,10 @@ fn main() -> Result<()> {
 
     // Apply CLI flag overrides (CLI takes precedence over config.toml)
     if let Some(port) = cli.port {
-        config.connection.port = port;
+        // Session-only (see ConnectionConfig::runtime_port): a Lich
+        // detachable-client port belongs to one Lich instance, so it must
+        // not be written back into the profile as a setting.
+        config.connection.runtime_port = Some(port);
     }
     if let Some(ref host) = cli.host {
         config.connection.host = host.clone();

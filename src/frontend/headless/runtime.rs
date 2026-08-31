@@ -154,11 +154,29 @@ impl Supervisor {
                     Some(t) => (t.host.clone(), t.port),
                     None => (
                         app_core.config.connection.host.clone(),
-                        app_core.config.connection.port,
+                        app_core.config.connection.effective_port(),
                     ),
                 };
                 let login_key = self.login_key.clone();
+                // Re-attaching after a drop: Lich binds a fresh
+                // detachable-client port per instance, so the port the lost
+                // session used can already be dead and its session file names
+                // the live one. A first connect keeps the port it was given —
+                // that one is known good, and the probe would briefly occupy
+                // Lich's single frontend slot for nothing.
+                let character = self
+                    .character
+                    .clone()
+                    .filter(|_| self.reconnect_attempt > 0);
                 tokio::spawn(async move {
+                    let port = match character {
+                        Some(character) => {
+                            crate::network::probe_lich_port(&host, port, Some(&character))
+                                .await
+                                .unwrap_or(port)
+                        }
+                        None => port,
+                    };
                     LichConnection::start(&host, port, login_key, server_tx, command_rx, raw_logger)
                         .await
                 })

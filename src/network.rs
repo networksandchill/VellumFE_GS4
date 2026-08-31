@@ -338,6 +338,88 @@ pub fn normalize_lich_host(raw: &str) -> Result<String, String> {
     Ok(host.to_string())
 }
 
+/// Read the port out of the character's Lich session file, if one exists.
+///
+/// Lich, started with `--detachable-client`, writes
+/// `<tmpdir>/simutronics/sessions/<Character>.session` holding the host and
+/// port it actually bound (`{"name":..,"host":..,"port":..}`) and deletes it
+/// on exit. With an OS-picked port (`--detachable-client=0`) that number is
+/// different for every Lich instance, so the port this frontend was launched
+/// with dies with the Lich that owned it — the session file is the only way
+/// `.reconnect` can find where the current one is listening.
+///
+/// The filename Lich builds is Ruby's `name.downcase.capitalize`, matched here.
+pub fn lich_session_port(character: &str) -> Option<u16> {
+    session_port_in(&std::env::temp_dir(), character)
+}
+
+/// [`lich_session_port`] against an explicit temp directory, so the file
+/// format can be tested without touching the machine's real one.
+fn session_port_in(tmp_dir: &Path, character: &str) -> Option<u16> {
+    let path = tmp_dir
+        .join("simutronics")
+        .join("sessions")
+        .join(lich_session_file_name(character)?);
+    let text = fs::read_to_string(&path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let port = value.get("port")?.as_u64()?;
+    u16::try_from(port).ok().filter(|p| *p != 0)
+}
+
+/// The session file Lich writes for `character`: Ruby's
+/// `name.downcase.capitalize` plus the extension, so "ASOMA" and "asoma"
+/// both land on "Asoma.session".
+fn lich_session_file_name(character: &str) -> Option<String> {
+    let lower = character.trim().to_lowercase();
+    let mut chars = lower.chars();
+    let first = chars.next()?;
+    let mut name: String = first.to_uppercase().collect();
+    name.push_str(chars.as_str());
+    name.push_str(".session");
+    Some(name)
+}
+
+/// True for hosts that resolve to this machine, where a local Lich session
+/// file describes the Lich we are actually talking to.
+fn is_local_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Where Lich is accepting connections right now: `port` when something is
+/// still listening there, otherwise the port the character's session file
+/// names. `None` means Lich is gone from both.
+///
+/// The probe connection is dropped immediately; it briefly occupies Lich's
+/// single frontend slot, so callers give it a moment before attaching.
+pub async fn probe_lich_port(host: &str, port: u16, character: Option<&str>) -> Option<u16> {
+    probe_lich_port_in(&std::env::temp_dir(), host, port, character).await
+}
+
+/// [`probe_lich_port`] against an explicit temp directory (see
+/// [`session_port_in`]).
+async fn probe_lich_port_in(
+    tmp_dir: &Path,
+    host: &str,
+    port: u16,
+    character: Option<&str>,
+) -> Option<u16> {
+    if TcpStream::connect((host, port)).await.is_ok() {
+        return Some(port);
+    }
+    if !is_local_host(host) {
+        return None;
+    }
+    let moved = session_port_in(tmp_dir, character?)?;
+    if moved == port {
+        return None;
+    }
+    TcpStream::connect((host, moved)).await.ok()?;
+    Some(moved)
+}
+
 impl LichConnection {
     /// Connect to Lich, spawn read loop, and forward commands supplied via the provided channel.
     ///
@@ -1295,6 +1377,120 @@ mod eaccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ========== Lich session file tests ==========
+
+    #[test]
+    fn session_file_name_matches_ruby_capitalize() {
+        // Lich builds the name with `name.downcase.capitalize`; anything
+        // else and .reconnect reads a file that does not exist.
+        assert_eq!(
+            lich_session_file_name("Asoma").as_deref(),
+            Some("Asoma.session")
+        );
+        assert_eq!(
+            lich_session_file_name("ASOMA").as_deref(),
+            Some("Asoma.session")
+        );
+        assert_eq!(
+            lich_session_file_name(" asoma ").as_deref(),
+            Some("Asoma.session")
+        );
+        assert_eq!(
+            lich_session_file_name("McDuff").as_deref(),
+            Some("Mcduff.session")
+        );
+        assert_eq!(lich_session_file_name("   "), None);
+    }
+
+    #[test]
+    fn session_port_reads_lichs_descriptor() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("simutronics").join("sessions");
+        std::fs::create_dir_all(&dir).expect("create sessions dir");
+        std::fs::write(
+            dir.join("Asoma.session"),
+            r#"{"name":"Asoma","host":"127.0.0.1","port":52341}"#,
+        )
+        .expect("write session");
+
+        assert_eq!(session_port_in(tmp.path(), "asoma"), Some(52341));
+        // No session file: Lich is not running under that name.
+        assert_eq!(session_port_in(tmp.path(), "Irim"), None);
+    }
+
+    #[test]
+    fn session_port_rejects_unusable_descriptors() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("simutronics").join("sessions");
+        std::fs::create_dir_all(&dir).expect("create sessions dir");
+        // Port 0 is what Lich was asked to bind, never what it bound.
+        std::fs::write(dir.join("Zero.session"), r#"{"name":"Zero","port":0}"#).unwrap();
+        std::fs::write(dir.join("Torn.session"), "{\"name\":\"Torn\",\"po").unwrap();
+        std::fs::write(dir.join("Empty.session"), "").unwrap();
+
+        assert_eq!(session_port_in(tmp.path(), "Zero"), None);
+        assert_eq!(session_port_in(tmp.path(), "Torn"), None);
+        assert_eq!(session_port_in(tmp.path(), "Empty"), None);
+    }
+
+    /// A port nothing is listening on: bind one, read it back, drop it.
+    fn dead_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.local_addr().expect("addr").port()
+    }
+
+    #[tokio::test]
+    async fn probe_follows_lich_to_its_new_port() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("simutronics").join("sessions");
+        std::fs::create_dir_all(&dir).expect("create sessions dir");
+
+        // Stand in for the Lich that is running now, on a port this session
+        // was never told about.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let live = listener.local_addr().expect("addr").port();
+        std::fs::write(
+            dir.join("Testy.session"),
+            format!(r#"{{"name":"Testy","host":"127.0.0.1","port":{live}}}"#),
+        )
+        .expect("write session");
+
+        let stale = dead_port();
+        assert_eq!(
+            probe_lich_port_in(tmp.path(), "127.0.0.1", stale, Some("Testy")).await,
+            Some(live),
+            "reconnect must follow the session file to the live Lich"
+        );
+        // A live port is used as-is, session file or not.
+        assert_eq!(
+            probe_lich_port_in(tmp.path(), "127.0.0.1", live, Some("Testy")).await,
+            Some(live)
+        );
+        // No character, no session file, nothing listening: nothing to attach to.
+        assert_eq!(
+            probe_lich_port_in(tmp.path(), "127.0.0.1", stale, None).await,
+            None
+        );
+        assert_eq!(
+            probe_lich_port_in(tmp.path(), "127.0.0.1", stale, Some("Nobody")).await,
+            None
+        );
+    }
+
+    #[test]
+    fn only_local_hosts_consult_the_session_file() {
+        // The session file describes a Lich on THIS machine; a remote host
+        // must keep dialing the port it was given.
+        assert!(is_local_host("127.0.0.1"));
+        assert!(is_local_host("localhost"));
+        assert!(is_local_host("LocalHost"));
+        assert!(is_local_host("::1"));
+        assert!(!is_local_host("192.168.1.50"));
+        assert!(!is_local_host("pc.local"));
+    }
 
     // ========== decode_wire_line tests ==========
 

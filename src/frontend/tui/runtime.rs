@@ -221,6 +221,87 @@ fn save_console_size(profile: &str) {
     }
 }
 
+/// Feedback lines flow through the normal parser path so they show in the
+/// main window (tracing alone is invisible mid-session).
+async fn say(tx: &tokio::sync::mpsc::Sender<crate::network::ServerMessage>, msg: &str) {
+    let _ = tx
+        .send(crate::network::ServerMessage::Text(format!("{msg}\n")))
+        .await;
+}
+
+/// The port to attach to on a reconnect, or `None` when there is nothing to
+/// attach to (the reason is already in the game window).
+///
+/// The port this session started on belongs to one Lich instance: Lich picks
+/// its detachable-client port at run time, so the number dies with that Lich
+/// and its replacement binds somewhere else. Ask where Lich is now — the
+/// session file it writes per character — instead of re-dialing a number that
+/// can already be dead. When Lich is gone entirely, `relaunch` restarts it and
+/// we wait for it to come back, again on whatever port it chooses.
+async fn reconnect_port(
+    host: &str,
+    port: u16,
+    character: Option<&str>,
+    relaunch: Option<String>,
+    server_tx: &tokio::sync::mpsc::Sender<crate::network::ServerMessage>,
+) -> Option<u16> {
+    if let Some(found) = crate::network::probe_lich_port(host, port, character).await {
+        if found != port {
+            say(
+                server_tx,
+                &format!("Lich moved to port {found}; attaching there."),
+            )
+            .await;
+        }
+        return Some(found);
+    }
+
+    // Nothing listening anywhere: Lich is gone. Restart it if we know how.
+    let Some(cmd) = relaunch else {
+        say(
+            server_tx,
+            "Lich is not running and no [connection] relaunch_command is configured in config.toml.",
+        )
+        .await;
+        return None;
+    };
+    say(server_tx, &format!("Lich is not running; launching: {cmd}")).await;
+    if let Err(e) = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(&cmd)
+        .spawn()
+    {
+        say(server_tx, &format!("Failed to run relaunch command: {e}")).await;
+        return None;
+    }
+
+    let mut found = None;
+    for _ in 0..120 {
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        found = crate::network::probe_lich_port(host, port, character).await;
+        if found.is_some() {
+            break;
+        }
+    }
+    let Some(found) = found else {
+        say(
+            server_tx,
+            "Lich did not come up within 2 minutes; giving up. Try .reconnect again.",
+        )
+        .await;
+        return None;
+    };
+    // The port probe briefly occupied Lich's single frontend slot; give it a
+    // moment to free it.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    say(
+        server_tx,
+        &format!("Lich is up on port {found}; attaching..."),
+    )
+    .await;
+    Some(found)
+}
+
 /// Async TUI main loop with network support
 async fn async_run(
     config: crate::config::Config,
@@ -246,7 +327,7 @@ async fn async_run(
 
     // Store connection info
     let host = config.connection.host.clone();
-    let port = config.connection.port;
+    let port = config.connection.effective_port();
 
     // Set global color mode BEFORE creating frontend or any widgets
     // This ensures ALL color parsing respects the mode from config
@@ -385,23 +466,24 @@ async fn async_run(
     // around so `.reconnect` can re-dial after a disconnect; `server_tx` is
     // cloned so a fresh task feeds the same `server_rx` the loop reads.
     // `raw_logger` owns a thread and can't be cloned, so each spawn takes
-    // its own (a reconnect rebuilds it from `app_core.config`). On a
-    // reconnect in Lich mode with nothing listening — Lich exits with the
-    // game — the configured relaunch_command restarts it and we wait for
-    // the port before attaching.
+    // its own (a reconnect rebuilds it from `app_core.config`). A reconnect
+    // in Lich mode resolves the port first (see `reconnect_port`), which is
+    // what `character` is for.
+    //
+    // The name Lich files this session under: the CLI character, falling back
+    // to the configured one.
+    let session_character = character
+        .clone()
+        .or_else(|| app_core.config.connection.character.clone());
     let spawn_network = |direct: Option<crate::network::DirectConnectConfig>,
                          host: String,
                          login_key: Option<String>,
+                         character: Option<String>,
                          server_tx: mpsc::Sender<ServerMessage>,
                          command_rx: mpsc::UnboundedReceiver<String>,
                          raw_logger,
                          relaunch: Option<String>,
                          reconnect: bool| {
-        // Feedback lines flow through the normal parser path so they show
-        // in the main window (tracing alone is invisible mid-session).
-        async fn say(tx: &mpsc::Sender<ServerMessage>, msg: &str) {
-            let _ = tx.send(ServerMessage::Text(format!("{msg}\n"))).await;
-        }
         match direct {
             Some(cfg) => tokio::spawn(async move {
                 if let Err(e) =
@@ -413,46 +495,20 @@ async fn async_run(
                 }
             }),
             None => tokio::spawn(async move {
-                let addr = format!("{host}:{port}");
-                if reconnect && tokio::net::TcpStream::connect(&addr).await.is_err() {
-                    // Nothing listening: Lich is gone. Restart it if we know how.
-                    let Some(cmd) = relaunch else {
-                        say(
-                            &server_tx,
-                            "Lich is not running and no [connection] relaunch_command is configured in config.toml.",
-                        )
-                        .await;
-                        let _ = server_tx.send(ServerMessage::Disconnected).await;
-                        return;
-                    };
-                    say(&server_tx, &format!("Lich is not running; launching: {cmd}")).await;
-                    match tokio::process::Command::new("sh").arg("-c").arg(&cmd).spawn() {
-                        Ok(_) => {
-                            let mut up = false;
-                            for _ in 0..120 {
-                                tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-                                if tokio::net::TcpStream::connect(&addr).await.is_ok() {
-                                    up = true;
-                                    break;
-                                }
-                            }
-                            if !up {
-                                say(&server_tx, "Lich did not come up within 2 minutes; giving up. Try .reconnect again.").await;
-                                let _ = server_tx.send(ServerMessage::Disconnected).await;
-                                return;
-                            }
-                            // The port probe briefly occupied Lich's single
-                            // frontend slot; give it a moment to free it.
-                            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                            say(&server_tx, "Lich is up; attaching...").await;
-                        }
-                        Err(e) => {
-                            say(&server_tx, &format!("Failed to run relaunch command: {e}")).await;
+                let port = if reconnect {
+                    match reconnect_port(&host, port, character.as_deref(), relaunch, &server_tx)
+                        .await
+                    {
+                        Some(port) => port,
+                        // Already reported to the user; nothing to attach to.
+                        None => {
                             let _ = server_tx.send(ServerMessage::Disconnected).await;
                             return;
                         }
                     }
-                }
+                } else {
+                    port
+                };
                 if let Err(e) = LichConnection::start(
                     &host,
                     port,
@@ -474,6 +530,7 @@ async fn async_run(
         direct.clone(),
         host.clone(),
         login_key.clone(),
+        session_character.clone(),
         server_tx.clone(),
         command_rx,
         raw_logger,
@@ -608,6 +665,7 @@ async fn async_run(
                     direct.clone(),
                     host.clone(),
                     login_key.clone(),
+                    session_character.clone(),
                     server_tx.clone(),
                     new_command_rx,
                     raw_logger,

@@ -250,6 +250,24 @@ mod tests {
     }
 
     #[test]
+    fn a_session_port_never_reaches_the_saved_file() {
+        // `--port` is the address of one Lich instance, not a setting: a
+        // detachable-client port dies with that Lich, so saving it would
+        // pin the profile to a dead port. (Regression: an OS-picked port
+        // was written into a profile and every later .connect re-dialed it.)
+        let mut config = Config::default();
+        config.connection.runtime_port = Some(62557);
+        let base = Config::default();
+        let rendered = sparse_config_toml("", &config, &base).unwrap();
+        assert!(
+            !rendered.contains("62557"),
+            "session port leaked into the saved config:\n{rendered}"
+        );
+        assert_eq!(config.connection.effective_port(), 62557);
+        assert_eq!(config.connection.port, Config::default().connection.port);
+    }
+
+    #[test]
     fn profile_layer_wins_over_global() {
         let global = "[ui]\nbuffer_size = 5000\n";
         let profile = "[ui]\nbuffer_size = 200\n";

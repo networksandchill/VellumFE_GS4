@@ -54,7 +54,14 @@ impl VellumGuiApp {
                 let host = self.reconnect_host.clone();
                 let port = self.reconnect_port;
                 let login_key = self.reconnect_login_key.clone();
+                // Lich hands out a detachable-client port per instance, so
+                // the port this session started on dies with the Lich that
+                // owned it. Ask the session file where the live one is.
+                let character = self.app_core.config.connection.character.clone();
                 self._runtime.spawn(async move {
+                    let port = crate::network::probe_lich_port(&host, port, character.as_deref())
+                        .await
+                        .unwrap_or(port);
                     if let Err(err) = LichConnection::start(
                         &host, port, login_key, server_tx, command_rx, raw_logger,
                     )
