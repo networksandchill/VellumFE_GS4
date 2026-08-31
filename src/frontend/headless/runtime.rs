@@ -1225,6 +1225,7 @@ fn dispatch_ui_action(app_core: &mut AppCore, action: crate::data::UiAction) -> 
         | A::WebUiOff
         | A::WebUiOpen(_)
         | A::LauncherEditor
+        | A::CreatureFieldEdit
         | A::SnapDebug => desktop_only(app_core),
     }
 }
@@ -1285,16 +1286,21 @@ fn handle_remote_event(
             color,
             confirm,
             insert,
+            client,
             options,
             original,
         } => {
             let button = crate::config::MacroButton {
                 label,
-                command: Some(command).filter(|c| !c.is_empty()),
+                // A client-action button carries no game command.
+                command: Some(command)
+                    .filter(|c| !c.is_empty())
+                    .filter(|_| client.is_none()),
+                client,
+                options,
                 color,
                 confirm,
                 insert,
-                options,
                 ..Default::default()
             };
             app_core.apply_macro_save(group, button, original);

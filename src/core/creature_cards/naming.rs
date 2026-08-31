@@ -137,6 +137,51 @@ pub fn name_token(name: &str) -> String {
     slug(&canonical_name(name))
 }
 
+/// Like [`slug`] but hyphens survive as hyphens ("shield-maiden" →
+/// `shield-maiden`). Art folders in the wild are named both ways, so the
+/// resolver probes this form alongside the canonical underscore slug.
+pub fn slug_keeping_hyphens(canonical: &str) -> String {
+    let mut out = String::with_capacity(canonical.len());
+    for ch in canonical.chars() {
+        match ch {
+            ' ' => out.push('_'),
+            '-' | '_' => out.push(ch),
+            ch if ch.is_ascii_alphanumeric() => out.push(ch.to_ascii_lowercase()),
+            _ => {}
+        }
+    }
+    while out.contains("__") {
+        out = out.replace("__", "_");
+    }
+    out.trim_matches('_').to_string()
+}
+
+/// All accepted art tokens for a live creature name. The article-dropped
+/// full name comes first: a creature whose real name starts with a boon
+/// word ("a shining winged disir") must find its own art before the boon
+/// strip guesses `winged_disir`. The boon-stripped form follows so
+/// boon-decorated spawns still fold onto their base art. Each form in
+/// canonical (underscore) and hyphen-preserving spelling, deduped.
+pub fn name_token_variants(name: &str) -> Vec<String> {
+    let mut name = name.trim().to_ascii_lowercase();
+    for article in ["a ", "an ", "some ", "the "] {
+        if let Some(rest) = name.strip_prefix(article) {
+            name = rest.to_string();
+            break;
+        }
+    }
+    let stripped = canonical_name(&name);
+    let mut out: Vec<String> = Vec::new();
+    for form in [&name, &stripped] {
+        for token in [slug(form), slug_keeping_hyphens(form)] {
+            if !token.is_empty() && !out.contains(&token) {
+                out.push(token);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

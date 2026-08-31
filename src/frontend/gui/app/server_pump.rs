@@ -51,12 +51,17 @@ impl VellumGuiApp {
                     color,
                     confirm,
                     insert,
+                    client,
                     options,
                     original,
                 } => {
                     let button = crate::config::MacroButton {
                         label,
-                        command: Some(command).filter(|c| !c.is_empty()),
+                        // A client-action button carries no game command.
+                        command: Some(command)
+                            .filter(|c| !c.is_empty())
+                            .filter(|_| client.is_none()),
+                        client,
                         color,
                         confirm,
                         insert,
@@ -347,6 +352,12 @@ impl VellumGuiApp {
         // (containers whose offer the user has Shown, openDialog-templated
         // widgets like stance/inventory/experience).
         if received_text {
+            // Room facts (nav rm, title, subtitle) may have landed in this
+            // drain, but the scene tick in poll_map ran BEFORE it — re-pick
+            // now so a scene swap renders in the same frame as the room
+            // text instead of trailing it by a frame (a visible "lookup"
+            // beat). Compare-only when nothing changed.
+            self.app_core.tick_stage_scene();
             self.app_core.adjust_content_driven_windows();
             let (layout_width, layout_height) = self.core_layout_size;
             self.app_core
