@@ -12,8 +12,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::remote::{
-    RemoteCharInfo, RemoteDelta, RemoteMacros, RemoteMenuItem, RemoteRoomEntities,
-    RemoteSessionInfo, RemoteStateSnapshot, RemoteTarget, RemoteWheels,
+    RemoteCharInfo, RemoteDelta, RemoteInventoryTree, RemoteMacros, RemoteMenuItem,
+    RemoteRoomEntities, RemoteSessionInfo, RemoteStateSnapshot, RemoteTarget, RemoteWheels,
 };
 use crate::core::state::{StatusInfo, Vitals};
 use crate::data::remote_buffer::RemoteLine;
@@ -130,6 +130,15 @@ struct SnapshotPayload {
     objectives: crate::data::ObjectivesContent,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spellbook: Vec<crate::data::widget::StyledLine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inventory: Vec<crate::data::widget::StyledLine>,
+    /// Distinguishes a received empty inventory snapshot from startup state.
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    inventory_received: bool,
+    /// Structured inventory-manager graph. This is additive to the rendered
+    /// inventory lines and absent until the core has a manager snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inventory_tree: Option<RemoteInventoryTree>,
     injuries: std::collections::HashMap<String, u8>,
     /// Active doll variant + suppressed parts (host-resolved skin rules).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -167,6 +176,10 @@ fn group_is_empty(group: &crate::core::group::GroupState) -> bool {
 /// clients that do not read it see an unchanged wire.
 fn objectives_is_empty(objectives: &crate::data::ObjectivesContent) -> bool {
     objectives.objectives.is_empty()
+}
+
+fn bool_is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// First message on every connection.
@@ -234,6 +247,9 @@ pub fn snapshot_for(
         effects: state.effects.clone(),
         objectives: state.objectives.clone(),
         spellbook: state.spellbook.clone(),
+        inventory: state.inventory.clone(),
+        inventory_received: state.inventory_received,
+        inventory_tree: state.inventory_tree.clone(),
         injuries: state.injuries.clone(),
         doll_variant: state.doll_variant.clone(),
         doll_hidden: state.doll_hidden.clone(),
@@ -274,6 +290,9 @@ impl SnapshotPayload {
         self.room.exits = Vec::new();
         self.room.description = Vec::new();
         self.spellbook = Vec::new();
+        self.inventory = Vec::new();
+        self.inventory_received = false;
+        self.inventory_tree = None;
         self.targets = Vec::new();
         self.entities = Default::default();
         self.portals = Vec::new();
@@ -356,11 +375,22 @@ pub fn delta(delta: &RemoteDelta, last_seq: u64) -> String {
                 items,
             },
         ),
+        // client_id stays server-side: the ws task already filtered on it.
+        RemoteDelta::OpenUrl { url, .. } => encode(
+            "open_url",
+            last_seq,
+            serde_json::json!({ "url": url }),
+        ),
         RemoteDelta::Macros(m) => macros(m, last_seq),
         RemoteDelta::Wheels(w) => wheels(w, last_seq),
         RemoteDelta::Effects(effects) => encode("effects", last_seq, effects),
         RemoteDelta::Objectives(objectives) => encode("objectives", last_seq, objectives),
         RemoteDelta::Spells(lines) => encode("spells", last_seq, lines),
+        RemoteDelta::Inventory(lines) => encode("inventory", last_seq, lines),
+        RemoteDelta::InventoryReceived(received) => {
+            encode("inventory_received", last_seq, received)
+        }
+        RemoteDelta::InventoryTree(tree) => encode("inventory_tree", last_seq, tree),
         RemoteDelta::Session(info) => encode("session", last_seq, info),
         RemoteDelta::Injuries(injuries) => encode("injuries", last_seq, injuries),
         RemoteDelta::Doll { variant, hidden } => encode(
@@ -570,6 +600,11 @@ pub fn delta(delta: &RemoteDelta, last_seq: u64) -> String {
             last_seq,
             serde_json::json!({ "connected": connected }),
         ),
+        RemoteDelta::SkillTrainer { open, status, data } => encode(
+            "skill_trainer",
+            last_seq,
+            serde_json::json!({ "open": open, "status": status, "data": data }),
+        ),
     }
 }
 
@@ -629,11 +664,12 @@ pub fn denied() -> String {
 
 /// What a connected client is here to do.
 ///
-/// These are two different jobs, not a volume knob. `Play` is the phone
-/// client: the text stream IS the game, so it needs scrollback, room prose,
-/// the map, and everything else. `Watch` is a status observer -- the
-/// multi-account display -- which never renders a line of game text and would
-/// otherwise pay for the full feed once per sibling connection.
+/// These are different jobs, not a volume knob. `Play` and `Desktop` both
+/// receive the full feed; the distinct desktop value identifies Despana
+/// without coupling browser-tab lifetime to game-session lifetime. `Watch` is
+/// a status observer -- the multi-account display -- which never renders a
+/// line of game text and would otherwise pay for the full feed once per
+/// sibling connection.
 ///
 /// `Play` is the default precisely because a client that does not ask is the
 /// phone, which shipped before this existed.
@@ -642,6 +678,8 @@ pub enum SubscribeMode {
     /// Everything. The default.
     #[default]
     Play,
+    /// Everything, tagged as the full Despana presentation.
+    Desktop,
     /// Status only: no text scrollback, no map, no room prose, no spellbook.
     Watch,
 }
@@ -650,6 +688,7 @@ impl SubscribeMode {
     fn from_wire(s: &str) -> Self {
         match s {
             "watch" => Self::Watch,
+            "desktop" => Self::Desktop,
             // Unknown modes fall back to the full feed rather than silently
             // starving a client of the data it came for.
             _ => Self::Play,
@@ -663,7 +702,7 @@ impl SubscribeMode {
     pub fn wants(&self, delta: &crate::core::remote::RemoteDelta) -> bool {
         use crate::core::remote::RemoteDelta as D;
         match self {
-            Self::Play => true,
+            Self::Play | Self::Desktop => true,
             Self::Watch => matches!(
                 delta,
                 D::Vitals(_)
@@ -698,6 +737,9 @@ pub enum ClientMessage {
     /// Declare what this connection is for. Optional; absent means `Play`,
     /// which is what every pre-existing client implies.
     Subscribe { mode: SubscribeMode },
+    /// Explicit Despana request to quit the game normally and terminate the
+    /// owning headless runtime after the game transport disconnects.
+    ExitLogout,
     /// A typed command destined for the game (or a dot-command).
     Cmd { text: String },
     /// Resume request with the highest text seq the client has rendered
@@ -855,6 +897,20 @@ pub enum ClientMessage {
         cid: String,
         value: serde_json::Value,
     },
+    /// Open the skill-trainer panel (fetches `goals` if nothing loaded yet).
+    SkillTrainerOpen,
+    /// Step one skill's goal by `n` (the 1/10/100 +/- buttons).
+    SkillTrainerStep { id: u32, n: u32, raise: bool },
+    /// Submit the current goals to play.net.
+    SkillTrainerApply,
+    /// Re-fetch a fresh skill-manager page.
+    SkillTrainerReload,
+    /// Save the current goals as a named per-character profile.
+    SkillTrainerProfileSave { name: String },
+    /// Load a named profile into the editor.
+    SkillTrainerProfileLoad { name: String },
+    /// Delete a named profile.
+    SkillTrainerProfileDelete { name: String },
 }
 
 fn opt_str(value: Option<&serde_json::Value>) -> Option<String> {
@@ -910,6 +966,7 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
                 .unwrap_or_default();
             Some(ClientMessage::Subscribe { mode })
         }
+        "exit_logout" => Some(ClientMessage::ExitLogout),
         "link_tap" => {
             let request_id = msg.d.get("request_id")?.as_u64()?;
             let exist_id = msg.d.get("exist_id")?.as_str()?.to_string();
@@ -1001,9 +1058,7 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
             let client = opt_str(msg.d.get("client"));
             // A button needs a label and either a direct command, a
             // client action, or at least one option (menu button).
-            if label.is_empty()
-                || (command.is_empty() && client.is_none() && options.is_empty())
-            {
+            if label.is_empty() || (command.is_empty() && client.is_none() && options.is_empty()) {
                 return None;
             }
             let original = msg
@@ -1273,6 +1328,30 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
             let name = msg.d.get("name")?.as_str()?.to_string();
             Some(ClientMessage::DeleteProfile { name })
         }
+        "skill_trainer_open" => Some(ClientMessage::SkillTrainerOpen),
+        "skill_trainer_reload" => Some(ClientMessage::SkillTrainerReload),
+        "skill_trainer_apply" => Some(ClientMessage::SkillTrainerApply),
+        "skill_trainer_step" => {
+            let id = u32::try_from(msg.d.get("id")?.as_u64()?).ok()?;
+            let n = u32::try_from(msg.d.get("n")?.as_u64()?).ok()?;
+            let raise = msg.d.get("raise").and_then(|v| v.as_bool()).unwrap_or(true);
+            Some(ClientMessage::SkillTrainerStep { id, n, raise })
+        }
+        "skill_trainer_profile_save" => {
+            let name = msg.d.get("name")?.as_str()?.trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some(ClientMessage::SkillTrainerProfileSave { name })
+        }
+        "skill_trainer_profile_load" => {
+            let name = msg.d.get("name")?.as_str()?.to_string();
+            Some(ClientMessage::SkillTrainerProfileLoad { name })
+        }
+        "skill_trainer_profile_delete" => {
+            let name = msg.d.get("name")?.as_str()?.to_string();
+            Some(ClientMessage::SkillTrainerProfileDelete { name })
+        }
         _ => None,
     }
 }
@@ -1297,6 +1376,42 @@ mod tests {
         v["d"].clone()
     }
 
+    fn inventory_tree() -> RemoteInventoryTree {
+        RemoteInventoryTree {
+            room: "2005".to_string(),
+            items: vec![
+                crate::core::remote::RemoteInventoryItem {
+                    id: "bag".to_string(),
+                    relation: "worn".to_string(),
+                    parent: "player".to_string(),
+                    name: "a patchwork backpack".to_string(),
+                    article: "a".to_string(),
+                    adjective: "patchwork".to_string(),
+                    noun: "backpack".to_string(),
+                    weight: 5,
+                    in_max: Some(2000),
+                    flags: vec!["closed".to_string()],
+                    ..Default::default()
+                },
+                crate::core::remote::RemoteInventoryItem {
+                    id: "pouch".to_string(),
+                    relation: "in".to_string(),
+                    parent: "bag".to_string(),
+                    name: "a silk pouch".to_string(),
+                    article: "a".to_string(),
+                    adjective: "silk".to_string(),
+                    noun: "pouch".to_string(),
+                    weight: 1,
+                    in_max: Some(505),
+                    flags: vec!["closed".to_string(), "locked".to_string()],
+                    ..Default::default()
+                },
+            ],
+            complete: true,
+            generation: 7,
+        }
+    }
+
     /// The mechanical guard behind strip_for_watch: a watch snapshot built
     /// from a FULLY populated state must serialize only allowlisted keys.
     /// Adding a field to SnapshotPayload fails this test until the field is
@@ -1317,6 +1432,9 @@ mod tests {
             timestamp: None,
         }];
         state.spellbook = state.room_description.clone();
+        state.inventory = state.room_description.clone();
+        state.inventory_received = true;
+        state.inventory_tree = Some(inventory_tree());
         state.portals = vec!["portal".to_string()];
         state.field = vec![crate::core::remote::RemoteFieldCard {
             id: "123".to_string(),
@@ -1373,10 +1491,21 @@ mod tests {
         assert!(v["d"].get("text").is_none());
         assert!(v["d"].get("map_scene").is_none());
         assert!(v["d"]["room"].get("description").is_none());
+        assert!(
+            v["d"].get("inventory_tree").is_none(),
+            "structured inventory is bulk and must not ship to watchers"
+        );
+        assert!(v["d"].get("inventory_received").is_none());
     }
 
     #[test]
     fn parse_subscribe_defaults_to_play() {
+        assert_eq!(
+            parse_client_message(r#"{"t":"subscribe","d":{"mode":"desktop"}}"#),
+            Some(ClientMessage::Subscribe {
+                mode: SubscribeMode::Desktop
+            })
+        );
         assert_eq!(
             parse_client_message(r#"{"t":"subscribe","d":{"mode":"watch"}}"#),
             Some(ClientMessage::Subscribe {
@@ -1405,11 +1534,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parses_explicit_exit_logout() {
+        assert_eq!(
+            parse_client_message(r#"{"t":"exit_logout","d":{}}"#),
+            Some(ClientMessage::ExitLogout)
+        );
+    }
+
     /// The phone client predates `subscribe`, so a connection that never
     /// sends one must get byte-identical output to before this existed.
     #[test]
     fn play_mode_snapshot_still_carries_everything() {
-        let state = RemoteStateSnapshot::default();
+        let default = snap_json(SubscribeMode::Play, &RemoteStateSnapshot::default());
+        assert!(
+            default.get("inventory_tree").is_none(),
+            "the optional extension must not change snapshots without managed inventory"
+        );
+
+        let mut state = RemoteStateSnapshot::default();
+        state.inventory_received = true;
+        state.inventory_tree = Some(inventory_tree());
         let d = snap_json(SubscribeMode::Play, &state);
 
         assert!(d.get("text").is_some(), "scrollback must ship");
@@ -1417,6 +1562,12 @@ mod tests {
         assert!(d.get("targets").is_some());
         assert!(d.get("entities").is_some());
         assert!(d.get("map_state").is_some());
+        assert_eq!(d["inventory_received"], true);
+        assert_eq!(d["inventory_tree"]["room"], "2005");
+        assert_eq!(d["inventory_tree"]["items"][1]["parent"], "bag");
+        assert_eq!(d["inventory_tree"]["items"][1]["in_max"], 505);
+        assert_eq!(d["inventory_tree"]["items"][1]["flags"][1], "locked");
+        assert!(d["inventory_tree"].get("token").is_none());
     }
 
     /// A watcher pays for none of the bulk. This is the whole point of the
@@ -1424,7 +1575,9 @@ mod tests {
     /// sibling character, for a display that renders no text.
     #[test]
     fn watch_mode_snapshot_drops_text_and_map() {
-        let state = RemoteStateSnapshot::default();
+        let mut state = RemoteStateSnapshot::default();
+        state.inventory_received = true;
+        state.inventory_tree = Some(inventory_tree());
         let d = snap_json(SubscribeMode::Watch, &state);
 
         assert!(d.get("text").is_none(), "scrollback must not ship");
@@ -1433,6 +1586,10 @@ mod tests {
             d["spellbook"].as_array().map_or(true, |a| a.is_empty()),
             "spellbook must not ship"
         );
+        assert!(
+            d["inventory"].as_array().map_or(true, |a| a.is_empty()),
+            "inventory must not ship"
+        );
 
         // ...but the status a watcher exists to show is all still there.
         assert!(d.get("vitals").is_some());
@@ -1440,6 +1597,42 @@ mod tests {
         assert!(d.get("injuries").is_some());
         assert!(d.get("rt").is_some());
         assert!(d.get("char_info").is_some());
+        assert!(d.get("inventory_tree").is_none());
+        assert!(d.get("inventory_received").is_none());
+    }
+
+    #[test]
+    fn inventory_tree_delta_serializes_replacement_and_null_clear() {
+        let replacement = serde_json::from_str::<serde_json::Value>(&delta(
+            &RemoteDelta::InventoryTree(Some(inventory_tree())),
+            41,
+        ))
+        .expect("inventory tree replacement json");
+        assert_eq!(replacement["t"], "inventory_tree");
+        assert_eq!(replacement["seq"], 41);
+        assert_eq!(replacement["d"]["generation"], 7);
+        assert_eq!(replacement["d"]["items"][1]["relation"], "in");
+
+        let clear = serde_json::from_str::<serde_json::Value>(&delta(
+            &RemoteDelta::InventoryTree(None),
+            42,
+        ))
+        .expect("inventory tree clear json");
+        assert_eq!(clear["t"], "inventory_tree");
+        assert_eq!(clear["seq"], 42);
+        assert!(clear["d"].is_null());
+    }
+
+    #[test]
+    fn inventory_received_delta_serializes_authoritative_empty_state() {
+        let message = serde_json::from_str::<serde_json::Value>(&delta(
+            &RemoteDelta::InventoryReceived(true),
+            43,
+        ))
+        .expect("inventory received json");
+        assert_eq!(message["t"], "inventory_received");
+        assert_eq!(message["seq"], 43);
+        assert_eq!(message["d"], true);
     }
 
     /// A watcher still wants to know WHERE a character is -- that drives the
@@ -1507,6 +1700,14 @@ mod tests {
         let spells = D::Spells(Vec::new());
         assert!(!watch.wants(&spells));
         assert!(play.wants(&spells));
+
+        let inventory_tree = D::InventoryTree(Some(inventory_tree()));
+        assert!(!watch.wants(&inventory_tree));
+        assert!(play.wants(&inventory_tree));
+
+        let inventory_received = D::InventoryReceived(true);
+        assert!(!watch.wants(&inventory_received));
+        assert!(play.wants(&inventory_received));
     }
 
     #[test]

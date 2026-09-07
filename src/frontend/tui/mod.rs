@@ -57,6 +57,7 @@ mod runtime;
 mod scrollable_container;
 mod search;
 pub mod settings_editor;
+pub mod skill_trainer_panel;
 mod spacer;
 pub mod spell_color_browser;
 pub mod spell_color_form;
@@ -136,6 +137,8 @@ pub struct TuiFrontend {
     map_drag_window: Option<String>,
     /// Active pack editor (.packs) for export/import of UI packs
     pub pack_editor: Option<pack_editor::PackEditorWidget>,
+    /// Native skill trainer panel (present while ui_state.skill_trainer.open)
+    pub skill_trainer_panel: Option<skill_trainer_panel::SkillTrainerPanel>,
     /// Debouncer for terminal resize events (100ms debounce)
     resize_debouncer: ResizeDebouncer,
     /// Theme cache to avoid HashMap lookup + clone every render
@@ -321,6 +324,7 @@ impl TuiFrontend {
             settings_editor: None,
             map_drag_window: None,
             pack_editor: None,
+            skill_trainer_panel: None,
             resize_debouncer: ResizeDebouncer::new(300), // 300ms debounce
             theme_cache: ThemeCache::new(),
             window_order_cache: WindowOrderCache::default(),

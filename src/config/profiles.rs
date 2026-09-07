@@ -18,6 +18,10 @@ use super::Config;
 /// File name inside the vellum-fe base directory.
 const LAUNCHER_FILE: &str = "launcher.toml";
 
+/// Process-private handoff preserving the launcher's data root when a saved
+/// profile selects a different root for its child session.
+pub(crate) const LAUNCHER_ROOT_ENV: &str = "VELLUM_FE_LAUNCHER_ROOT";
+
 /// Keyring service identifier (the "folder" credentials appear under).
 #[cfg(feature = "desktop")]
 const KEYRING_SERVICE: &str = "vellum-fe";
@@ -47,7 +51,7 @@ pub mod help {
          directly; any other host runs it over SSH (set the SSH user and key with .launcher). \
          Leave blank to attach only.";
     pub const FRONTEND: &str =
-        "GUI opens a native window; Terminal runs the text interface in its own console window";
+        "GUI opens Vellum's native window; Terminal runs the text interface in its own console window; Vellum Despana opens the Despana browser interface";
     pub const WEB_PORT: &str =
         "Enable the embedded web server on this port: serves a browser view of this session at localhost:PORT (e.g. for a phone on your LAN)";
     pub const WEB_BIND: &str =
@@ -85,6 +89,34 @@ pub enum LaunchFrontend {
 impl Default for LaunchFrontend {
     fn default() -> Self {
         LaunchFrontend::Gui
+    }
+}
+
+/// Optional browser client selected for a launcher profile.
+///
+/// This is deliberately additive to [`LaunchFrontend`], rather than another
+/// variant of that enum. Older Vellum builds ignore unknown profile fields,
+/// so a Despana profile still falls back to its serialized native GUI choice
+/// instead of making the whole `launcher.toml` unreadable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaunchWebClient {
+    Despana,
+}
+
+impl LaunchWebClient {
+    /// Stable browser route owned by this built-in presentation.
+    pub const fn route(self) -> &'static str {
+        match self {
+            Self::Despana => "despana",
+        }
+    }
+
+    /// User-facing launcher label for this browser presentation.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Despana => "Vellum Despana",
+        }
     }
 }
 
@@ -131,6 +163,11 @@ pub struct LauncherProfile {
     pub character: String,
     #[serde(default)]
     pub frontend: LaunchFrontend,
+    /// An optional browser presentation layered over Vellum's headless core.
+    /// `frontend` remains `gui` for Despana as a safe fallback for older
+    /// Vellum builds that do not know this additive field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_client: Option<LaunchWebClient>,
 
     // Lich-mode fields
     #[serde(default = "default_host")]
@@ -176,6 +213,7 @@ impl LauncherProfile {
             password_saved: false,
             character: String::new(),
             frontend: LaunchFrontend::Gui,
+            web_client: None,
             host: default_host(),
             port: default_port(),
             custom_launch: None,
@@ -211,11 +249,28 @@ impl LauncherProfile {
             }
         }
     }
+
+    /// Select a native frontend and clear any browser-client override.
+    pub fn select_frontend(&mut self, frontend: LaunchFrontend) {
+        self.frontend = frontend;
+        self.web_client = None;
+    }
+
+    /// Select a built-in browser client. `frontend = "gui"` remains the
+    /// serialized fallback for older Vellum builds that ignore `web_client`.
+    pub fn select_web_client(&mut self, web_client: LaunchWebClient) {
+        self.frontend = LaunchFrontend::Gui;
+        self.web_client = Some(web_client);
+    }
 }
 
 /// On-disk container: `[[profiles]]` entries in launcher.toml.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LauncherStore {
+    /// Global launcher preference: skip the confirmation shown before a Lich
+    /// endpoint is switched from one character to another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_lich_switch_warning: bool,
     #[serde(default)]
     pub profiles: Vec<LauncherProfile>,
 }
@@ -292,6 +347,64 @@ impl LauncherStore {
             .iter()
             .any(|profile| profile.password_saved && profile.account.eq_ignore_ascii_case(account))
     }
+}
+
+/// Preserve the root containing the launcher store before a child applies a
+/// profile-specific `VELLUM_FE_DIR` override.
+pub(crate) fn remember_launcher_root(root: &Path) {
+    std::env::set_var(LAUNCHER_ROOT_ENV, root);
+}
+
+/// All data roots known to this process: its effective root, the root its
+/// launcher used, the normal home default, and data roots named by profiles in
+/// any of those launcher stores.
+pub(crate) fn known_data_roots() -> Vec<PathBuf> {
+    let configured = Config::base_dir().ok();
+    let launcher = std::env::var_os(LAUNCHER_ROOT_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    known_data_roots_from(
+        configured.as_deref(),
+        launcher.as_deref(),
+        dirs::home_dir().as_deref(),
+    )
+}
+
+pub(crate) fn known_data_roots_from(
+    configured: Option<&Path>,
+    launcher: Option<&Path>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut data_roots = Vec::new();
+    for root in [configured, launcher].into_iter().flatten() {
+        if !data_roots.iter().any(|known| known == root) {
+            data_roots.push(root.to_path_buf());
+        }
+    }
+    if let Some(home) = home {
+        let default = home.join(".vellum-fe");
+        if !data_roots.contains(&default) {
+            data_roots.push(default);
+        }
+    }
+
+    let launcher_roots = data_roots.clone();
+    for launcher_root in launcher_roots {
+        let Ok(store) = LauncherStore::load_from(&launcher_root.join(LAUNCHER_FILE)) else {
+            continue;
+        };
+        for profile in store.profiles {
+            let Some(data_dir) = profile.data_dir.filter(|dir| !dir.is_empty()) else {
+                continue;
+            };
+            let data_root = PathBuf::from(data_dir);
+            if !data_roots.contains(&data_root) {
+                data_roots.push(data_root);
+            }
+        }
+    }
+
+    data_roots
 }
 
 /// Keyring entry for an account. Keyed by account (not per-character or
@@ -542,6 +655,7 @@ mod tests {
 
         let store = LauncherStore {
             profiles: vec![sample_direct(), sample_lich()],
+            ..Default::default()
         };
         store.save_to(&path).unwrap();
         let loaded = LauncherStore::load_from(&path).unwrap();
@@ -557,10 +671,12 @@ mod tests {
         assert_eq!(direct.web_port, Some(8080));
         assert_eq!(direct.web_bind.as_deref(), Some("0.0.0.0"));
         assert_eq!(direct.frontend, LaunchFrontend::Gui);
+        assert_eq!(direct.web_client, None);
 
         let lich = &loaded.profiles[1];
         assert_eq!(lich.mode, LaunchMode::Lich);
         assert_eq!(lich.frontend, LaunchFrontend::Tui);
+        assert_eq!(lich.web_client, None);
         assert_eq!(lich.host, "127.0.0.1");
         assert_eq!(lich.port, 8003);
     }
@@ -583,6 +699,7 @@ mod tests {
         assert_eq!(profile.host, "127.0.0.1");
         assert_eq!(profile.port, 8000);
         assert_eq!(profile.frontend, LaunchFrontend::Gui);
+        assert_eq!(profile.web_client, None);
         assert!(!profile.password_saved);
         assert!(profile.web_port.is_none());
         assert!(profile.web_bind.is_none());
@@ -592,6 +709,7 @@ mod tests {
     fn upsert_replaces_by_original_name_on_rename() {
         let mut store = LauncherStore {
             profiles: vec![sample_direct()],
+            ..Default::default()
         };
         let mut renamed = sample_direct();
         renamed.name = "Renamed".to_string();
@@ -609,11 +727,90 @@ mod tests {
                 second.name = "Alt".to_string();
                 second
             }],
+            ..Default::default()
         };
         assert!(store.account_password_in_use("myacct"));
         store.remove("Main");
         assert!(store.account_password_in_use("MYACCT"));
         store.remove("alt");
         assert!(!store.account_password_in_use("MYACCT"));
+    }
+
+    #[test]
+    fn despana_web_client_round_trips_with_gui_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher.toml");
+        let mut profile = sample_lich();
+        profile.select_web_client(LaunchWebClient::Despana);
+        let store = LauncherStore {
+            profiles: vec![profile],
+            ..Default::default()
+        };
+
+        store.save_to(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("frontend = \"gui\""));
+        assert!(text.contains("web_client = \"despana\""));
+
+        let loaded = LauncherStore::load_from(&path).unwrap();
+        let profile = &loaded.profiles[0];
+        assert_eq!(profile.frontend, LaunchFrontend::Gui);
+        assert_eq!(profile.web_client, Some(LaunchWebClient::Despana));
+        assert_eq!(profile.mode, LaunchMode::Lich);
+        assert_eq!(profile.character, "Nisugi");
+        assert_eq!(profile.port, 8003);
+    }
+
+    #[test]
+    fn selecting_native_frontend_clears_the_browser_override() {
+        let mut profile = sample_direct();
+
+        profile.select_web_client(LaunchWebClient::Despana);
+        assert_eq!(profile.frontend, LaunchFrontend::Gui);
+        assert_eq!(profile.web_client, Some(LaunchWebClient::Despana));
+
+        profile.select_frontend(LaunchFrontend::Tui);
+        assert_eq!(profile.frontend, LaunchFrontend::Tui);
+        assert_eq!(profile.web_client, None);
+
+        profile.select_frontend(LaunchFrontend::Gui);
+        assert_eq!(profile.frontend, LaunchFrontend::Gui);
+        assert_eq!(profile.web_client, None);
+    }
+
+    #[test]
+    fn built_in_web_client_has_stable_identity_metadata() {
+        assert_eq!(LaunchWebClient::Despana.route(), "despana");
+        assert_eq!(LaunchWebClient::Despana.label(), "Vellum Despana");
+    }
+
+    #[test]
+    fn old_launcher_toml_defaults_to_showing_lich_switch_warning() {
+        let store: LauncherStore =
+            toml::from_str("[[profiles]]\nname = \"Lich local\"\nmode = \"lich\"\n").unwrap();
+
+        assert!(!store.skip_lich_switch_warning);
+    }
+
+    #[test]
+    fn default_lich_switch_warning_preference_is_omitted() {
+        let text = toml::to_string_pretty(&LauncherStore::default()).unwrap();
+
+        assert!(!text.contains("skip_lich_switch_warning"));
+    }
+
+    #[test]
+    fn skipped_lich_switch_warning_round_trips() {
+        let store = LauncherStore {
+            skip_lich_switch_warning: true,
+            profiles: vec![sample_lich()],
+        };
+
+        let text = toml::to_string_pretty(&store).unwrap();
+        assert!(text.contains("skip_lich_switch_warning = true"));
+
+        let loaded: LauncherStore = toml::from_str(&text).unwrap();
+        assert!(loaded.skip_lich_switch_warning);
+        assert_eq!(loaded.profiles.len(), 1);
     }
 }

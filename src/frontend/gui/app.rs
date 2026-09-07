@@ -564,6 +564,8 @@ pub struct VellumGuiApp {
     indicator_templates_editor: Option<editors::IndicatorTemplatesEditorState>,
     dashboard_editor: Option<editors::DashboardEditorState>,
     jinx_panel: Option<editors::JinxPanelState>,
+    /// Chrome for the Skill Goals window (open flag lives in ui_state).
+    skill_trainer_panel: editors::SkillTrainerPanelState,
     tab_editor: Option<editors::TabEditorState>,
     custom_windows_editor: Option<editors::CustomWindowsEditorState>,
     known_windows_editor: Option<editors::KnownWindowsEditorState>,
@@ -772,7 +774,11 @@ impl VellumGuiApp {
                 .clone()
                 .or_else(|| app_core.config.character.clone())
                 .unwrap_or_else(|| "default".to_string());
-            let (sink, event_rx) = crate::frontend::web::start(&app_core.config.web, session_label);
+            let (sink, event_rx) = crate::frontend::web::start_with_classic_maps(
+                &app_core.config.web,
+                session_label,
+                app_core.map.classic_maps(),
+            );
             app_core.enable_remote(sink);
             Some(event_rx)
         } else {
@@ -1107,6 +1113,7 @@ impl VellumGuiApp {
             indicator_templates_editor: None,
             dashboard_editor: None,
             jinx_panel: None,
+            skill_trainer_panel: editors::SkillTrainerPanelState::default(),
             tab_editor: None,
             custom_windows_editor: None,
             known_windows_editor: None,
@@ -1881,7 +1888,8 @@ impl VellumGuiApp {
         self.app_core
             .perf_stats
             .record_bytes_sent((outbound.len() + 1) as u64);
-        let _ = self.command_tx.send(outbound);
+        let sent = self.command_tx.send(outbound.clone()).is_ok();
+        self.app_core.finish_game_command_send(&outbound, sent);
     }
 
     fn resolve_link_dispatch(
@@ -2388,6 +2396,7 @@ impl eframe::App for VellumGuiApp {
                 handle.abort();
             }
             self.app_core.game_state.connected = false;
+            self.app_core.clear_pending_goals_launches();
         }
         // Keep painting while the map worker, mapdb download, or walk
         // executor is busy so results and progress appear without waiting
@@ -2718,6 +2727,11 @@ impl eframe::App for VellumGuiApp {
                     // Explorer's native window.
                     if ui.button("Explorer").clicked() {
                         self.map_explorer.open = true;
+                    }
+
+                    // Native skill trainer (same panel `.goals` opens).
+                    if ui.button("Skill Goals").clicked() {
+                        self.open_skill_trainer_panel();
                     }
                 });
             });
