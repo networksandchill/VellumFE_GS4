@@ -21,6 +21,7 @@ mod persistence;
 mod remote;
 mod stage_scene;
 mod streams;
+pub mod tab_moves;
 mod travel_ticks;
 mod window_lifecycle;
 mod windows;
@@ -78,8 +79,13 @@ pub struct AppCore {
     pub appearance_changed_externally: bool,
 
     // === Timing ===
-    /// Server time offset (server_time - local_time) for countdown calculations
-    pub server_time_offset: i64,
+    // NOTE: there is deliberately NO `server_time_offset` field on AppCore.
+    // The one true offset lives on `message_processor`; its only writer is
+    // the `<prompt time=...>` arm in `core/messages/element.rs`. A second
+    // copy lived here from the Beta 2 rewrite until 2026-09-16 and was never
+    // assigned, so every GUI countdown rendered with offset 0 and displayed
+    // roundtime was inflated by the machine's clock skew (the phantom-time
+    // bug). Read the live value through `AppCore::server_time_offset()`.
 
     // === Optional Features ===
     /// Command list for context menus (None if failed to load)
@@ -97,12 +103,23 @@ pub struct AppCore {
     /// Position of last link click (for menu positioning)
     pub last_link_click_pos: Option<(u16, u16)>,
 
+    /// Single-level undo for the last tab move (tear-out / join / convert /
+    /// reorder). Gated by a hash of the layout defs and cleared on any
+    /// wholesale layout replacement. See `tab_moves`.
+    pub last_tab_move: Option<tab_moves::UndoRecord>,
+    /// An undo that ran outside the GUI's own handler (the `.undotabmove`
+    /// command), parked here so the GUI can reconcile placement and
+    /// migrate scroll state on its next frame. The TUI never reads it.
+    pub tab_undo_to_apply: Option<tab_moves::UndoOutcome>,
+
     /// Creature-field placement (the creaturefield widget's solver state).
     /// Synced from `game_state.room_creatures` by `sync_creature_field`,
     /// event-driven on the roster generation — never per frame.
     pub creature_field: crate::core::creature_cards::solver::CreatureField,
     /// Roster generation the field was last synced against.
     pub creature_field_synced_gen: u64,
+    /// Geometry-calibration revision the field was last synced against.
+    pub creature_field_synced_cal: u64,
     /// Creature-field stage scene state; documented in `state/stage_scene.rs`.
     pub stage_scene: Option<std::sync::Arc<crate::config::scenes::StageScene>>,
     pub stage_scene_name: Option<String>,
@@ -397,12 +414,34 @@ pub struct AppCore {
     /// Raw game commands core queued for the frontend to send (the WebUI
     /// `;ui handshake` — core has no game socket). Drained each tick.
     pub(crate) webui_pending_raw: Vec<String>,
-    /// Pages any client has subscribed to; replayed on a fresh socket's Hello
-    /// so renders resume after a reconnect.
-    pub(crate) webui_subscribed: std::collections::HashSet<String>,
+    /// Consumers per subscribed page (desktop panels + each remote client).
+    /// Upstream state is the union: the key set is replayed on a fresh
+    /// socket's Hello so renders resume after a bridge reconnect, and Lich
+    /// is unsubscribed only when a page's last consumer leaves.
+    pub(crate) webui_subscribed:
+        std::collections::HashMap<String, std::collections::HashSet<crate::core::remote::WebUiConsumer>>,
 }
 
 impl AppCore {
+    /// Server clock offset in whole seconds (`server_time - local_time`),
+    /// read from the single source of truth on the message processor.
+    ///
+    /// Countdown end stamps (roundtime, casttime, ...) arrive as absolute
+    /// timestamps in the SERVER clock domain, so anything comparing them
+    /// against the local wall clock must add this offset. Forgetting to
+    /// inflates every timer by the machine's clock skew.
+    #[inline]
+    pub fn server_time_offset(&self) -> i64 {
+        self.message_processor.server_time_offset
+    }
+
+    /// Server "now" as a unix timestamp: the local clock corrected onto the
+    /// game server's clock. Use this to compare against countdown end stamps.
+    #[inline]
+    pub fn now_server(&self) -> i64 {
+        chrono::Utc::now().timestamp() + self.server_time_offset()
+    }
+
     /// Item classifier (gameobj-data.xml), built on first use from the
     /// data pack: Lich folder > local store > bundled snapshot.
     pub fn gameobj_data(&mut self) -> std::sync::Arc<crate::core::gameobj_data::GameObjData> {
@@ -510,14 +549,16 @@ impl AppCore {
             discard_current_stream: false,
             stream_buffer: String::new(),
             appearance_changed_externally: false,
-            server_time_offset: 0,
             cmdlist: None,
             menu_request_counter: 0,
             pending_menu_requests: HashMap::new(),
             menu_categories: HashMap::new(),
             last_link_click_pos: None,
+            last_tab_move: None,
+            tab_undo_to_apply: None,
             creature_field: Default::default(),
             creature_field_synced_gen: 0,
+            creature_field_synced_cal: 0,
             stage_scene: None,
             stage_scene_name: None,
             default_stage_scene: None,
@@ -571,7 +612,7 @@ impl AppCore {
             lich_connected: false,
             webui_gui_tx: None,
             webui_pending_raw: Vec::new(),
-            webui_subscribed: std::collections::HashSet::new(),
+            webui_subscribed: std::collections::HashMap::new(),
         }
     }
 
@@ -721,14 +762,16 @@ impl AppCore {
             discard_current_stream: false,
             stream_buffer: String::new(),
             appearance_changed_externally: false,
-            server_time_offset: 0,
             cmdlist,
             menu_request_counter: 0,
             pending_menu_requests: HashMap::new(),
             menu_categories: HashMap::new(),
             last_link_click_pos: None,
+            last_tab_move: None,
+            tab_undo_to_apply: None,
             creature_field: Default::default(),
             creature_field_synced_gen: 0,
+            creature_field_synced_cal: 0,
             stage_scene: None,
             stage_scene_name: None,
             default_stage_scene: None,
@@ -782,7 +825,7 @@ impl AppCore {
             lich_connected: false,
             webui_gui_tx: None,
             webui_pending_raw: Vec::new(),
-            webui_subscribed: std::collections::HashSet::new(),
+            webui_subscribed: std::collections::HashMap::new(),
         };
 
         for conflict in &app.hotbar_key_conflicts.clone() {
@@ -1051,6 +1094,7 @@ impl AppCore {
         crate::core::creature_cards::sync_field(
             &mut self.creature_field,
             &mut self.creature_field_synced_gen,
+            &mut self.creature_field_synced_cal,
             &self.game_state,
             &self.config.target_list.excluded_nouns,
         );

@@ -2717,6 +2717,22 @@ impl AppCore {
                 return Ok(CommandOutcome::Handled);
             }
 
+            "undotabmove" => {
+                // Single-level undo for the last tab tear-out / join /
+                // conversion / reorder (tab-tear-out spec §2). Refuses if
+                // the layout changed since.
+                match self.undo_tab_move() {
+                    Ok(outcome) => {
+                        self.add_system_message(&format!(
+                            "Undid the last tab move; '{}' holds the content again.",
+                            outcome.receipt.window
+                        ));
+                        self.tab_undo_to_apply = Some(outcome);
+                    }
+                    Err(e) => self.add_system_message(&format!("{e}")),
+                }
+                return Ok(CommandOutcome::Handled);
+            }
             // Layout commands are capability hooks (parity plan D3): core
             // owns the command names, each frontend owns its persistence
             // model — TOML cell layouts in the TUI, window-snapshot
@@ -3176,6 +3192,22 @@ impl AppCore {
                 }
             }
 
+            // Open a game object's link menu by id, as clicking its link
+            // would. Hotbar buttons made by dropping a link use this.
+            "menuof" => {
+                let Some(exist_id) = parts.get(1) else {
+                    self.add_system_message("Usage: .menuof <exist_id> [noun]");
+                    return Ok(CommandOutcome::Handled);
+                };
+                let noun = parts.get(2..).map(|rest| rest.join(" ")).unwrap_or_default();
+                let outbound = self.request_menu_from(
+                    exist_id.to_string(),
+                    noun,
+                    crate::core::remote::MenuOrigin::Local,
+                );
+                return Ok(CommandOutcome::Game(outbound.trim_end().to_string()));
+            }
+
             // Tab navigation
             "nexttab" => {
                 return Ok(CommandOutcome::Ui(UiAction::NextTab));
@@ -3185,6 +3217,15 @@ impl AppCore {
             }
             "gonew" | "nextunread" => {
                 return Ok(CommandOutcome::Ui(UiAction::NextUnread));
+            }
+            "undolayout" => {
+                return Ok(CommandOutcome::Ui(UiAction::UndoLayout));
+            }
+            "redolayout" => {
+                return Ok(CommandOutcome::Ui(UiAction::RedoLayout));
+            }
+            "switcher" | "palette" => {
+                return Ok(CommandOutcome::Ui(UiAction::QuickSwitcher));
             }
 
             // Settings
@@ -4503,6 +4544,10 @@ mod tests {
             (".prevtab", UiAction::PrevTab),
             (".gonew", UiAction::NextUnread),
             (".nextunread", UiAction::NextUnread),
+            (".undolayout", UiAction::UndoLayout),
+            (".redolayout", UiAction::RedoLayout),
+            (".switcher", UiAction::QuickSwitcher),
+            (".palette", UiAction::QuickSwitcher),
             (".settings", UiAction::Settings),
             (
                 ".editwindow main",

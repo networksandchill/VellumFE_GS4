@@ -236,6 +236,116 @@ export class DesktopMapViewport {
   }
 }
 
+/** Resolve one classic-map viewport point against mapdb image rectangles. */
+export function classicRoomAtViewportPoint({
+  x,
+  y,
+  width,
+  height,
+  camera,
+  rooms,
+} = {}) {
+  if (
+    !isFiniteNumber(x) ||
+    !isFiniteNumber(y) ||
+    !isFiniteNumber(width) ||
+    !isFiniteNumber(height) ||
+    width <= 0 ||
+    height <= 0 ||
+    !camera ||
+    !isFiniteNumber(camera.x) ||
+    !isFiniteNumber(camera.y) ||
+    !isFiniteNumber(camera.scale) ||
+    camera.scale <= 0 ||
+    !Array.isArray(rooms)
+  ) {
+    return null;
+  }
+
+  const imageX = camera.x + (x - width / 2) / camera.scale;
+  const imageY = camera.y + (y - height / 2) / camera.scale;
+  let best = null;
+  let bestArea = Infinity;
+  for (const room of rooms) {
+    if (!Number.isSafeInteger(room?.id) || !Array.isArray(room.rect) || room.rect.length < 4) {
+      continue;
+    }
+    const [rawX1, rawY1, rawX2, rawY2] = room.rect;
+    if (![rawX1, rawY1, rawX2, rawY2].every(isFiniteNumber)) continue;
+    const x1 = Math.min(rawX1, rawX2);
+    const x2 = Math.max(rawX1, rawX2);
+    const y1 = Math.min(rawY1, rawY2);
+    const y2 = Math.max(rawY1, rawY2);
+    if (imageX < x1 || imageX > x2 || imageY < y1 || imageY > y2) continue;
+    const area = (x2 - x1) * (y2 - y1);
+    if (area < bestArea) {
+      best = room.id;
+      bestArea = area;
+    }
+  }
+  return best;
+}
+
+/**
+ * Per-image cache of classic map room rectangles.
+ *
+ * Only a non-empty room list is remembered. An empty list is what the server
+ * returns while its map database is still loading (or reloading after
+ * `.go2 reload`), so caching it would leave every click on that image dead for
+ * the rest of the session. Failures and empties are retried on the next
+ * `load` call; concurrent loads for one image share a single request.
+ */
+export class ClassicRoomStore {
+  constructor(fetchRooms) {
+    if (typeof fetchRooms !== "function") {
+      throw new TypeError("fetchRooms must be a function");
+    }
+    this._fetch = fetchRooms;
+    this._rooms = new Map();
+    this._requests = new Map();
+  }
+
+  /** Cached rooms for an image, or null when none are known yet. */
+  get(name) {
+    return this._rooms.get(name) || null;
+  }
+
+  has(name) {
+    return this._rooms.has(name);
+  }
+
+  clear() {
+    this._rooms.clear();
+  }
+
+  /**
+   * Resolve the rooms for an image, fetching when nothing usable is cached.
+   * Never rejects: a failed or empty fetch resolves to an empty list and is
+   * not cached. `onError` receives non-abort failures.
+   */
+  async load(name, { onError = null } = {}) {
+    if (!name) return EMPTY_LIST;
+    const cached = this._rooms.get(name);
+    if (cached) return cached;
+    if (this._requests.has(name)) return this._requests.get(name);
+    const request = (async () => {
+      try {
+        const value = await this._fetch(name);
+        const rooms = Array.isArray(value) ? value : [];
+        if (rooms.length > 0) this._rooms.set(name, rooms);
+        return rooms;
+      } catch (error) {
+        if (error?.name !== "AbortError") onError?.(error);
+        return EMPTY_LIST;
+      } finally {
+        this._requests.delete(name);
+      }
+    })();
+    this._requests.set(name, request);
+    return request;
+  }
+}
+
 function normalizeScene(scene) {
   if (!scene || typeof scene !== "object" || Array.isArray(scene)) return null;
   return Object.freeze({

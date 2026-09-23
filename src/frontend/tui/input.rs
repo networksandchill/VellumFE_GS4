@@ -1298,17 +1298,17 @@ impl TuiFrontend {
                     .find(|w| w.name() == drag_state.window_name)
                 {
                     let base = window_def.base_mut();
-                    base.col = window.position.x;
-                    base.row = window.position.y;
-                    base.cols = window.position.width;
-                    base.rows = window.position.height;
+                    base.placement.col = window.position.x;
+                    base.placement.row = window.position.y;
+                    base.placement.cols = window.position.width;
+                    base.placement.rows = window.position.height;
                     tracing::info!(
                         "Synced mouse resize/move for '{}' to layout: pos=({},{}) size={}x{}",
                         drag_state.window_name,
-                        base.col.get(),
-                        base.row.get(),
-                        base.cols.get(),
-                        base.rows.get()
+                        base.placement.col.get(),
+                        base.placement.row.get(),
+                        base.placement.cols.get(),
+                        base.placement.rows.get()
                     );
                     window_layout_changed = true;
                 }
@@ -2855,13 +2855,9 @@ impl TuiFrontend {
     fn menu_add_window(&mut self, window_name: &str, app_core: &mut crate::core::AppCore) {
         use crate::data::ui_state::InputMode;
         match app_core.layout.add_window(window_name) {
-            Ok(_) => {
+            Ok(created) => {
                 let (width, height) = self.size();
-                let window_def = app_core
-                    .layout
-                    .get_window(window_name)
-                    .cloned()
-                    .or_else(|| app_core.layout.windows.last().cloned());
+                let window_def = app_core.layout.get_window(&created).cloned();
                 if let Some(window_def) = window_def {
                     let actual_name = window_def.name().to_string();
                     app_core.add_new_window(&window_def, width, height);
@@ -3047,7 +3043,8 @@ impl TuiFrontend {
                 .windows
                 .iter()
                 .filter(|w| {
-                    w.base().visibility.is_shown() && matches!(w.widget_type(), "indicator")
+                    w.base().placement.visibility.is_shown()
+                        && matches!(w.widget_type(), "indicator")
                 })
                 .map(|w| w.name().to_string())
                 .collect::<Vec<String>>();

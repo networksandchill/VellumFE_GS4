@@ -3,8 +3,6 @@
 /target-verify
 # Local skin-asset scratch (Gemini-generated PNGs, prompt notes, dekey.py)
 /skins
-/Cargo.toml
-Cargo.lock
 .vscode/
 .idea/
 *.swp
@@ -14,7 +12,6 @@ Cargo.lock
 
 archive/
 design/
-docs/
 doculated/
 
 # Cache
@@ -61,7 +58,6 @@ docs_backup_*/
 *.egg
 .claude/settings.local.*.json
 .mypy_cache
-/CLAUDE.md
 logs/
 # Backups
 
@@ -109,6 +105,7 @@ stack.txt
 
 # mdbook build output (CI builds from book/src and deploys to Pages)
 book/book/
-# Stray build log, committed by accident in 475b8a2e
-/cargo-test.out
+
+# Captured cargo test output (local scratch)
+cargo-test.out
 Sa4dHKm0cLlY.yaml

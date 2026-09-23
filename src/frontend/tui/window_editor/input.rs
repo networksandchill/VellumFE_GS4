@@ -222,8 +222,8 @@ impl WindowEditor {
     pub fn toggle_field(&mut self) {
         match self.focused_field {
             12 => {
-                let current = self.window_def.base().show_title;
-                self.window_def.base_mut().show_title = !current;
+                let current = self.window_def.base().placement.show_title;
+                self.window_def.base_mut().placement.show_title = !current;
             }
             13 => {
                 let current = self.window_def.base().locked;
@@ -450,13 +450,13 @@ impl WindowEditor {
                             if prev_show && !self.betrayer_show_items {
                                 // Toggling OFF - set rows to just bar + borders
                                 let ideal_rows_off = bar_rows + border_rows;
-                                base.rows = crate::data::geometry::Height::new(
+                                base.placement.rows = crate::data::geometry::Height::new(
                                     ideal_rows_off.max(min_rows).min(max_rows),
                                 );
                             } else if !prev_show && self.betrayer_show_items {
                                 // Toggling ON - add 1 item row (minimum)
                                 let ideal_rows_on = bar_rows + 1 + border_rows;
-                                base.rows = crate::data::geometry::Height::new(
+                                base.placement.rows = crate::data::geometry::Height::new(
                                     ideal_rows_on.max(min_rows).min(max_rows),
                                 );
                             }

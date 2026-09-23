@@ -4,9 +4,61 @@
 
 use super::*;
 
+/// Which catalog windows a materialization pass brings to life.
+///
+/// `Layout.windows` is a CATALOG shared by every frontend; each frontend
+/// keeps its own SELECTION of what it shows. The TUI's selection is
+/// `placement.visibility`; the GUI's is `hidden_tabs` in its own
+/// `layout_v1.json`. So the TUI materializes only its selection, while the
+/// GUI materializes the whole catalog and filters at render time — that way
+/// a window the TUI layout happens to hide (e.g. `map`) is still a live GUI
+/// tab instead of silently vanishing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LivenessPolicy {
+    /// Honor `placement.visibility` (the TUI's selection).
+    TuiSelection,
+    /// Materialize every catalog window regardless of TUI visibility.
+    WholeCatalog,
+}
+
 impl AppCore {
-    /// Initialize windows based on current layout
+    /// Initialize windows based on current layout, honoring the TUI's
+    /// `placement.visibility` selection. The TUI (and every legacy caller)
+    /// entry point.
     pub fn init_windows(&mut self, terminal_width: u16, terminal_height: u16) {
+        self.init_windows_with_policy(
+            terminal_width,
+            terminal_height,
+            LivenessPolicy::TuiSelection,
+        );
+    }
+
+    /// Materialize EVERY catalog window (still skipping nothing but honoring
+    /// the same def list, which never contains `deleted_windows`). The GUI's
+    /// entry point: its own selection lives in `hidden_tabs`, so core
+    /// visibility must not gate which windows exist.
+    pub fn init_windows_all_catalog(&mut self, terminal_width: u16, terminal_height: u16) {
+        self.init_windows_with_policy(
+            terminal_width,
+            terminal_height,
+            LivenessPolicy::WholeCatalog,
+        );
+    }
+
+    fn init_windows_with_policy(
+        &mut self,
+        terminal_width: u16,
+        terminal_height: u16,
+        liveness: LivenessPolicy,
+    ) {
+        // Every buffer below is rebuilt from scratch, so a pending tab-move
+        // undo would restore onto content that no longer exists — the hash
+        // gate can't see a reload that reproduces identical defs.
+        self.invalidate_tab_undo();
+        // Tab ids are assigned at every def→runtime boundary (spec §0);
+        // this is the one every wholesale layout replacement funnels into.
+        self.layout.normalize_tab_ids();
+
         // Preserve command history from existing command_input window
         let preserved_history: Option<Vec<String>> =
             self.ui_state.windows.get("command_input").and_then(|w| {
@@ -37,7 +89,9 @@ impl AppCore {
         for window_def in &self.layout.windows {
             // Skip hidden windows (except command_input under the TUI
             // force-show rule — the TUI has no fallback input bar).
-            if !window_def.base().visibility.is_shown() {
+            if liveness == LivenessPolicy::TuiSelection
+                && !window_def.base().placement.visibility.is_shown()
+            {
                 let force =
                     self.force_show_command_input && window_def.widget_type() == "command_input";
                 if !force {
@@ -137,26 +191,8 @@ impl AppCore {
                 WidgetType::TabbedText => {
                     // Extract tab definitions and buffer size from window def
                     if let crate::config::WindowDef::TabbedText { data, .. } = window_def {
-                        let global_ts_pos = self.config.ui.timestamp_position;
-                        let tabs: Vec<(
-                            String,
-                            Vec<String>,
-                            bool,
-                            bool,
-                            crate::config::TimestampPosition,
-                        )> = data
-                            .tabs
-                            .iter()
-                            .map(|tab| {
-                                // show_timestamps defaults to false if not explicitly set per-tab
-                                let show_ts = tab.show_timestamps.unwrap_or(false);
-                                let ignore = tab.ignore_activity.unwrap_or(false);
-                                let ts_pos = tab.timestamp_position.unwrap_or(global_ts_pos);
-                                (tab.name.clone(), tab.get_streams(), show_ts, ignore, ts_pos)
-                            })
-                            .collect();
-                        WindowContent::TabbedText(crate::data::TabbedTextContent::new(
-                            tabs,
+                        WindowContent::TabbedText(crate::data::TabbedTextContent::from_specs(
+                            data.tab_specs(self.config.ui.timestamp_position),
                             data.buffer_size,
                         ))
                     } else {
@@ -462,13 +498,38 @@ impl AppCore {
             window_def.widget_type()
         );
 
+        // Tab ids are assigned at every def→runtime boundary (spec §0). The
+        // def arrives by reference, so normalise a private copy for content
+        // construction and, when the layout holds an entry of the same name
+        // (it usually does — callers push then hand us the clone), bring
+        // that entry into step too so the persisted def agrees.
+        let normalized_def;
+        let window_def = if matches!(window_def, crate::config::WindowDef::TabbedText { .. }) {
+            let mut def = window_def.clone();
+            if let crate::config::WindowDef::TabbedText { data, .. } = &mut def {
+                data.normalize_tab_ids();
+            }
+            if let Some(crate::config::WindowDef::TabbedText { data, .. }) = self
+                .layout
+                .windows
+                .iter_mut()
+                .find(|w| w.name() == def.name())
+            {
+                data.normalize_tab_ids();
+            }
+            normalized_def = def;
+            &normalized_def
+        } else {
+            window_def
+        };
+
         // Use exact position from window definition
         let base = window_def.base();
         let position = WindowPosition {
-            x: base.col,
-            y: base.row,
-            width: base.cols,
-            height: base.rows,
+            x: base.placement.col,
+            y: base.placement.row,
+            width: base.placement.cols,
+            height: base.placement.rows,
         };
 
         tracing::debug!(
@@ -544,26 +605,8 @@ impl AppCore {
             WidgetType::TabbedText => {
                 // Extract tab definitions and buffer size from window def
                 if let crate::config::WindowDef::TabbedText { data, .. } = window_def {
-                    let global_ts_pos = self.config.ui.timestamp_position;
-                    let tabs: Vec<(
-                        String,
-                        Vec<String>,
-                        bool,
-                        bool,
-                        crate::config::TimestampPosition,
-                    )> = data
-                        .tabs
-                        .iter()
-                        .map(|tab| {
-                            // show_timestamps defaults to false if not explicitly set per-tab
-                            let show_ts = tab.show_timestamps.unwrap_or(false);
-                            let ignore = tab.ignore_activity.unwrap_or(false);
-                            let ts_pos = tab.timestamp_position.unwrap_or(global_ts_pos);
-                            (tab.name.clone(), tab.get_streams(), show_ts, ignore, ts_pos)
-                        })
-                        .collect();
-                    WindowContent::TabbedText(crate::data::TabbedTextContent::new(
-                        tabs,
+                    WindowContent::TabbedText(crate::data::TabbedTextContent::from_specs(
+                        data.tab_specs(self.config.ui.timestamp_position),
                         data.buffer_size,
                     ))
                 } else {
@@ -866,10 +909,10 @@ impl AppCore {
     ) {
         let base = window_def.base();
         let position = WindowPosition {
-            x: base.col,
-            y: base.row,
-            width: base.cols,
-            height: base.rows,
+            x: base.placement.col,
+            y: base.placement.row,
+            width: base.placement.cols,
+            height: base.placement.rows,
         };
 
         if let Some(window_state) = self.ui_state.windows.get_mut(window_def.name()) {
@@ -890,11 +933,32 @@ impl AppCore {
     /// Called after window editor saves changes to a TabbedText window.
     /// Returns true if structural changes occurred (requiring widget cache reset).
     pub fn sync_tabbed_window_tabs(&mut self, window_name: &str) -> bool {
-        // Find the layout definition
-        let window_def = self.layout.windows.iter().find(|w| w.name() == window_name);
+        self.sync_tabbed_window_tabs_keep(window_name, None)
+    }
+
+    /// `sync_tabbed_window_tabs` with an explicit selection: `keep_active`
+    /// names the tab id to show afterwards (a tab move passes the id it just
+    /// created); `None` keeps the current tab if it survives. Either way the
+    /// neighbour rule in `update_tabs` applies when the wanted tab is gone.
+    pub fn sync_tabbed_window_tabs_keep(
+        &mut self,
+        window_name: &str,
+        keep_active: Option<crate::data::widget::TabId>,
+    ) -> bool {
+        // Find the layout definition. Every sync is a def→runtime boundary:
+        // ids are normalised here so an editor that pushed an unassigned tab
+        // can never reach `update_tabs` with a 0 or a duplicate.
+        let window_def = self
+            .layout
+            .windows
+            .iter_mut()
+            .find(|w| w.name() == window_name);
         let Some(crate::config::WindowDef::TabbedText { data, base: _ }) = window_def else {
             return false;
         };
+        data.normalize_tab_ids();
+        let new_tabs = data.tab_specs(self.config.ui.timestamp_position);
+        let buffer_size = data.buffer_size;
 
         // Get the TabbedTextContent from ui_state
         let Some(window) = self.ui_state.windows.get_mut(window_name) else {
@@ -904,21 +968,8 @@ impl AppCore {
             return false;
         };
 
-        // Build new tab definitions from layout
-        let global_ts_pos = self.config.ui.timestamp_position;
-        let new_tabs: Vec<_> = data
-            .tabs
-            .iter()
-            .map(|tab| {
-                let show_ts = tab.show_timestamps.unwrap_or(false);
-                let ignore = tab.ignore_activity.unwrap_or(false);
-                let ts_pos = tab.timestamp_position.unwrap_or(global_ts_pos);
-                (tab.name.clone(), tab.get_streams(), show_ts, ignore, ts_pos)
-            })
-            .collect();
-
         // Update and return whether structural change occurred
-        let changed = tabbed_content.update_tabs(new_tabs, data.buffer_size);
+        let changed = tabbed_content.update_tabs(new_tabs, buffer_size, keep_active);
         if changed {
             tracing::info!("Updated tabs for window '{}'", window_name);
             // Tab streams changed - keep the routing index in sync
@@ -968,11 +1019,11 @@ impl AppCore {
 
         for window_def in &self.layout.windows {
             // Use exact position and size from layout
-            let mut window_width = window_def.base().cols;
-            let mut window_height = window_def.base().rows;
+            let mut window_width = window_def.base().placement.cols;
+            let mut window_height = window_def.base().placement.rows;
 
             // Apply min/max constraints from window settings
-            if let Some(min_cols) = window_def.base().min_cols {
+            if let Some(min_cols) = window_def.base().placement.min_cols {
                 if window_width.get() < min_cols {
                     tracing::debug!(
                         "Window '{}': enforcing min_cols={} (was {})",
@@ -983,7 +1034,7 @@ impl AppCore {
                     window_width = crate::data::geometry::Width::new(min_cols);
                 }
             }
-            if let Some(max_cols) = window_def.base().max_cols {
+            if let Some(max_cols) = window_def.base().placement.max_cols {
                 if window_width.get() > max_cols {
                     tracing::debug!(
                         "Window '{}': enforcing max_cols={} (was {})",
@@ -994,7 +1045,7 @@ impl AppCore {
                     window_width = crate::data::geometry::Width::new(max_cols);
                 }
             }
-            if let Some(min_rows) = window_def.base().min_rows {
+            if let Some(min_rows) = window_def.base().placement.min_rows {
                 if window_height.get() < min_rows {
                     tracing::debug!(
                         "Window '{}': enforcing min_rows={} (was {})",
@@ -1005,7 +1056,7 @@ impl AppCore {
                     window_height = crate::data::geometry::Height::new(min_rows);
                 }
             }
-            if let Some(max_rows) = window_def.base().max_rows {
+            if let Some(max_rows) = window_def.base().placement.max_rows {
                 if window_height.get() > max_rows {
                     tracing::debug!(
                         "Window '{}': enforcing max_rows={} (was {})",
@@ -1020,8 +1071,8 @@ impl AppCore {
             tracing::debug!(
                 "Window '{}': pos=({},{}) size={}x{}",
                 window_def.name(),
-                window_def.base().col.get(),
-                window_def.base().row.get(),
+                window_def.base().placement.col.get(),
+                window_def.base().placement.row.get(),
                 window_width.get(),
                 window_height.get()
             );
@@ -1029,8 +1080,8 @@ impl AppCore {
             positions.insert(
                 window_def.name().to_string(),
                 WindowPosition {
-                    x: window_def.base().col,
-                    y: window_def.base().row,
+                    x: window_def.base().placement.col,
+                    y: window_def.base().placement.row,
                     width: window_width,
                     height: window_height,
                 },

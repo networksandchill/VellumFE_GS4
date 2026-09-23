@@ -37,8 +37,10 @@ mod global_input;
 mod interact;
 mod launch;
 mod layout_persistence;
+mod layout_undo;
 mod map_explorer;
 mod menus;
+mod quick_switcher;
 mod render_settings;
 mod room_sync;
 mod search_bar;
@@ -46,11 +48,14 @@ mod server_pump;
 mod skins;
 mod snap;
 mod status_icons;
+mod tab_drag;
+mod tab_join;
 mod tabs;
 pub(crate) mod theme;
 mod webui_bridge;
 mod webui_panel;
 pub(crate) mod widgets;
+mod window_colors;
 mod window_config;
 mod window_manager;
 mod zones;
@@ -574,6 +579,7 @@ pub struct VellumGuiApp {
     touch_wheel_editor: Option<editors::TouchWheelEditorState>,
     launcher_editor: Option<editors::LauncherEditorState>,
     doll_calibration: Option<editors::DollCalibrationState>,
+    doll_sets_editor: Option<editors::DollSetsEditorState>,
     frame_calibration: Option<editors::FrameCalibrationState>,
     creature_calibration: Option<editors::CreatureCalibrationState>,
     scenery_calibration: Option<editors::SceneryCalibrationState>,
@@ -673,6 +679,26 @@ pub struct VellumGuiApp {
     /// desired_size, the rect diverged, and the snap hook popped the grid
     /// on a plain click.
     zone_press_drag_seen: bool,
+    /// Zone window egui reported as body/title-dragged this press (not a
+    /// resize, not a content drag); cleared on release. The join gesture
+    /// (`tab_join.rs`) reads it to know which window is in flight.
+    zone_window_dragged: Option<TabKey>,
+    /// Placement of `zone_window_dragged` as it stood when the drag began,
+    /// so a join's undo restores the pre-drag position (spec 5.1).
+    drag_start_placement: Option<tab_drag::GuiPlacementSnapshot>,
+    /// Window → tab join dwell in progress (tab-tear-out spec §7).
+    join_dwell: Option<tab_join::JoinDwell>,
+    /// Toast after a tab move: what happened, capacity notes, an Undo
+    /// button. Auto-dismisses.
+    tab_move_toast: Option<tab_drag::TabMoveToast>,
+    /// Layout undo points (autosave boundaries), newest last.
+    layout_undo_stack: Vec<GuiLayoutFileV1>,
+    layout_redo_stack: Vec<GuiLayoutFileV1>,
+    /// The arrangement as last written, the baseline the next undo point
+    /// is cut from.
+    last_saved_layout: Option<GuiLayoutFileV1>,
+    /// The quick switcher (`.switcher`, Ctrl+K) while open.
+    quick_switcher: Option<quick_switcher::QuickSwitcherState>,
     /// Sticky per press: set once egui is observed resizing a window this
     /// press (its rendered size diverged from the pinned size), cleared on
     /// release. A resize-edge drag can't be seen through pointer travel —
@@ -751,7 +777,8 @@ impl VellumGuiApp {
             initial_width.max(1.0) as u16,
             initial_height.max(1.0) as u16,
         );
-        app_core.init_windows(core_layout_size.0, core_layout_size.1);
+        // GUI selection is `hidden_tabs`; the whole catalog goes live here.
+        app_core.init_windows_all_catalog(core_layout_size.0, core_layout_size.1);
         // This frontend drains disconnect_requested each frame, so keep-open
         // `.quit` works.
         app_core.detach_quit_supported = true;
@@ -939,7 +966,10 @@ impl VellumGuiApp {
             ui_settings,
             tab_settings,
             main_viewport: main_viewport_state,
+            newly_hidden_catalog_windows,
         } = Self::restore_layout_state(persisted_layout.as_ref(), &available_tabs);
+
+        Self::report_newly_hidden_catalog_windows(&mut app_core, &newly_hidden_catalog_windows);
 
         // The live-manifest skin runtime is gone: any active_skin still on
         // record (layout copy or appearance store) is a legacy skin to
@@ -1122,6 +1152,7 @@ impl VellumGuiApp {
             touch_wheel_editor: None,
             launcher_editor: None,
             doll_calibration: None,
+            doll_sets_editor: None,
             frame_calibration: None,
             creature_calibration: None,
             scenery_calibration: None,
@@ -1155,6 +1186,14 @@ impl VellumGuiApp {
             zone_drag_state: None,
             zone_engaged_tab: None,
             zone_press_drag_seen: false,
+            zone_window_dragged: None,
+            drag_start_placement: None,
+            join_dwell: None,
+            tab_move_toast: None,
+            layout_undo_stack: Vec::new(),
+            layout_redo_stack: Vec::new(),
+            last_saved_layout: None,
+            quick_switcher: None,
             zone_resize_active: false,
             zone_snap_drag: None,
             zone_snap_guides: Vec::new(),
@@ -1254,7 +1293,7 @@ impl VellumGuiApp {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs() as i64)
             .unwrap_or(0);
-        let adjusted = now + self.app_core.server_time_offset;
+        let adjusted = now + self.app_core.server_time_offset();
         self.app_core
             .ui_state
             .windows
@@ -1387,15 +1426,8 @@ impl VellumGuiApp {
     /// refresh_available_tabs_if_needed.
     fn add_window_from_template(&mut self, template: &str) {
         match self.app_core.layout.add_window(template) {
-            Ok(_) => {
-                // Templates with auto-generated names (spacers, custom tabbed
-                // windows) end up as the last layout entry.
-                let window_def = self
-                    .app_core
-                    .layout
-                    .get_window(template)
-                    .cloned()
-                    .or_else(|| self.app_core.layout.windows.last().cloned());
+            Ok(created) => {
+                let window_def = self.app_core.layout.get_window(&created).cloned();
                 if let Some(window_def) = window_def {
                     let actual_name = window_def.name().to_string();
                     self.app_core.add_new_window(
@@ -1431,7 +1463,7 @@ impl VellumGuiApp {
             if let WindowContent::TabbedText(tabbed) = &mut window.content {
                 if index < tabbed.tabs.len() {
                     tabbed.active_tab_index = index;
-                    tabbed.tabs[index].has_unread = false;
+                    tabbed.tabs[index].clear_unread();
                     self.app_core.needs_render = true;
                 }
             }
@@ -1454,7 +1486,7 @@ impl VellumGuiApp {
                     (tabbed.active_tab_index + count - 1) % count
                 };
                 tabbed.active_tab_index = next;
-                tabbed.tabs[next].has_unread = false;
+                tabbed.tabs[next].clear_unread();
                 any = true;
             }
         }
@@ -1471,7 +1503,7 @@ impl VellumGuiApp {
             if let WindowContent::TabbedText(tabbed) = &mut window.content {
                 if let Some(index) = tabbed.tabs.iter().position(|tab| tab.has_unread) {
                     tabbed.active_tab_index = index;
-                    tabbed.tabs[index].has_unread = false;
+                    tabbed.tabs[index].clear_unread();
                     self.app_core.needs_render = true;
                     return;
                 }
@@ -1623,6 +1655,9 @@ impl VellumGuiApp {
             A::NextTab => self.cycle_tabbed_tabs(true),
             A::PrevTab => self.cycle_tabbed_tabs(false),
             A::NextUnread => self.goto_unread_tab(),
+            A::UndoLayout => self.undo_layout(),
+            A::RedoLayout => self.redo_layout(),
+            A::QuickSwitcher => self.open_quick_switcher(),
             A::HideWindow(Some(name)) => {
                 // Hide = the Windows-window uncheck (core visibility layer).
                 if self.app_core.ui_state.windows.contains_key(&name) {
@@ -1693,38 +1728,7 @@ impl VellumGuiApp {
             A::LoadLayout {
                 name: Some(name),
                 keep_skin,
-            } => {
-                match load_named_layout(&name) {
-                    Ok(layout) => {
-                        self.apply_layout_snapshot(&layout, keep_skin);
-                        // Persist the loaded arrangement to the auto-save slot
-                        // RIGHT NOW, not just via the 2s debounce. Loading a
-                        // layout is a deliberate, infrequent choice, and a user
-                        // who X-es or kills the window before the debounce fires
-                        // would otherwise lose it — the exact "it never saves my
-                        // .loadlayout" report. Also persist the core TOML
-                        // (window defs) so a rebuilt window set survives too.
-                        self.save_layout_state();
-                        self.app_core.autosave_layout();
-                        self.layout_dirty = false;
-                        self.layout_dirty_since = None;
-                        self.app_core.add_system_message(&format!(
-                            "Loaded GUI layout '{}'{}.",
-                            name,
-                            if keep_skin {
-                                " (keeping your skin/theme)"
-                            } else {
-                                ""
-                            }
-                        ));
-                    }
-                    Err(err) => {
-                        self.app_core
-                            .add_system_message(&format!("Failed to load layout: {}", err));
-                        self.list_layout_checkpoints();
-                    }
-                }
-            }
+            } => self.load_layout_by_name(&name, keep_skin),
             A::ListLayouts => self.list_layout_checkpoints(),
             A::AnchorInfer => self.anchor_infer(),
             A::ResizeLayout(None) => {
@@ -1956,6 +1960,15 @@ impl VellumGuiApp {
                     let window_name = window_name.to_string();
                     self.switch_tabbed_tab(&window_name, index);
                 }
+            }
+            return;
+        }
+        if click.link_data.exist_id == Self::HOTBAR_DROP_SENTINEL {
+            let mut parts = click.link_data.noun.splitn(4, '|');
+            if let (Some(bar), Some(exist_id), Some(noun), Some(label)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            {
+                Self::add_hotbar_button_for_link(&mut self.app_core, bar, exist_id, noun, label);
             }
             return;
         }
@@ -2325,24 +2338,27 @@ impl eframe::App for VellumGuiApp {
         );
         self.skin_state
             .apply_if_changed(&ctx, self.ui_settings.doll_image.as_deref());
-        // Creature-card art: resolve + load base sprites for the field's
-        // current roster (lazy, negative-cached — a settled room is a few
-        // hash lookups). Family comes from the bundled bestiary when the
+        // Creature-card art: resolve + load base sprites for the ROOM
+        // ROSTER — not just already-placed units — so a new creature's
+        // geometry metadata (standing AND prone calibration) reaches the
+        // core store BEFORE the solver commits its initial placement
+        // (finding 8): messages ingest at the end of this frame, and next
+        // frame this prepare runs before the pump's sync_field places the
+        // arrival. Lazy and negative-cached — a settled room is a few
+        // hash lookups. Family comes from the bundled bestiary when the
         // noun maps to exactly one family, feeding the `{family}` tier of
         // the resolve cascade.
         {
             let wanted: Vec<crate::frontend::gui::skin::WantedCreature> = self
                 .app_core
-                .creature_field
-                .units()
+                .game_state
+                .room_creatures
                 .iter()
-                .flat_map(|u| u.members.iter())
-                .filter_map(|m| {
-                    self.app_core
-                        .game_state
-                        .room_creatures
-                        .iter()
-                        .find(|c| &c.id == m)
+                .filter(|c| {
+                    crate::core::creature_cards::field_member(
+                        c,
+                        &self.app_core.config.target_list.excluded_nouns,
+                    )
                 })
                 .map(|c| {
                     let family = c
@@ -2353,7 +2369,6 @@ impl eframe::App for VellumGuiApp {
                         name: c.name.clone(),
                         noun: c.noun.clone(),
                         family,
-                        prone: c.flags.as_ref().is_some_and(|f| f.has_flag("prone")),
                         injuries: c
                             .flags
                             .as_ref()
@@ -2409,6 +2424,10 @@ impl eframe::App for VellumGuiApp {
                 .request_repaint_after(std::time::Duration::from_millis(150));
         }
         self.sync_room_windows_from_components();
+        // An `.undotabmove` that ran in the core needs the PRE-undo key map
+        // to reconcile placement, so it must consume `available_tabs`
+        // before this frame's refresh replaces it.
+        self.apply_pending_tab_undo(&ctx);
         self.refresh_available_tabs_if_needed();
         let monitor_bounds = Self::monitor_bounds_from_ctx(&ctx);
         self.last_monitor_bounds = Some(monitor_bounds);
@@ -3231,7 +3250,14 @@ impl eframe::App for VellumGuiApp {
         let detached_link_clicks = self.render_detached_viewports(&ctx);
         self.render_map_explorer(&ctx);
 
+        // The join dwell claims an armed release before the Alt+drag zone
+        // drop can consume the same release as a plain move.
+        let join_drop = self.poll_join_dwell(&ctx);
+        if join_drop.is_some() {
+            self.zone_drag_state = None;
+        }
         let zone_drop_result = self.render_zone_drop_overlay(&ctx, &visible_zone_rects);
+        let tab_drop = self.poll_tab_drag(&ctx);
         self.render_window_move_overlay(&ctx, &visible_zone_rects);
         self.handle_link_drag_drop(&ctx, &zone_window_rects);
 
@@ -3257,6 +3283,14 @@ impl eframe::App for VellumGuiApp {
         if let Some(drop_result) = zone_drop_result {
             self.apply_zone_drop(drop_result, &visible_zone_rects);
         }
+        if let Some(request) = tab_drop {
+            self.handle_tab_drop(&ctx, request, &visible_zone_rects);
+        }
+        if let Some(request) = join_drop {
+            self.handle_join_drop(&ctx, request);
+        }
+        self.render_tab_move_toast(&ctx);
+        self.render_quick_switcher(&ctx);
         if let Some(request) = zone_actions.window_menu_request {
             // While a window is in Move mode the pointer belongs to placement.
             if self.window_move_state.is_none() {
@@ -3345,8 +3379,10 @@ impl eframe::App for VellumGuiApp {
             self.layout_dirty = false;
             self.layout_dirty_since = Some(Instant::now());
         }
+        self.seed_layout_undo_baseline();
         if let Some(dirty_since) = self.layout_dirty_since {
             if dirty_since.elapsed() >= LAYOUT_SAVE_DEBOUNCE {
+                self.push_layout_undo_point();
                 self.save_layout_state();
                 self.layout_dirty_since = None;
             }

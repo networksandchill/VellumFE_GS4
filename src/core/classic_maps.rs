@@ -11,6 +11,8 @@ use std::sync::RwLock;
 
 use serde::Serialize;
 
+use crate::core::mapdb::MapDb;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ClassicMapEntry {
     pub name: String,
@@ -24,15 +26,36 @@ pub struct ClassicMapAsset {
     pub mime: &'static str,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ClassicMapRoom {
+    pub id: u32,
+    pub rect: [f64; 4],
+}
+
 /// One game session's trusted catalog of classic annotated map images.
 ///
 /// The catalog is deliberately an instance rather than process-global state:
 /// Vellum can host more than one character, and each session may be attached
 /// to a different Lich installation. Sharing an `Arc<ClassicMapCatalog>` with
 /// that session's renderers keeps filesystem authority scoped to the session.
+/// Outcome of a clickable-room lookup for one classic image.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClassicRoomLookup {
+    /// The image is not in this session's catalog; never disclose mapdb data.
+    UnknownImage,
+    /// The image exists but no mapdb has been loaded (or one is reloading),
+    /// so the answer would be a misleading empty list.
+    NotReady,
+    /// Rooms from the loaded mapdb; empty when the image has no clickable
+    /// rooms at all.
+    Ready(Vec<ClassicMapRoom>),
+}
+
 #[derive(Debug, Default)]
 pub struct ClassicMapCatalog {
     maps: RwLock<BTreeMap<String, ClassicMapAsset>>,
+    /// `None` until a mapdb has been loaded; cleared again while reloading.
+    rooms: RwLock<Option<BTreeMap<String, Vec<ClassicMapRoom>>>>,
 }
 
 impl ClassicMapCatalog {
@@ -68,6 +91,59 @@ impl ClassicMapCatalog {
                 label: display_label(&asset.name),
             })
             .collect()
+    }
+
+    /// Refresh the clickable room rectangles sourced from the active mapdb.
+    /// Image keys are case-insensitive, matching asset lookup.
+    pub fn reload_rooms(&self, db: &MapDb) -> usize {
+        let mut next: BTreeMap<String, Vec<ClassicMapRoom>> = BTreeMap::new();
+        for room in db.all_rooms() {
+            let (Some(image), Some(rect)) = (&room.image, room.image_coords) else {
+                continue;
+            };
+            if !rect.iter().all(|value| value.is_finite()) {
+                continue;
+            }
+            next.entry(image.to_ascii_lowercase())
+                .or_default()
+                .push(ClassicMapRoom { id: room.id, rect });
+        }
+        for rooms in next.values_mut() {
+            rooms.sort_by_key(|room| room.id);
+        }
+        let count = next.values().map(Vec::len).sum();
+        *self.rooms.write().expect("classic map rooms poisoned") = Some(next);
+        count
+    }
+
+    /// Forget the room table until the next `reload_rooms`. Lookups report
+    /// `NotReady` in between so clients don't cache an empty answer.
+    pub fn clear_rooms(&self) {
+        *self.rooms.write().expect("classic map rooms poisoned") = None;
+    }
+
+    /// Clickable room rectangles for a discovered classic image. Unknown
+    /// assets never disclose mapdb metadata; a missing mapdb is reported
+    /// distinctly from an image that simply has no rooms.
+    pub fn rooms(&self, name: &str) -> ClassicRoomLookup {
+        let key = name.to_ascii_lowercase();
+        if !self
+            .maps
+            .read()
+            .expect("classic map catalog poisoned")
+            .contains_key(&key)
+        {
+            return ClassicRoomLookup::UnknownImage;
+        }
+        match self
+            .rooms
+            .read()
+            .expect("classic map rooms poisoned")
+            .as_ref()
+        {
+            None => ClassicRoomLookup::NotReady,
+            Some(rooms) => ClassicRoomLookup::Ready(rooms.get(&key).cloned().unwrap_or_default()),
+        }
     }
 }
 
@@ -156,5 +232,63 @@ mod tests {
         assert!(second.get("icemule.jpg").is_some());
         assert_eq!(first.entries()[0].name, "landing.png");
         assert_eq!(second.entries()[0].name, "icemule.jpg");
+    }
+
+    #[test]
+    fn room_rectangles_are_grouped_by_discovered_image() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("landing.png"), b"map").unwrap();
+        let catalog = ClassicMapCatalog::new();
+        catalog.reload_from_dir(Some(dir.path()));
+        let db = MapDb::from_json(
+            r#"[
+                {"id": 2, "location": "Landing", "image": "LANDING.PNG", "image_coords": [30, 40, 50, 60]},
+                {"id": 1, "location": "Landing", "image": "landing.png", "image_coords": [10, 20, 30, 40]},
+                {"id": 3, "location": "Landing", "image": "missing.png", "image_coords": [0, 0, 1, 1]}
+            ]"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            catalog.rooms("landing.png"),
+            ClassicRoomLookup::NotReady,
+            "before any mapdb load the answer must not look like 'no rooms'"
+        );
+        assert_eq!(catalog.reload_rooms(&db), 3);
+        assert_eq!(
+            catalog.rooms("landing.png"),
+            ClassicRoomLookup::Ready(vec![
+                ClassicMapRoom { id: 1, rect: [10.0, 20.0, 30.0, 40.0] },
+                ClassicMapRoom { id: 2, rect: [30.0, 40.0, 50.0, 60.0] },
+            ])
+        );
+        assert_eq!(catalog.rooms("missing.png"), ClassicRoomLookup::UnknownImage);
+    }
+
+    #[test]
+    fn clearing_rooms_reports_not_ready_until_the_next_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("landing.png"), b"map").unwrap();
+        std::fs::write(dir.path().join("empty.png"), b"map").unwrap();
+        let catalog = ClassicMapCatalog::new();
+        catalog.reload_from_dir(Some(dir.path()));
+        let db = MapDb::from_json(
+            r#"[{"id": 1, "location": "Landing", "image": "landing.png", "image_coords": [1, 2, 3, 4]}]"#,
+        )
+        .unwrap();
+        catalog.reload_rooms(&db);
+        assert_eq!(
+            catalog.rooms("empty.png"),
+            ClassicRoomLookup::Ready(Vec::new()),
+            "a loaded mapdb with no rooms for an image is a real empty answer"
+        );
+
+        catalog.clear_rooms();
+        assert_eq!(catalog.rooms("landing.png"), ClassicRoomLookup::NotReady);
+        assert_eq!(catalog.rooms("empty.png"), ClassicRoomLookup::NotReady);
+        assert_eq!(catalog.rooms("missing.png"), ClassicRoomLookup::UnknownImage);
+
+        catalog.reload_rooms(&db);
+        assert!(matches!(catalog.rooms("landing.png"), ClassicRoomLookup::Ready(rooms) if rooms.len() == 1));
     }
 }

@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::config::{Config, MacrosConfig};
+use crate::config::{Config, MacrosConfig, TOUCH_WHEEL_KEY};
 use crate::data::remote_buffer::{RemoteBuffer, RemoteLine};
 use crate::data::widget::StyledLine;
 
@@ -76,6 +76,8 @@ pub struct RemoteMacroButton {
     /// Index path into the current config (e.g. "g:0:b:2", "f:1").
     pub id: String,
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     pub confirm: bool,
@@ -251,7 +253,7 @@ impl RemoteWheels {
                 // client fall back to its built-in default.
                 if !config.touch_wheel.is_empty() {
                     named.insert(
-                        "touch".to_string(),
+                        TOUCH_WHEEL_KEY.to_string(),
                         wire_slices(config, &config.touch_wheel),
                     );
                 }
@@ -301,6 +303,7 @@ impl RemoteMacros {
                     .collect(),
                 id,
                 label: button.label.clone(),
+                hotkey: button.hotkey.clone(),
                 color: button.color.clone(),
                 confirm: button.confirm,
                 insert: button.insert,
@@ -693,6 +696,16 @@ pub enum RemoteDelta {
     },
 }
 
+/// Identity of one WebUI page consumer. Desktop panels are `Local`; each
+/// phone/web client is `Remote` keyed by its WebSocket client id. Upstream
+/// (Lich) subscription state is the union across consumers: subscribe on the
+/// first consumer, unsubscribe only when the last one leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WebUiConsumer {
+    Local,
+    Remote(u64),
+}
+
 /// Input from a remote client, drained by the active frontend's main loop
 /// (TUI runtime loop / GUI pump) and fed through the same command path as
 /// locally typed input.
@@ -739,6 +752,7 @@ pub enum RemoteEvent {
         /// Target rail group by name; None = floating.
         group: Option<String>,
         label: String,
+        hotkey: Option<String>,
         /// Empty when the button is a menu (options-only) button.
         command: String,
         color: Option<String>,
@@ -901,10 +915,17 @@ pub enum RemoteEvent {
         slices: serde_json::Value,
     },
     /// A phone client subscribed to a Lich WebUI page (opened its panel):
-    /// core forwards a `subscribe` to Lich so renders start flowing.
-    WebUiSubscribe { page: String },
-    /// A phone client closed a WebUI panel: core `unsubscribe`s from Lich.
-    WebUiUnsubscribe { page: String },
+    /// core records the consumer and forwards a `subscribe` to Lich so
+    /// renders start flowing.
+    WebUiSubscribe { client_id: u64, page: String },
+    /// A phone client closed a WebUI panel: core drops that consumer and
+    /// `unsubscribe`s from Lich only when no other consumer still shows the
+    /// page.
+    WebUiUnsubscribe { client_id: u64, page: String },
+    /// A phone client's WebSocket ended (close or abrupt drop): core removes
+    /// every subscription that client held, releasing upstream pages whose
+    /// last consumer just left.
+    WebUiClientGone { client_id: u64 },
     /// A phone WebUI interaction (button/input/row): core forwards it to
     /// Lich as a `WebUiClientMessage::Event`. `value` is component-specific.
     WebUiEvent {
@@ -1565,6 +1586,41 @@ impl RemoteLaunchEndpoint {
     }
 }
 
+/// The ACTIVE Lich WebUI HTTP endpoint plus its auth cookie, published by
+/// core when the bridge starts and cleared when it stops. The web server's
+/// `/webui/files/` proxy reads this to fetch file-backed images upstream on
+/// behalf of phone clients.
+///
+/// The token is the `lich_webui` cookie — script-level power on the Lich
+/// box. It stays server-side: the proxy authenticates the browser with the
+/// Vellum pairing token and uses this cookie only on the upstream request.
+/// Like [`RemoteLaunchEndpoint`], this deliberately omits `Debug` so a
+/// diagnostic dump cannot persist the credential.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WebUiUpstream {
+    host: String,
+    port: u16,
+    token: String,
+}
+
+impl WebUiUpstream {
+    pub fn new(host: String, port: u16, token: String) -> Self {
+        Self { host, port, token }
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
 /// Everything the web server task needs; returned by [`RemoteSink::new`].
 #[derive(Clone)]
 pub struct RemoteServerHandles {
@@ -1584,6 +1640,11 @@ pub struct RemoteServerHandles {
     /// authentication token are ready. Unpinned instances may walk past the
     /// configured port.
     pub(crate) launch_endpoint_tx: watch::Sender<Option<RemoteLaunchEndpoint>>,
+    /// The ACTIVE Lich WebUI upstream (host, port, cookie) for the
+    /// `/webui/files/` image proxy. None until the bridge starts, and again
+    /// after `.webui off` or a session teardown. A bridge restart replaces
+    /// the whole value, so the proxy always dials the current endpoint.
+    pub webui_upstream_rx: watch::Receiver<Option<WebUiUpstream>>,
 }
 
 /// Core-side producer for remote clients.
@@ -1594,6 +1655,8 @@ pub struct RemoteSink {
     macros_tx: watch::Sender<Arc<RemoteMacros>>,
     wheels_tx: watch::Sender<Arc<RemoteWheels>>,
     launch_endpoint_rx: watch::Receiver<Option<RemoteLaunchEndpoint>>,
+    /// Publisher for the WebUI upstream endpoint the image proxy dials.
+    webui_upstream_tx: watch::Sender<Option<WebUiUpstream>>,
     /// State as of the previous flush, for change detection.
     last: RemoteStateSnapshot,
     /// Session status owned by the serving runtime (headless supervisor);
@@ -1630,6 +1693,7 @@ impl RemoteSink {
                 .unwrap_or(0)
         );
         let (launch_endpoint_tx, launch_endpoint_rx) = watch::channel(None);
+        let (webui_upstream_tx, webui_upstream_rx) = watch::channel(None);
         let handles = RemoteServerHandles {
             buffer: buffer.clone(),
             delta_tx: delta_tx.clone(),
@@ -1639,6 +1703,7 @@ impl RemoteSink {
             wheels_rx,
             session,
             launch_endpoint_tx,
+            webui_upstream_rx,
         };
         (
             Self {
@@ -1648,6 +1713,7 @@ impl RemoteSink {
                 macros_tx,
                 wheels_tx,
                 launch_endpoint_rx,
+                webui_upstream_tx,
                 last: RemoteStateSnapshot::default(),
                 session: RemoteSessionInfo::default(),
                 webui_pages: Vec::new(),
@@ -1666,6 +1732,15 @@ impl RemoteSink {
             self.session.session_control = enabled;
             self.publish_session();
         }
+    }
+
+    /// Publish (or clear) the ACTIVE Lich WebUI upstream for the web
+    /// server's `/webui/files/` image proxy. Core calls this when the bridge
+    /// starts (`Some`) and when it stops (`None`); a restart with a new
+    /// port/token replaces the value, so the proxy never dials a stale
+    /// endpoint or presents a stale cookie.
+    pub fn set_webui_upstream(&mut self, upstream: Option<WebUiUpstream>) {
+        self.webui_upstream_tx.send_replace(upstream);
     }
 
     /// Set whether Lich WebUI is reachable this session (the sink owns this
@@ -1717,6 +1792,14 @@ impl RemoteSink {
     /// an unpinned instance walked past a taken port).
     pub fn bound_port(&self) -> Option<u16> {
         self.launch_endpoint().map(|endpoint| endpoint.bound_port())
+    }
+
+    /// True when at least one remote client is currently connected (there is a
+    /// live receiver on the delta broadcast). The GUI uses this to keep its
+    /// frame loop ticking while minimized — a minimized desktop window stops
+    /// painting frames, which otherwise starves the frame-driven phone feed.
+    pub fn has_remote_clients(&self) -> bool {
+        self.delta_tx.receiver_count() > 0
     }
 
     /// Publish macro definitions: stored for connect-time delivery and

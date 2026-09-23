@@ -48,6 +48,7 @@ impl VellumGuiApp {
                 crate::core::remote::RemoteEvent::MacroSave {
                     group,
                     label,
+                    hotkey,
                     command,
                     color,
                     confirm,
@@ -58,6 +59,7 @@ impl VellumGuiApp {
                 } => {
                     let button = crate::config::MacroButton {
                         label,
+                        hotkey,
                         // A client-action button carries no game command.
                         command: Some(command)
                             .filter(|c| !c.is_empty())
@@ -207,11 +209,20 @@ impl VellumGuiApp {
                     self.app_core
                         .handle_remote_touch_wheel_put(client_id, request_id, scope, slices);
                 }
-                crate::core::remote::RemoteEvent::WebUiSubscribe { page } => {
-                    self.app_core.webui_subscribe(&page);
+                crate::core::remote::RemoteEvent::WebUiSubscribe { client_id, page } => {
+                    self.app_core.webui_subscribe(
+                        crate::core::remote::WebUiConsumer::Remote(client_id),
+                        &page,
+                    );
                 }
-                crate::core::remote::RemoteEvent::WebUiUnsubscribe { page } => {
-                    self.app_core.webui_unsubscribe(&page);
+                crate::core::remote::RemoteEvent::WebUiUnsubscribe { client_id, page } => {
+                    self.app_core.webui_unsubscribe(
+                        crate::core::remote::WebUiConsumer::Remote(client_id),
+                        &page,
+                    );
+                }
+                crate::core::remote::RemoteEvent::WebUiClientGone { client_id } => {
+                    self.app_core.webui_client_gone(client_id);
                 }
                 crate::core::remote::RemoteEvent::WebUiEvent { page, cid, value } => {
                     self.app_core.webui_send_event(page, cid, value);
@@ -459,8 +470,7 @@ impl VellumGuiApp {
                     .unwrap_or_else(|| {
                         format!("panel_{}", dialog_id.replace(' ', "_").to_lowercase())
                     });
-                let (w, h) = self.core_layout_size;
-                self.app_core.set_known_window_shown(&name, false, w, h);
+                self.core_hide_window_by_name(&name);
                 continue;
             }
             self.dispatch_raw_command(command);

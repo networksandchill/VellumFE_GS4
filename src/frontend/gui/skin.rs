@@ -131,6 +131,12 @@ struct LoadedDollVariant {
     name: String,
     when: crate::config::Condition,
     set: LoadedDollSet,
+    /// For sidecar variants: the doll (or shared group) this one varies,
+    /// so a window PINNED to that base still gets its variants. Without
+    /// it, binding a window to `nisugi` would freeze it on the standing
+    /// art and a prone rule could never fire. `None` for skin-manifest
+    /// variants, which belong to the skin as a whole.
+    base: Option<String>,
 }
 
 /// One fully loaded doll set's art and metadata — the shape shared by
@@ -450,6 +456,39 @@ impl SkinWidgetArt {
         })
     }
 
+    /// Variant index for a window PINNED to `bound` (its `doll_set`), or
+    /// `None` when nothing applies and the pinned art should render.
+    ///
+    /// A binding names which doll the window shows, not a wish to freeze
+    /// it: the variants that vary that doll (or its shared group) still
+    /// apply, so a window pinned to `nisugi` swaps to `nisugi_prone` when
+    /// the prone rule fires. Variants belonging to some OTHER base are
+    /// ignored, which is what keeps two doll windows independent.
+    pub fn resolve_doll_variant_for(
+        &self,
+        bound: &str,
+        gs: &crate::core::state::GameState,
+        now_server: i64,
+        gameobj: Option<&crate::core::gameobj_data::GameObjData>,
+    ) -> Option<usize> {
+        let stem = bound
+            .rsplit('/')
+            .next()
+            .and_then(|file| file.rsplit_once('.').map(|(s, _)| s))
+            .unwrap_or(bound);
+        self.doll_variants.iter().position(|variant| {
+            // Only variants of this doll, and never the pinned doll
+            // varying itself.
+            let varies_this = variant
+                .base
+                .as_deref()
+                .is_some_and(|base| base.eq_ignore_ascii_case(stem));
+            varies_this
+                && !variant.name.eq_ignore_ascii_case(stem)
+                && crate::core::conditions::eval_condition(&variant.when, gs, now_server, gameobj)
+        })
+    }
+
     /// View of a NAMED doll set (a window's `doll_set` binding): a
     /// `[injury_doll.sets.<name>]` entry first, else a condition variant
     /// of that name (pinned — its condition is ignored). Case-insensitive.
@@ -714,6 +753,45 @@ impl CreatureArtCache {
     }
 }
 
+/// Content aspect (width/height) of decoded art from its alpha bounds:
+/// transparent padding changes `bbox` and the canvas together, so the
+/// content aspect — and every geometry derived from it — is unaffected;
+/// the same art at a different resolution yields the same value.
+pub(crate) fn content_aspect(bbox: [f32; 4], tex_w: f32, tex_h: f32) -> f32 {
+    let w = ((bbox[2] - bbox[0]) * tex_w).max(1.0);
+    let h = ((bbox[3] - bbox[1]) * tex_h).max(1.0);
+    w / h
+}
+
+/// Content pixel height of decoded art from its alpha bounds. Transparent
+/// padding grows the canvas, not the content, so padding is neutral here.
+pub(crate) fn content_height_px(bbox: [f32; 4], tex_h: f32) -> f32 {
+    ((bbox[3] - bbox[1]) * tex_h).max(1.0)
+}
+
+/// One pose image's calibration for the core geometry contract: the
+/// sidecar's absolute `size`, the alpha-derived content aspect, the
+/// footprint's contact span, and — for pose art measured against a
+/// standing base — the pose-to-standing content ratio (finding 7): the
+/// exact factor the renderer's inherited common pixel scale draws the
+/// pose at, so core bounds match the drawn sprite. Pass `base: None` for
+/// the standing pose itself.
+fn pose_calibration(
+    art: &CreatureArt,
+    base: Option<&CreatureArt>,
+) -> crate::core::creature_cards::geometry::PoseCalibration {
+    let ts = art.texture.size_vec2();
+    crate::core::creature_cards::geometry::PoseCalibration {
+        size: art.size.filter(|s| s.is_finite() && *s > 0.0),
+        aspect: Some(content_aspect(art.bbox, ts.x, ts.y)),
+        span: art.footprint.map(|fp| (fp.rx * 2.0).clamp(0.2, 1.0)),
+        content_ratio: base.map(|b| {
+            let bts = b.texture.size_vec2();
+            content_height_px(art.bbox, ts.y) / content_height_px(b.bbox, bts.y)
+        }),
+    }
+}
+
 /// One creature the field wants art for this frame: the identity keys
 /// for tier resolution plus the current state that decides which extras
 /// (pose, wound overlays) must be loaded.
@@ -724,8 +802,6 @@ pub struct WantedCreature {
     pub name: String,
     pub noun: Option<String>,
     pub family: Option<String>,
-    /// crtr_status prone flag — loads the tier's `{token}_prone` art.
-    pub prone: bool,
     /// Per-part wound ranks — loads `{token}_{loc}{rank}` overlays.
     pub injuries: Vec<(String, u8)>,
 }
@@ -878,6 +954,13 @@ impl SkinState {
                 ..Default::default()
             };
         }
+        // Art (and its sidecars) may have changed on disk: drop the core
+        // geometry-calibration store so it re-seeds; placed units
+        // recalibrate in place on the revision bump (nobody moves).
+        crate::core::creature_cards::geometry::calibrations()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate();
     }
 
     /// Shared handle to the creature-card art cache for renderers.
@@ -913,18 +996,18 @@ impl SkinState {
                 .and_then(|tier| load_creature_art(ctx, &tier.base, &cache.skin_name));
                 cache.bases.insert(token.clone(), art);
             }
-            // Extras for the creature's CURRENT state: the prone pose
-            // loads as full creature art (own anchors/footprint); wound
-            // overlays load as plain textures. Both keyed by absolute
-            // path so re-loads are lookups.
+            // The tier's prone pose loads as full creature art (own
+            // anchors/footprint) UNCONDITIONALLY — not on first prone —
+            // so its geometry metadata (content ratio, sidecar size,
+            // footprint) reaches the core store before the solver ever
+            // reserves this creature's standing/prone envelope (finding
+            // 8). Wound overlays stay demand-loaded from the CURRENT
+            // state. Both keyed by absolute path so re-loads are lookups.
             let Some(Some(art)) = cache.bases.get(token.as_str()) else {
                 continue;
             };
-            let prone = want
-                .prone
-                .then(|| art.extra("prone").cloned())
-                .flatten();
-            let wounds: Vec<PathBuf> = want
+            let prone = art.extra("prone").cloned();
+            let mut wounds: Vec<PathBuf> = want
                 .injuries
                 .iter()
                 .filter_map(|(part, rank)| {
@@ -936,8 +1019,40 @@ impl SkinState {
                 let key = path.to_string_lossy().into_owned();
                 if !cache.variant_bases.contains_key(&key) {
                     let art = load_creature_art(ctx, &path, &cache.skin_name);
-                    cache.variant_bases.insert(key, art);
+                    cache.variant_bases.insert(key.clone(), art);
                 }
+                // Prone wound layers ({token}_prone_{loc}{rank}) are the
+                // PRONE art's own extras (its stem prefixes them), so a
+                // downed creature's wounds draw pose-matched art instead
+                // of standing layers on a sprawled body.
+                if let Some(Some(prone_art)) = cache.variant_bases.get(&key) {
+                    wounds.extend(want.injuries.iter().filter_map(|(part, rank)| {
+                        prone_art
+                            .extra(&format!("{}{rank}", part.to_ascii_lowercase()))
+                            .cloned()
+                    }));
+                }
+            }
+            // Refine the core geometry-calibration store with the decoded
+            // art's content data: alpha-bounds aspect (transparent padding
+            // and art resolution both neutral), sidecar size/footprint,
+            // and the prone pose's own calibration once its art loads.
+            // `refine` bumps the store revision only on actual change;
+            // `sync_field` recalibrates placed units in place on the bump.
+            if let Some(Some(art)) = cache.bases.get(token.as_str()) {
+                let prone_cal = art
+                    .extra("prone")
+                    .and_then(|p| cache.variant_bases.get(p.to_string_lossy().as_ref()))
+                    .and_then(|a| a.as_ref())
+                    .map(|prone| pose_calibration(prone, Some(art)));
+                let cal = crate::core::creature_cards::geometry::ArtCalibration {
+                    standing: pose_calibration(art, None),
+                    prone: prone_cal,
+                };
+                crate::core::creature_cards::geometry::calibrations()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .refine(&token, cal);
             }
             for path in wounds {
                 let key = path.to_string_lossy().into_owned();
@@ -1443,6 +1558,25 @@ impl SkinState {
                         }
                         None => art.doll_dots = ResolvedDotStyle::default(),
                     }
+                    // Overlay layers discovered beside the base by
+                    // filename: a part with art renders hand-drawn instead
+                    // of taking a generated dot.
+                    for layer in crate::config::pool::doll_layers(path) {
+                        if let Some(texture) = tex(&layer.pool_path) {
+                            art.doll_parts
+                                .entry(layer.part.clone())
+                                .or_default()
+                                .insert(layer.level, texture);
+                        }
+                        if self.gray_doll {
+                            if let Some(gray) = tex(&format!("{}#gray", layer.pool_path)) {
+                                art.doll_parts_gray
+                                    .entry(layer.part.clone())
+                                    .or_default()
+                                    .insert(layer.level, gray);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1488,32 +1622,65 @@ impl SkinState {
 
         // Pool dolls bound per-window load as named sets keyed by their
         // pool path — two doll windows can show two different pool dolls.
-        // Base from the pool image, anchors/dots from its sidecar,
-        // severity as generated dots (like the global override).
         for path in &self.needed_pool_dolls {
-            let Some(texture) = tex(path) else {
-                continue;
-            };
-            let abs = skins::resolve_image_path(&self.root, path);
-            let sidecar = crate::config::pool::read_sidecar::<crate::config::pool::DollSidecar>(
-                &abs,
-            )
-            .unwrap_or_default();
-            let mut set = LoadedDollSet {
-                base: Some(texture),
-                dots: ResolvedDotStyle::from_spec(&sidecar.dots),
-                ..Default::default()
-            };
-            for (part, anchor) in &sidecar.anchors {
-                set.anchors.insert(
-                    part.to_ascii_lowercase(),
-                    egui::vec2(anchor[0].clamp(0.0, 1.0), anchor[1].clamp(0.0, 1.0)),
-                );
+            if let Some(set) = self.load_pool_doll_set(path, &tex) {
+                art.doll_sets.insert(path.clone(), set);
             }
-            if self.gray_doll {
-                set.base_gray = tex(&format!("{path}#gray"));
+        }
+
+        // Sidecar-authored variants (the Doll Sets editor): a pool doll
+        // whose sidecar carries a `when` becomes a condition variant, so
+        // swapping art by wielded weapon or posture needs no skins.toml.
+        //
+        // Precedence: a skin's own `[[injury_doll.variants]]` is
+        // authoritative, so these only apply when the skin declares none.
+        // Otherwise installing a doll pack could silently reorder a
+        // hand-authored skin's first-match-wins list.
+        if art.doll_variants.is_empty() {
+            let mut sidecar_variants: Vec<(i32, String, LoadedDollVariant)> = Vec::new();
+            for image in crate::config::pool::list_category("dolls") {
+                let sidecar = match crate::config::pool::read_sidecar::<
+                    crate::config::pool::DollSidecar,
+                >(&image.abs_path)
+                {
+                    Some(sidecar) => sidecar,
+                    None => continue,
+                };
+                let Some(when) = sidecar.when else {
+                    continue;
+                };
+                let Some(set) = self.load_pool_doll_set(&image.pool_path, &tex) else {
+                    continue;
+                };
+                let name = image
+                    .pool_path
+                    .rsplit('/')
+                    .next()
+                    .and_then(|file| file.rsplit_once('.').map(|(stem, _)| stem))
+                    .unwrap_or(&image.pool_path)
+                    .to_owned();
+                // The doll this one varies: its shared group when it has
+                // one (`nisugi_prone` varies `nisugi`), else itself.
+                let base = name
+                    .rsplit_once('_')
+                    .map(|(group, _)| group.to_owned())
+                    .unwrap_or_else(|| name.clone());
+                sidecar_variants.push((
+                    sidecar.priority,
+                    image.pool_path.clone(),
+                    LoadedDollVariant {
+                        name,
+                        when,
+                        set,
+                        base: Some(base),
+                    },
+                ));
             }
-            art.doll_sets.insert(path.clone(), set);
+            // First match wins, so order is semantic: priority low to
+            // high, pool path as the deterministic tie-break.
+            sidecar_variants.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            art.doll_variants
+                .extend(sidecar_variants.into_iter().map(|(_, _, variant)| variant));
         }
 
         if art.is_empty() {
@@ -1521,6 +1688,90 @@ impl SkinState {
         } else {
             Some(std::sync::Arc::new(art))
         }
+    }
+
+    /// Build one pool doll's set: base art, sidecar anchors and dots, and
+    /// the per-part overlay layers discovered beside it by filename
+    /// (`<base>_<part>_<severity>.png`, see `pool::doll_layers`).
+    ///
+    /// Overlay loading is what makes a pool doll a first-class doll rather
+    /// than a bare silhouette: a part with any layer art renders hand-drawn
+    /// at every severity instead of taking a generated dot.
+    fn load_pool_doll_set(
+        &self,
+        pool_path: &str,
+        tex: &impl Fn(&String) -> Option<SkinTexture>,
+    ) -> Option<LoadedDollSet> {
+        let base = tex(&pool_path.to_owned())?;
+        let abs = skins::resolve_image_path(&self.root, pool_path);
+        let sidecar =
+            crate::config::pool::read_sidecar::<crate::config::pool::DollSidecar>(&abs)
+                .unwrap_or_default();
+        let mut set = LoadedDollSet {
+            base: Some(base),
+            dots: ResolvedDotStyle::from_spec(&sidecar.dots),
+            ..Default::default()
+        };
+        for (part, anchor) in &sidecar.anchors {
+            set.anchors.insert(
+                part.to_ascii_lowercase(),
+                egui::vec2(anchor[0].clamp(0.0, 1.0), anchor[1].clamp(0.0, 1.0)),
+            );
+        }
+        for layer in crate::config::pool::doll_layers(pool_path) {
+            if let Some(texture) = tex(&layer.pool_path) {
+                set.parts
+                    .entry(layer.part.clone())
+                    .or_default()
+                    .insert(layer.level, texture);
+            }
+            if self.gray_doll {
+                if let Some(gray) = tex(&format!("{}#gray", layer.pool_path)) {
+                    set.parts_gray
+                        .entry(layer.part.clone())
+                        .or_default()
+                        .insert(layer.level, gray);
+                }
+            }
+        }
+        if self.gray_doll {
+            set.base_gray = tex(&format!("{pool_path}#gray"));
+        }
+        Some(set)
+    }
+
+    /// Pool paths of every doll whose sidecar declares a `when` — the
+    /// variant art the Doll Sets editor authored. Reads the cached pool
+    /// listing (invalidated on sidecar write), so this is a map over
+    /// in-memory entries rather than a per-frame disk walk.
+    fn sidecar_variant_doll_paths() -> Vec<String> {
+        crate::config::pool::list_category("dolls")
+            .into_iter()
+            .filter(|image| {
+                crate::config::pool::read_sidecar::<crate::config::pool::DollSidecar>(
+                    &image.abs_path,
+                )
+                .is_some_and(|sidecar| sidecar.when.is_some())
+            })
+            .map(|image| image.pool_path)
+            .collect()
+    }
+
+    /// Overlay-layer art for the dolls actually in play. Layers are found
+    /// by filename beside their base, so nothing else would request them,
+    /// and without residency `load_pool_doll_set` finds no texture and the
+    /// part silently falls back to a generated dot.
+    fn doll_layer_paths(&self) -> Vec<String> {
+        let mut bases: Vec<String> = self.needed_pool_dolls.clone();
+        bases.extend(self.doll_override.iter().cloned());
+        bases.extend(Self::sidecar_variant_doll_paths());
+        bases.sort();
+        bases.dedup();
+        bases
+            .iter()
+            .flat_map(|base| crate::config::pool::doll_layers(base))
+            .map(|layer| layer.pool_path)
+            .collect()
     }
 
     /// Sync the texture store to everything the pool sets and declared
@@ -1534,6 +1785,11 @@ impl SkinState {
         images.extend(self.needed_pool_icons.iter().cloned());
         images.extend(self.needed_pool_dolls.iter().cloned());
         images.extend(self.doll_override.iter().cloned());
+        // Sidecar-authored doll variants: their art must be resident for
+        // `build_widget_art` to find it, and the user never "selects" them
+        // (a condition does), so nothing else would request these.
+        images.extend(Self::sidecar_variant_doll_paths());
+        images.extend(self.doll_layer_paths());
         images.extend(self.pool_status_icons.values().cloned());
         images.extend(self.pool_compass.values().cloned());
         images.extend(self.pool_edges.values().cloned());
@@ -1567,6 +1823,8 @@ impl SkinState {
         if self.gray_doll {
             gray_paths.extend(self.needed_pool_dolls.iter().cloned());
             gray_paths.extend(self.doll_override.iter().cloned());
+            gray_paths.extend(Self::sidecar_variant_doll_paths());
+            gray_paths.extend(self.doll_layer_paths());
         }
         // One wanted list: bases first, then gray twins (order lets the
         // store skip a twin whose base failed). Keys stay the manifest /
@@ -1931,14 +2189,30 @@ fn load_creature_art(ctx: &egui::Context, path: &Path, skin_name: &str) -> Optio
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, a)| *a)
     };
+    // Template-canvas art (scale-spec): pixels ARE feet (px ÷
+    // px_per_foot), and the baseline sits on the bottom edge — the art
+    // self-calibrates, no bbox-to-bestiary guessing. The renderer's
+    // authored-size path maps `size` onto the alpha-content height, so
+    // the derived size measures the CONTENT at the canvas's px/ft (the
+    // net scale is exactly world-units-per-pixel × px_per_foot,
+    // independent of where the content sits on the canvas). An authored
+    // `size` still wins; the derived value feeds the same field so the
+    // renderer needs no second path.
+    let template_ppf = sidecar.px_per_foot.filter(|ppf| *ppf > 0.0);
+    let template_size = template_ppf.map(|ppf| {
+        (bbox[3] - bbox[1]) * h as f32 / ppf * crate::core::creature_cards::UNITS_PER_FOOT
+    });
+    let template_feet = template_ppf.map(|_| [mid_x, 1.0]);
     Some(CreatureArt {
         texture,
         head: sidecar_pt("head").unwrap_or([mid_x, bbox[1]]),
-        feet: sidecar_pt("feet").unwrap_or([mid_x, bbox[3]]),
+        feet: sidecar_pt("feet")
+            .or(template_feet)
+            .unwrap_or([mid_x, bbox[3]]),
         bbox,
         anchors: sidecar.anchors,
         footprint: sidecar.footprint,
-        size: sidecar.size,
+        size: sidecar.size.or(template_size),
         lift: sidecar.lift,
         alpha_px,
         extras,
@@ -2939,6 +3213,56 @@ cell = 32
         assert!(!updated.contains("[sheets]\n[sheets."));
     }
 
+    /// A window bound to one doll must still follow the variants of THAT
+    /// doll — binding names which doll it shows, not a wish to freeze it.
+    #[test]
+    fn bound_window_still_follows_its_own_variants() {
+        let mut art = SkinWidgetArt::default();
+        art.doll_variants.push(LoadedDollVariant {
+            base: Some("nisugi".to_string()),
+            name: "nisugi_prone".to_string(),
+            when: crate::config::Condition::Indicator {
+                id: "prone".to_string(),
+                active: true,
+            },
+            set: LoadedDollSet::default(),
+        });
+        // A variant of a DIFFERENT doll, which must never fire here.
+        art.doll_variants.push(LoadedDollVariant {
+            base: Some("dwarf".to_string()),
+            name: "dwarf_prone".to_string(),
+            when: crate::config::Condition::Indicator {
+                id: "prone".to_string(),
+                active: true,
+            },
+            set: LoadedDollSet::default(),
+        });
+
+        let mut gs = crate::core::state::GameState::default();
+        // Not prone: the binding stands, nothing varies.
+        assert_eq!(
+            art.resolve_doll_variant_for("dolls/nisugi.png", &gs, 0, None),
+            None
+        );
+
+        gs.status.set("prone", true);
+        // Prone: the variant of THIS doll wins, by index.
+        assert_eq!(
+            art.resolve_doll_variant_for("dolls/nisugi.png", &gs, 0, None),
+            Some(0)
+        );
+        // A window bound to the prone art itself does not re-vary into it.
+        assert_eq!(
+            art.resolve_doll_variant_for("dolls/nisugi_prone.png", &gs, 0, None),
+            None
+        );
+        // And a window bound to some unrelated doll gets nothing.
+        assert_eq!(
+            art.resolve_doll_variant_for("dolls/base.png", &gs, 0, None),
+            None
+        );
+    }
+
     #[test]
     fn doll_set_named_resolves_sets_then_variants_case_insensitively() {
         let texture = SkinTexture {
@@ -2954,6 +3278,7 @@ cell = 32
             },
         );
         art.doll_variants.push(LoadedDollVariant {
+            base: None,
             name: "downed".to_string(),
             when: crate::config::Condition::Injury {
                 area: "leftLeg".to_string(),
@@ -2987,6 +3312,7 @@ cell = 32
             level,
         };
         let empty_variant = |name: &str, when: crate::config::Condition| LoadedDollVariant {
+            base: None,
             name: name.to_string(),
             when,
             set: LoadedDollSet {
@@ -3493,7 +3819,6 @@ cell = 32
             name: name.to_string(),
             noun: Some(name.split(' ').next_back().unwrap_or(name).to_string()),
             family: None,
-            prone: false,
             injuries: Vec::new(),
         };
         let mut state = SkinState::default();
@@ -3527,11 +3852,56 @@ cell = 32
     }
 
     #[test]
+    fn prone_wound_layers_load_from_the_pose_arts_extras() {
+        let env = test_env();
+        // {token}_prone_{loc}{rank}: the prone pose's own wound layer,
+        // discovered as the PRONE art's extra (its stem prefixes it).
+        let dir = pool_dir().join("creatures");
+        write_png(&dir.join("kobold.png"), 4);
+        write_png(&dir.join("kobold_prone.png"), 8);
+        write_png(&dir.join("kobold_prone_chest1.png"), 2);
+
+        let mut state = SkinState::default();
+        state.apply_if_changed(&env.ctx, None);
+        state.prepare_creature_art(
+            &env.ctx,
+            &[WantedCreature {
+                name: "a kobold".to_string(),
+                noun: Some("kobold".to_string()),
+                family: None,
+                injuries: vec![("chest".to_string(), 1)],
+            }],
+        );
+        let cache = state.creature_art.lock().unwrap();
+        let art = cache.base("kobold").expect("flat base resolves");
+        let prone_path = art.extra("prone").cloned().expect("prone extra listed");
+        let prone = cache
+            .variant_base(prone_path.to_string_lossy().as_ref())
+            .expect("prone pose loaded");
+        let wound_path = prone
+            .extra("chest1")
+            .expect("prone wound is the pose art's extra")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            cache.overlays.get(&wound_path).is_some_and(|t| t.is_some()),
+            "prone wound texture loads so the renderer's lookup on the active art hits"
+        );
+    }
+
+    #[test]
     fn tiered_creature_art_locks_a_tier_and_loads_pose_and_wounds() {
         let env = test_env();
         // Variant tier for the mongrel kobold: base + prone pose + a
         // chest wound overlay, token-prefixed per the tier scheme.
-        let variant = pool_dir().join("creatures/kobold/mongrel_kobold");
+        // Full-name tiers live FLAT under creatures/<name>/ since
+        // dfe758a2 (full-name art is the primary tier) — this fixture
+        // still wrote the older creatures/<noun>/<name>/ nesting, which
+        // resolve_tier_art no longer probes, so the noun tier's 2px art
+        // won and the assertion below read [2,2]. The core tier-order
+        // test (resolve_tier_art_prefers_full_name_over_noun) pins the
+        // flat layout; this fixture now matches it.
+        let variant = pool_dir().join("creatures/mongrel_kobold");
         write_png(&variant.join("mongrel_kobold.png"), 4);
         write_png(&variant.join("mongrel_kobold_prone.png"), 8);
         write_png(&variant.join("mongrel_kobold_chest2.png"), 2);
@@ -3547,7 +3917,6 @@ cell = 32
                 name: "a shimmering mongrel kobold".to_string(),
                 noun: Some("kobold".to_string()),
                 family: None,
-                prone: true,
                 injuries: vec![("chest".to_string(), 2)],
             }],
         );
@@ -3564,6 +3933,14 @@ cell = 32
         let wound_path = art.extra("chest2").unwrap().to_string_lossy().into_owned();
         assert!(cache.overlays.get(&wound_path).is_some_and(|t| t.is_some()));
         assert!(art.has_wound_extras());
+        // Finding 8: the prone pose loaded even though the creature has
+        // never been prone, so its calibration (fed to the core store by
+        // this same pass) is available before the solver first reserves
+        // the envelope. 8px prone content / 4px standing content = 2.
+        // (Asserted through pose_calibration directly — the global store
+        // is shared across parallel tests.)
+        let prone_cal = pose_calibration(prone, Some(art));
+        assert!((prone_cal.content_ratio.unwrap() - 2.0).abs() < 1e-4);
         // Tier locking: a creature without its own variant folder locks
         // the noun tier — mongrel art never leaks onto it.
         drop(cache);
@@ -3573,7 +3950,6 @@ cell = 32
                 name: "big ugly kobold".to_string(),
                 noun: Some("kobold".to_string()),
                 family: None,
-                prone: false,
                 injuries: Vec::new(),
             }],
         );
@@ -3581,6 +3957,40 @@ cell = 32
         let art = cache.base("big_ugly_kobold").expect("noun tier resolves");
         assert_eq!(art.texture.size_vec2(), egui::vec2(2.0, 2.0));
         assert!(art.extra("prone").is_none(), "no cross-tier borrowing");
+    }
+
+    /// Finding 6 acceptance: transparent padding and art resolution are
+    /// both neutral for the geometry contract — the content aspect fed to
+    /// the core store depends only on the opaque content.
+    #[test]
+    fn content_aspect_ignores_padding_and_resolution() {
+        // 100x200 canvas, content filling it exactly: aspect 0.5.
+        let tight = content_aspect([0.0, 0.0, 1.0, 1.0], 100.0, 200.0);
+        assert!((tight - 0.5).abs() < 1e-4);
+        // Same content centred in a padded 200x400 canvas.
+        let padded = content_aspect([0.25, 0.25, 0.75, 0.75], 200.0, 400.0);
+        assert!((padded - tight).abs() < 1e-4, "padding must be neutral");
+        // Same art at 4x the resolution.
+        let hires = content_aspect([0.0, 0.0, 1.0, 1.0], 400.0, 800.0);
+        assert!((hires - tight).abs() < 1e-4, "resolution must be neutral");
+    }
+
+    /// Finding 7 acceptance (the worked example): standing content 200px,
+    /// prone content 100px on the same canvas convention → ratio 0.5, and
+    /// transparent padding around either image does not change it. The
+    /// ratio is deliberately measured in PIXELS (the common canvas-scale
+    /// convention the renderer inherits) — a pose file at a different
+    /// resolution is calibrated through its sidecar `size`, never by
+    /// inferring thickness from resolution.
+    #[test]
+    fn pose_content_ratio_matches_worked_example() {
+        // Full-canvas content: 200px standing, 100px prone.
+        let standing = content_height_px([0.0, 0.0, 1.0, 1.0], 200.0);
+        let prone = content_height_px([0.0, 0.0, 1.0, 1.0], 100.0);
+        assert!((prone / standing - 0.5).abs() < 1e-4);
+        // Same content padded into a 400px-tall canvas (content 100px).
+        let padded = content_height_px([0.4, 0.375, 0.6, 0.625], 400.0);
+        assert!((padded / standing - 0.5).abs() < 1e-4, "padding neutral");
     }
 
     #[test]

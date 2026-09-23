@@ -4,7 +4,9 @@ import DesktopSession, {
   shouldShowVellumIdle,
 } from "./session.js";
 import DesktopInteractionCoordinator from "./interactions.js";
-import { DesktopMapViewport } from "./map.js";
+import { DesktopMacros } from "./macros.js";
+import { DesktopMacroEditor } from "./macro-editor.js";
+import { ClassicRoomStore, DesktopMapViewport, classicRoomAtViewportPoint } from "./map.js";
 import { InventoryRefreshTracker } from "./inventory-refresh.js";
 import { projectInventoryItems } from "./inventory-tree.js";
 import { DesktopWorkspace } from "./workspace.js";
@@ -146,6 +148,9 @@ const mapController = createMapController(
     },
     travelToRoom(roomId) {
       return submitCommand(`.go2 ${roomId}`, `Traveling to room ${roomId}`);
+    },
+    status(message) {
+      commandStatus.textContent = message;
     },
     reportRoom(roomId) {
       const text = String(roomId);
@@ -939,6 +944,9 @@ function createMapController(canvas, emptyState, options = {}) {
   const classicUrl = (name) => (
     `/api/v1/maps/classic/${encodeURIComponent(name)}?token=${encodeURIComponent(options.token?.() || "")}`
   );
+  const classicRoomsUrl = (name) => (
+    `/api/v1/maps/classic/${encodeURIComponent(name)}/rooms?token=${encodeURIComponent(options.token?.() || "")}`
+  );
   const setEmpty = (message = null) => {
     emptyState.textContent = message || "";
     emptyState.hidden = !message;
@@ -997,6 +1005,23 @@ function createMapController(canvas, emptyState, options = {}) {
       classicCatalogRequest = null;
     }
   };
+  // Room rectangles are fetched per image and only cached once non-empty:
+  // the server answers 503 (or, before that fix, an empty list) while its
+  // mapdb is loading, and a cached empty answer would silently kill every
+  // click on that image for the rest of the session.
+  const classicRooms = new ClassicRoomStore(async (name) => {
+    const response = await fetch(classicRoomsUrl(name), {
+      cache: "no-store",
+      signal: events.signal,
+    });
+    if (!response.ok) throw new Error(`classic map rooms returned ${response.status}`);
+    return response.json();
+  });
+  const loadClassicRooms = (name) => classicRooms.load(name, {
+    onError(error) {
+      console.warn("Classic map room metadata unavailable:", error);
+    },
+  });
   const requestLocalLocations = () => {
     if (localLocations || pendingLocationsRequest) return;
     pendingLocationsRequest = ++mapRequestId;
@@ -1058,6 +1083,7 @@ function createMapController(canvas, emptyState, options = {}) {
       setEmpty("No classic map is available for this room");
       return;
     }
+    loadClassicRooms(name);
     classicRect = Array.isArray(roomRect) ? roomRect : null;
     if (classicName === name && classicLoaded) {
       if (classicNeedsFit) {
@@ -1278,6 +1304,15 @@ function createMapController(canvas, emptyState, options = {}) {
     const rect = canvas.getBoundingClientRect();
     return { x: event.clientX - rect.left, y: event.clientY - rect.top, width: rect.width, height: rect.height };
   };
+  const classicEventPosition = (event) => {
+    const rect = classicStage.getBoundingClientRect();
+    return {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+    };
+  };
 
   canvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0 || event.isPrimary === false) return;
@@ -1362,7 +1397,15 @@ function createMapController(canvas, emptyState, options = {}) {
     if (mode === "classic") setEmpty("Classic map image could not be loaded");
   }, { signal: events.signal });
   classicStage.addEventListener("pointerdown", (event) => {
-    classicDrag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    if (event.button !== 0 || event.isPrimary === false) return;
+    classicDrag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+    };
     try {
       classicStage.setPointerCapture?.(event.pointerId);
     } catch {
@@ -1373,14 +1416,39 @@ function createMapController(canvas, emptyState, options = {}) {
     if (!classicDrag || classicDrag.id !== event.pointerId || !classicLoaded) return;
     const dx = event.clientX - classicDrag.x;
     const dy = event.clientY - classicDrag.y;
-    classicDrag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    classicDrag.x = event.clientX;
+    classicDrag.y = event.clientY;
+    if (Math.hypot(event.clientX - classicDrag.startX, event.clientY - classicDrag.startY) > 4) {
+      classicDrag.moved = true;
+    }
     classicCamera.x -= dx / classicCamera.scale;
     classicCamera.y -= dy / classicCamera.scale;
     classicAutoCenter = false;
     positionClassic();
   }, { signal: events.signal });
   const endClassicDrag = (event) => {
+    const wasTap = event.type === "pointerup" &&
+      classicDrag?.id === event.pointerId &&
+      !classicDrag.moved;
     if (classicDrag?.id === event.pointerId) classicDrag = null;
+    if (!wasTap || mode !== "classic" || !classicLoaded || !classicName) return;
+    const rooms = classicRooms.get(classicName);
+    if (!rooms) {
+      // Nothing usable arrived yet (server still loading its mapdb, or the
+      // earlier fetch failed). Say so instead of eating the click, and
+      // re-request so the next click can land.
+      options.status?.("Map rooms are still loading; click again in a moment");
+      loadClassicRooms(classicName);
+      return;
+    }
+    const roomId = classicRoomAtViewportPoint({
+      ...classicEventPosition(event),
+      camera: classicCamera,
+      rooms,
+    });
+    if (roomId === null) return;
+    if (event.ctrlKey || event.metaKey) options.reportRoom?.(roomId);
+    else options.travelToRoom?.(roomId);
   };
   classicStage.addEventListener("pointerup", endClassicDrag, { signal: events.signal });
   classicStage.addEventListener("pointercancel", endClassicDrag, { signal: events.signal });
@@ -1839,6 +1907,22 @@ const session = new DesktopSession({
   location: window.location,
   storage: window.localStorage,
 });
+const macros = new DesktopMacros({
+  dispatch: (intent) => session.dispatch(intent),
+  isOnline: () => Boolean(latestView && isPlayable(latestView)),
+  confirm: (message) => window.confirm(message),
+  status: (message) => { commandStatus.textContent = message; },
+});
+const macroEditor = new DesktopMacroEditor({
+  document, macros,
+  dispatch: (intent) => session.dispatch(intent),
+  isOnline: () => Boolean(latestView && isPlayable(latestView)),
+});
+document.getElementById("macro-editor-button").addEventListener("click", () => macroEditor.open());
+document.addEventListener("keydown", (event) => {
+  const blocked = Boolean(document.querySelector("dialog[open], .module-menu:not([hidden]), [role=menu]:not([hidden])"));
+  macros.handleKey(event, { commandInput, blocked });
+}, true);
 
 function adoptVellumPairingToken(event) {
   if (event.key !== VELLUM_TOKEN_STORAGE_KEY || !event.newValue) return;
@@ -1891,6 +1975,7 @@ document.addEventListener("keydown", (event) => {
 session.subscribe((event) => {
   const view = event.state;
   latestView = view;
+  macroEditor.update(view, event.type === "state" && event.changed?.includes("macros"));
   renderIdleSurface(view);
   workspace.setCharacter(view.character || view.session?.character);
   if (event.type === "state" && event.changed?.includes("inventoryTree")) {
