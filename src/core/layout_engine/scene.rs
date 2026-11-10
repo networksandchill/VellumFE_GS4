@@ -155,7 +155,9 @@ impl MapScene {
 
 /// A connector label worth drawing: the movement command when it's short,
 /// not a cardinal, and not a stringproc (a simplified port of the
-/// reference's `getConnectionLabel`).
+/// reference's `getConnectionLabel`). Adjectives are dropped — "go" is
+/// implied, so "go bloodwood staircase" labels as "staircase"; any other
+/// verb is kept with the noun ("climb rope ladder" → "climb ladder").
 fn connector_label(cmd: &str) -> Option<String> {
     let trimmed = cmd.trim();
     if trimmed.starts_with(";e") || trimmed.is_empty() {
@@ -165,13 +167,16 @@ fn connector_label(cmd: &str) -> Option<String> {
     if super::direction::Dir::from_exact(&lowered).is_some() || lowered == "out" {
         return None;
     }
-    let rest = lowered
-        .strip_prefix("go ")
-        .or_else(|| lowered.strip_prefix("climb "))
-        .or_else(|| lowered.strip_prefix("move "))
-        .unwrap_or(&lowered);
-    if rest.len() <= 20 {
-        Some(rest.to_owned())
+    let words: Vec<&str> = lowered.split_whitespace().collect();
+    let noun = words[words.len() - 1];
+    let label = match words.as_slice() {
+        [_] => noun.to_owned(),
+        ["go", ..] => noun.to_owned(),
+        [verb, ..] => format!("{verb} {noun}"),
+        [] => return None,
+    };
+    if label.len() <= 20 {
+        Some(label)
     } else {
         None
     }
@@ -634,13 +639,22 @@ mod tests {
         assert_eq!(connector_label("go dock"), Some("dock".into()));
         assert_eq!(
             connector_label("climb rope ladder"),
-            Some("rope ladder".into())
+            Some("climb ladder".into())
         );
+        assert_eq!(
+            connector_label("go bloodwood staircase"),
+            Some("staircase".into())
+        );
+        assert_eq!(connector_label("pull bottle"), Some("pull bottle".into()));
         assert_eq!(connector_label("north"), None);
         assert_eq!(connector_label("out"), None);
         assert_eq!(connector_label(";e fput 'go gate'"), None);
         assert_eq!(
             connector_label("go some extremely long movement command"),
+            Some("command".into())
+        );
+        assert_eq!(
+            connector_label("investigate the crumbling superstructure"),
             None
         );
     }
