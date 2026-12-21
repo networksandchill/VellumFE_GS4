@@ -297,6 +297,13 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
       onMinimize: () => { frame.minimized = true; frame.entry.el.style.display = "none"; changed(); },
     });
     frame.entry.el.classList.add("lich-window");
+    const out = document.createElement("button");
+    out.type = "button";
+    out.className = "webui-popup-btn";
+    out.title = "Pop out into its own window";
+    out.textContent = "⧉";
+    out.addEventListener("click", () => detachFrame(fid, onClose, id));
+    frame.entry.titleEl.after(out);
     const iframe = document.createElement("iframe");
     iframe.className = "lich-frame";
     iframe.src = new URL(src, root).href;
@@ -321,10 +328,46 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
     changed();
   }
 
+  // Move a Lich window into its own browser window. The page keeps its
+  // Lich session (cookie), so it reopens without the spent auth token;
+  // closing that window closes the Lich window, as closing a native one would.
+  function detachFrame(fid, onClose, id) {
+    const frame = state.frames.get(fid);
+    if (!frame || frame.window) return;
+    const iframe = frame.entry.body.querySelector("iframe");
+    let href = iframe.src;
+    try { href = iframe.contentWindow.location.href; } catch { /* keep src */ }
+    const r = frame.entry.el.getBoundingClientRect();
+    const features = [
+      "popup",
+      `width=${Math.round(r.width)}`,
+      `height=${Math.round(Math.max(r.height - 30, 120))}`,
+      `left=${Math.round(screenX + r.left)}`,
+      `top=${Math.round(screenY + r.top + (outerHeight - innerHeight))}`,
+    ].join(",");
+    const win = window.open(href, `vellum-${fid}`, features);
+    if (!win) {
+      toast("The browser blocked the window: allow pop-ups for this site.", "warn");
+      return;
+    }
+    frame.window = win;
+    frame.minimized = false;
+    iframe.src = "about:blank"; // one live copy: the detached one
+    frame.entry.el.style.display = "none";
+    frame.watch = setInterval(() => {
+      if (!win.closed) return;
+      clearInterval(frame.watch);
+      if (state.frames.get(fid) === frame) { closeFrame(id); onClose?.(id); }
+    }, 500);
+    changed();
+  }
+
   function closeFrame(id) {
     const fid = `lich:${id}`;
     const frame = state.frames.get(fid);
     if (!frame) return;
+    clearInterval(frame.watch);
+    if (frame.window && !frame.window.closed) frame.window.close();
     frame.entry.el.remove();
     state.frames.delete(fid);
     changed();
@@ -333,6 +376,7 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
   function toggleFrame(fid) {
     const frame = state.frames.get(fid);
     if (!frame) return;
+    if (frame.window && !frame.window.closed) { frame.window.focus(); return; }
     frame.minimized = !frame.minimized;
     frame.entry.el.style.display = frame.minimized ? "none" : "";
     if (!frame.minimized) raise(frame.entry);
