@@ -70,6 +70,20 @@ pub async fn get(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let prefix = lich::prefix(name, port);
+    // Lich's auth links are single-use. Once one is redeemed the host holds
+    // Lich's session cookie, so later loads (reload, another tab or
+    // device) go straight to the page instead of to a refusal.
+    let stored = windows.lich_cookie(name, port);
+    if path == "/auth" && stored.is_some() {
+        if let Some(to) = query.as_deref().and_then(lich::auth_redirect_target) {
+            return Response::builder()
+                .status(StatusCode::FOUND)
+                .header(header::LOCATION, format!("{prefix}{to}"))
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::empty())
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+        }
+    }
     let target = match &query {
         Some(q) => format!("{path}?{q}"),
         None => path.clone(),
@@ -78,7 +92,10 @@ pub async fn get(
         .iter()
         .filter_map(|h| Some((h.to_string(), header_str(headers, h)?.to_string())))
         .collect();
-    let cookies = lich::upstream_cookies(header_str(headers, "cookie").unwrap_or(""));
+    let cookies = match &stored {
+        Some(c) => c.clone(),
+        None => lich::upstream_cookies(header_str(headers, "cookie").unwrap_or("")),
+    };
     if !cookies.is_empty() {
         forward.push(("cookie".into(), cookies));
     }
@@ -126,18 +143,30 @@ pub async fn get(
         Err(_) => return StatusCode::BAD_GATEWAY.into_response(),
     };
 
+    tracing::debug!(
+        "tui-host: Lich {port} {path} -> {} (headers: {:?})",
+        upstream.status,
+        upstream
+            .headers
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>()
+    );
     let mut builder = Response::builder()
         .status(StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::BAD_GATEWAY));
-    for (name, value) in &upstream.headers {
-        let value = match name.as_str() {
+    for (header_name, value) in &upstream.headers {
+        let value = match header_name.as_str() {
             "location" => lich::rewrite_location(value, &prefix),
-            "set-cookie" => lich::rewrite_set_cookie(value, &prefix),
+            "set-cookie" => {
+                windows.remember_cookie(name, port, value);
+                lich::rewrite_set_cookie(value, &prefix)
+            }
             "content-security-policy" => lich::rewrite_csp(value),
             n if RETURNED.contains(&n) => value.clone(),
             _ => continue,
         };
         if let Ok(v) = HeaderValue::from_str(&value) {
-            builder = builder.header(name.as_str(), v);
+            builder = builder.header(header_name.as_str(), v);
         }
     }
     let body = match std::str::from_utf8(&upstream.body)
@@ -163,7 +192,9 @@ pub fn websocket(
     if !admitted(windows, token, name, port, headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let cookies = lich::upstream_cookies(header_str(headers, "cookie").unwrap_or(""));
+    let cookies = windows
+        .lich_cookie(name, port)
+        .unwrap_or_else(|| lich::upstream_cookies(header_str(headers, "cookie").unwrap_or("")));
     let prefix = lich::prefix(name, port);
     ws.on_upgrade(move |browser| pipe(browser, port, cookies, prefix))
 }

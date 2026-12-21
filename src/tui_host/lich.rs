@@ -215,6 +215,12 @@ pub struct Windows {
     next: AtomicU64,
     sessions: Mutex<HashMap<String, SessionWindows>>,
     closers: Mutex<HashMap<u64, Arc<Notify>>>,
+    /// Lich's session cookie (`name=value`) per (session, port), captured
+    /// when the first browser redeems an auth link. Lich's links are
+    /// single-use but its cookie is shared by every viewer, so the host
+    /// presents it for any browser holding the host token: reloads, other
+    /// tabs and other devices.
+    lich_cookies: Mutex<HashMap<(String, u16), String>>,
 }
 
 impl Windows {
@@ -233,6 +239,24 @@ impl Windows {
     /// Only ports Lich has opened a window on are proxied.
     pub fn port_allowed(&self, session: &str, port: u16) -> bool {
         self.with(session, |s| s.ports.contains(&port))
+    }
+
+    pub fn remember_cookie(&self, session: &str, port: u16, set_cookie: &str) {
+        let pair = set_cookie.split(';').next().unwrap_or("").trim();
+        if pair.starts_with(&format!("lich_webui_{port}=")) {
+            self.lich_cookies
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((session.to_ascii_lowercase(), port), pair.to_string());
+        }
+    }
+
+    pub fn lich_cookie(&self, session: &str, port: u16) -> Option<String> {
+        self.lich_cookies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(session.to_ascii_lowercase(), port))
+            .cloned()
     }
 
     /// A browser closed the popup: end the opener, which closes the window
@@ -282,6 +306,11 @@ impl Windows {
             let _ = s.tx.send(Event::Closed(id));
         });
     }
+}
+
+/// Where an auth link leads (`to`), if it is a local path.
+pub fn auth_redirect_target(query: &str) -> Option<String> {
+    auth_target(&format!("/auth?{query}")).filter(|t| t.starts_with('/') && !t.starts_with("//"))
 }
 
 /// The `to` parameter of an auth target, decoded.
@@ -525,6 +554,16 @@ mod tests {
             "lich_webui_1=s"
         );
         assert_eq!(host_cookie("a=1; vellum_tui=tok"), Some("tok"));
+        let w = Windows::default();
+        w.remember_cookie("Irim", 40123, "lich_webui_40123=abc; HttpOnly; Path=/");
+        w.remember_cookie("Irim", 40123, "other=1; Path=/");
+        assert_eq!(w.lich_cookie("irim", 40123).as_deref(), Some("lich_webui_40123=abc"));
+        assert_eq!(w.lich_cookie("irim", 1), None);
+        assert_eq!(
+            auth_redirect_target("token=x&to=%2F%3Fpage%3Dmap").as_deref(),
+            Some("/?page=map")
+        );
+        assert_eq!(auth_redirect_target("token=x&to=%2F%2Fevil"), None);
     }
 
     #[tokio::test]
