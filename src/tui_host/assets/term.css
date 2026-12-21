@@ -12,11 +12,12 @@
 }
 
 :root {
-  --bg: #0c0d10;
-  --bg-panel: #1a1d24;
-  --fg: #d6d6d6;
-  --fg-dim: #8a8f98;
-  --border: #2a2e37;
+  /* Matches the terminal theme (Ghostty 0x96f): dark grey, not black. */
+  --bg: #262427;
+  --bg-panel: #302d31;
+  --fg: #fcfcfa;
+  --fg-dim: #9a979b;
+  --border: #423f43;
   --accent: #6a9fb5;
   --ok: #4caf7a;
   --warn: #c8a040;

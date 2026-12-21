@@ -35,9 +35,16 @@ const prefs = {
 const FONT_PARAM = params.get("font");
 const FONT = [FONT_PARAM && JSON.stringify(FONT_PARAM), '"VellumFE Nerd Mono"', '"Symbols Nerd Font Mono"', "Menlo", "Consolas", "monospace"]
   .filter(Boolean).join(", ");
+// Ghostty's "0x96f" theme with palette 4/12 overridden, as in the
+// Ghostty config this replaces, so colors match the native terminal.
 const THEME = {
-  background: "#0c0d10", foreground: "#d6d6d6", cursor: "#d6d6d6",
-  selectionBackground: "#3a4a63",
+  background: "#262427", foreground: "#fcfcfa",
+  cursor: "#fcfcfa", cursorAccent: "#000000",
+  selectionBackground: "#fcfcfa", selectionForeground: "#262427",
+  black: "#262427", red: "#ff666d", green: "#b3e03a", yellow: "#ffc739",
+  blue: "#61afef", magenta: "#a392e8", cyan: "#9deaf6", white: "#fcfcfa",
+  brightBlack: "#545452", brightRed: "#ff7e83", brightGreen: "#bee55e", brightYellow: "#ffd05e",
+  brightBlue: "#82cfff", brightMagenta: "#b0a3eb", brightCyan: "#acedf8", brightWhite: "#fcfcfa",
 };
 
 // xterm measures a cell once, at open: the font has to be loaded first or
@@ -355,6 +362,14 @@ const popups = startPopups({
 });
 $("webui-menu-btn").addEventListener("click", (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; });
 document.addEventListener("click", (e) => { if (!menu.hidden && !e.target.closest("#webui-menu-wrap")) menu.hidden = true; });
+
+// Right-click belongs to the TUI while it has mouse reporting on (its
+// context menus): don't also open the browser's. A plain shell keeps the
+// browser menu.
+$("terminal").addEventListener("contextmenu", (e) => {
+  const mode = term.modes?.mouseTrackingMode;
+  if (mode === undefined || mode !== "none") e.preventDefault();
+});
 
 // Clicking empty terminal space after using a popup returns the keyboard.
 $("terminal").addEventListener("pointerdown", () => term.focus());
