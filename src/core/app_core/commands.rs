@@ -2409,6 +2409,8 @@ impl AppCore {
                     self.arm_goals_host_browser();
                     return Ok(CommandOutcome::Game("goals".to_string()));
                 }
+                // Opened here: this frontend's panel shows it.
+                self.ui_state.skill_trainer.remote_only = false;
                 let refresh =
                     arg.as_deref() == Some("refresh") || self.ui_state.skill_trainer.data.is_none();
                 if refresh {

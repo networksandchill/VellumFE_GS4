@@ -611,6 +611,7 @@ fn lich_frame(name: &str, event: &lich::Event) -> Message {
             "h": w.h,
         })),
         lich::Event::Closed(id) => frame(serde_json::json!({"t":"lich_window_closed","id":id})),
+        lich::Event::OpenUrl(url) => frame(serde_json::json!({"t":"open_url","url":url})),
     }
 }
 

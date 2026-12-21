@@ -1145,10 +1145,8 @@ async fn async_run(
                         }
                     }
                     crate::core::remote::RemoteEvent::SkillTrainerOpen => {
-                        if app_core.ui_state.skill_trainer.data.is_some() {
-                            app_core.ui_state.skill_trainer.open = true;
-                        } else {
-                            let cmd = app_core.skill_trainer_reload_command();
+                        // The phone's overlay, not this terminal's panel.
+                        if let Some(cmd) = app_core.open_skill_trainer_for_remote() {
                             send_game_command(&mut app_core, &command_tx, cmd);
                         }
                         app_core.push_skill_trainer_remote();

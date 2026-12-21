@@ -52,6 +52,49 @@ struct Hello {
     w: Option<u32>,
     #[serde(default)]
     h: Option<u32>,
+    /// A plain "open this page" request (`goals web`, links) from a
+    /// session's Vellum, not a Lich window: the host's browsers open it in
+    /// a window of their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    open_url: bool,
+}
+
+/// Inside a host session, hand `url` to the host's browsers instead of
+/// opening a browser on this machine (a container has none, and the user
+/// isn't sitting at it). False when not in a host session or the host is
+/// unreachable: the caller opens it locally.
+#[cfg(unix)]
+pub fn hand_url_to_host(url: &str) -> bool {
+    use std::io::Write;
+    let (Some(socket), Ok(session)) = (std::env::var_os(SOCKET_ENV), std::env::var(SESSION_ENV))
+    else {
+        return false;
+    };
+    let hello = Hello {
+        session,
+        url: url.to_string(),
+        w: None,
+        h: None,
+        open_url: true,
+    };
+    let Ok(mut line) = serde_json::to_string(&hello) else {
+        return false;
+    };
+    line.push('\n');
+    std::os::unix::net::UnixStream::connect(socket)
+        .and_then(|mut s| s.write_all(line.as_bytes()))
+        .is_ok()
+}
+
+#[cfg(not(unix))]
+pub fn hand_url_to_host(_url: &str) -> bool {
+    false
+}
+
+/// Pages a session may ask its browsers to open: web pages only.
+fn openable(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Opener entry point. Returns the process exit code. Blocks while the
@@ -85,7 +128,13 @@ pub fn opener_main(args: &[String]) -> i32 {
         Ok(s) => s,
         Err(e) => return fail(&format!("TUI host socket unreachable: {e}")),
     };
-    let hello = Hello { session, url, w, h };
+    let hello = Hello {
+        session,
+        url,
+        w,
+        h,
+        open_url: false,
+    };
     let mut line = serde_json::to_string(&hello).unwrap_or_default();
     line.push('\n');
     if stream.write_all(line.as_bytes()).is_err() {
@@ -191,6 +240,8 @@ pub struct Window {
 pub enum Event {
     Opened(Window),
     Closed(u64),
+    /// Open this page in a browser window (not a popup the host tracks).
+    OpenUrl(String),
 }
 
 struct SessionWindows {
@@ -296,6 +347,12 @@ impl Windows {
         Some((window, notify))
     }
 
+    fn open_url(&self, session: &str, url: &str) {
+        self.with(session, |s| {
+            let _ = s.tx.send(Event::OpenUrl(url.to_string()));
+        });
+    }
+
     fn closed(&self, session: &str, id: u64) {
         self.closers
             .lock()
@@ -370,6 +427,17 @@ async fn handle_opener(
     let hello: Hello = serde_json::from_str(line.trim()).map_err(|e| e.to_string())?;
     if !known(&hello.session) {
         return Err(format!("unknown session {:?}", hello.session));
+    }
+    if hello.open_url {
+        if !openable(&hello.url) {
+            return Err("not a web page".into());
+        }
+        tracing::info!(
+            "tui-host: '{}' asked its browsers to open a page",
+            hello.session
+        );
+        windows.open_url(&hello.session, &hello.url);
+        return Ok(());
     }
     let (window, notify) = windows
         .open(&hello.session, &hello)
@@ -508,6 +576,14 @@ mod tests {
     }
 
     #[test]
+    fn only_web_pages_are_opened() {
+        assert!(openable("https://www.play.net/gs4/play/cm/loader.asp?x=1"));
+        assert!(!openable("javascript:alert(1)"));
+        assert!(!openable("file:///etc/passwd"));
+        assert!(!openable("https://a.example/\nx"));
+    }
+
+    #[test]
     fn browser_launch_is_recognised_only_in_a_host_session() {
         let args: Vec<String> = [
             "vellum-fe",
@@ -589,6 +665,7 @@ mod tests {
             url: "http://127.0.0.1:40123/auth?token=abc&to=%2F".into(),
             w: Some(500),
             h: None,
+            open_url: false,
         };
         opener
             .write_all(format!("{}\n", serde_json::to_string(&hello).unwrap()).as_bytes())

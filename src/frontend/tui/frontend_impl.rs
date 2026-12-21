@@ -749,8 +749,9 @@ impl Frontend for TuiFrontend {
             }
 
             // Skill trainer panel: driven by ui_state.skill_trainer.open
-            // (core sets it when the user sends `goals`).
-            if app_core.ui_state.skill_trainer.open {
+            // (core sets it when the user sends `goals`), unless only a
+            // remote client (the phone) opened it.
+            if app_core.skill_trainer_shown_locally() {
                 let panel = self
                     .skill_trainer_panel
                     .get_or_insert_with(Default::default);

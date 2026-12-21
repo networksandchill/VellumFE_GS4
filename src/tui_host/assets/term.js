@@ -145,6 +145,25 @@ function showOverlay(text, actions) {
 
 function hideOverlay() { overlay.hidden = true; }
 
+// A page the session asked to open (the game's GOALS web manager, links):
+// a window of its own, since play.net pages refuse to be framed. Browsers
+// allow that for a few seconds after a keypress, which covers typing the
+// command; otherwise (blocked, or another viewer's command) offer a button.
+function openPage(url) {
+  const open = () => {
+    const w = window.open(url, "_blank", "popup,width=1100,height=850");
+    if (w) w.opener = null;
+    return !!w;
+  };
+  if (open()) return;
+  let host = url;
+  try { host = new URL(url).host; } catch { /* show it whole */ }
+  showOverlay(`${session} wants to open a page on ${host}.`, [
+    ["Open", () => { hideOverlay(); open(); term.focus(); }],
+    ["Dismiss", () => { hideOverlay(); term.focus(); }],
+  ]);
+}
+
 function control(msg) {
   switch (msg.t) {
     case "attached":
@@ -172,6 +191,9 @@ function control(msg) {
       break;
     case "lich_window_closed":
       popups.closeFrame(msg.id);
+      break;
+    case "open_url":
+      openPage(msg.url);
       break;
     case "exit": {
       exited = true;

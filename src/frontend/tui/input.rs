@@ -2471,7 +2471,7 @@ impl TuiFrontend {
 
         // Skill trainer panel: ui_state-driven overlay (core opens it when
         // the user sends `goals`), so it claims all keys while open.
-        if app_core.ui_state.skill_trainer.open {
+        if app_core.skill_trainer_shown_locally() {
             return self.handle_skill_trainer_panel_keys(code, modifiers, app_core);
         }
 

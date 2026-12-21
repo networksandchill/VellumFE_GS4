@@ -70,7 +70,29 @@ impl AppCore {
         self.staged_goals_launch = Some(GoalsLaunchTarget::NativeTrainer);
         let ui = &mut self.ui_state.skill_trainer;
         ui.open = true;
+        ui.remote_only = false;
         ui.status = TrainerStatus::Loading;
+    }
+
+    /// A remote client's "open the trainer": re-mirror a loaded page, else
+    /// fetch one. Returns the command to send, if any. The local frontend's
+    /// panel only opens with it when it was already open.
+    pub fn open_skill_trainer_for_remote(&mut self) -> Option<String> {
+        let was_open_locally =
+            self.ui_state.skill_trainer.open && !self.ui_state.skill_trainer.remote_only;
+        let cmd = if self.ui_state.skill_trainer.data.is_some() {
+            self.ui_state.skill_trainer.open = true;
+            None
+        } else {
+            Some(self.skill_trainer_reload_command())
+        };
+        self.ui_state.skill_trainer.remote_only = !was_open_locally;
+        cmd
+    }
+
+    /// Whether the local frontend draws the trainer panel.
+    pub fn skill_trainer_shown_locally(&self) -> bool {
+        self.ui_state.skill_trainer.open && !self.ui_state.skill_trainer.remote_only
     }
 
     /// Mark the next GOALS LaunchURL for the host's ordinary browser.
@@ -385,4 +407,45 @@ impl AppCore {
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn core_with_page() -> AppCore {
+        let mut core = AppCore::new(Config::default()).expect("AppCore");
+        core.ui_state.skill_trainer.data = Some(Default::default());
+        core
+    }
+
+    #[test]
+    fn a_phone_open_leaves_the_local_panel_shut() {
+        let mut core = core_with_page();
+        assert_eq!(core.open_skill_trainer_for_remote(), None);
+        assert!(
+            core.ui_state.skill_trainer.open,
+            "the phone's overlay is fed"
+        );
+        assert!(!core.skill_trainer_shown_locally());
+        // Typing GOALS here opens it locally after all.
+        core.arm_skill_trainer();
+        assert!(core.skill_trainer_shown_locally());
+    }
+
+    #[test]
+    fn a_phone_open_keeps_a_locally_open_panel() {
+        let mut core = core_with_page();
+        core.arm_skill_trainer();
+        core.open_skill_trainer_for_remote();
+        assert!(core.skill_trainer_shown_locally());
+    }
+
+    #[test]
+    fn a_phone_open_without_a_page_fetches_one_for_the_phone_only() {
+        let mut core = AppCore::new(Config::default()).expect("AppCore");
+        assert_eq!(
+            core.open_skill_trainer_for_remote().as_deref(),
+            Some("goals")
+        );
+        assert!(!core.skill_trainer_shown_locally());
+    }
+}

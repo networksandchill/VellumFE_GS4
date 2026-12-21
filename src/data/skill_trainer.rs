@@ -365,7 +365,6 @@ impl SkillGoals {
         }
         out
     }
-
 }
 
 /// A saved, named set of goals ("normal", "ensorcell", …), stored
@@ -406,6 +405,10 @@ pub enum TrainerStatus {
 #[derive(Debug, Clone, Default)]
 pub struct SkillTrainerUi {
     pub open: bool,
+    /// Opened from a remote client (the phone) only: the remote overlay
+    /// shows it, the local frontend's panel stays shut. Cleared when the
+    /// trainer is opened locally.
+    pub remote_only: bool,
     pub status: TrainerStatus,
     pub data: Option<SkillGoals>,
     /// Bumped every time `data` is replaced so frontends can rebuild caches.
@@ -540,5 +543,4 @@ mod tests {
         assert_eq!(get("phy_tp"), Some("2817"));
         assert_eq!(get("mnt_tp"), Some("0"));
     }
-
 }
