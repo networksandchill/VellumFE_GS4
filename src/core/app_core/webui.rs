@@ -73,6 +73,20 @@ impl AppCore {
         true
     }
 
+    /// A client asked for the WebUI (the browser TUI's popup layer on
+    /// connect, the phone opening its panel). Pages only arrive once the
+    /// bridge is up, and nothing else would start it before a page is
+    /// subscribed, so (re)send the handshake whenever the bridge is down.
+    /// Cheap and invisible: Lich answers with one swallowed tag, and a
+    /// `status="disabled"` reply (`;ui` off) leaves it retryable.
+    pub fn webui_connect(&mut self) -> bool {
+        if self.webui_is_active() {
+            return false;
+        }
+        self.webui_handshake_sent = false;
+        self.request_webui_handshake()
+    }
+
     /// Drain raw game commands core queued for the frontend to send (today:
     /// the WebUI `;ui handshake`). The frontend sends each over its game
     /// command channel once per tick.
@@ -92,6 +106,13 @@ impl AppCore {
     /// first (its task aborts on Drop).
     pub fn start_webui(&mut self, runtime: &tokio::runtime::Handle, handshake: &WebUiHandshake) {
         let (host, port) = handshake.endpoint();
+        if handshake.status != "ok" {
+            // `;ui` is off (or stopped): nothing to dial. Stay retryable so
+            // `;ui on` + the next connect request brings it up.
+            tracing::debug!("Lich WebUI not running (status {:?})", handshake.status);
+            self.webui_handshake_sent = false;
+            return;
+        }
         let Some(token) = handshake.token() else {
             self.add_system_message("Lich WebUI handshake carried no auth token.");
             return;
@@ -204,13 +225,20 @@ impl AppCore {
         if events.is_empty() {
             return false;
         }
+        let mut gave_up = false;
         for event in &events {
+            gave_up |= matches!(event, WebUiEvent::Disconnected { gave_up: true, .. });
             // (a) Relay to the phone as a broadcast delta.
             self.relay_webui_to_phone(event);
             // (b) Re-emit to the GUI for its GUI-side handling.
             if let Some(tx) = &self.webui_gui_tx {
                 let _ = tx.send(event.clone());
             }
+        }
+        // The bridge task exited: drop it so a later connect request can
+        // re-handshake (Lich may be back on a new port and token).
+        if gave_up {
+            self.stop_webui();
         }
         true
     }

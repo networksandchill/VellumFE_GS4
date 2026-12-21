@@ -2751,6 +2751,12 @@ fn handle_remote_event(
             );
             true
         }
+        RemoteEvent::WebUiConnect => {
+            if game_commands_allowed {
+                app_core.webui_connect();
+            }
+            true
+        }
         RemoteEvent::WebUiUnsubscribe { client_id, page } => {
             if !game_commands_allowed {
                 app_core.add_system_message(
@@ -3998,6 +4004,48 @@ mod tests {
             crate::data::skill_trainer::TrainerStatus::Idle
         );
         assert!(core.take_webui_pending_raw().is_empty());
+        assert!(requests.is_empty());
+    }
+
+    /// `webui_connect` (browser TUI popups, phone panel) re-sends the
+    /// handshake while the bridge is down, so `;ui on` after connecting is
+    /// picked up; a `disabled` reply leaves it retryable.
+    #[test]
+    fn webui_connect_retries_handshake_until_bridge_is_up() {
+        let mut core = app();
+        core.set_webui_available(true);
+        let mut requests = Vec::new();
+        let connect = |core: &mut AppCore, requests: &mut Vec<SessionRequest>, allowed| {
+            handle_remote_event(
+                core,
+                None,
+                allowed,
+                crate::core::remote::RemoteEvent::WebUiConnect,
+                requests,
+            );
+        };
+
+        connect(&mut core, &mut requests, false);
+        assert!(core.take_webui_pending_raw().is_empty(), "identity gate holds it");
+
+        connect(&mut core, &mut requests, true);
+        assert_eq!(core.take_webui_pending_raw(), vec![";ui handshake".to_string()]);
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        core.start_webui(
+            rt.handle(),
+            &crate::data::webui::WebUiHandshake {
+                status: "disabled".into(),
+                port: 0,
+                url: String::new(),
+                auth: String::new(),
+                schema: 1,
+            },
+        );
+        assert!(!core.webui_is_active());
+
+        connect(&mut core, &mut requests, true);
+        assert_eq!(core.take_webui_pending_raw(), vec![";ui handshake".to_string()]);
         assert!(requests.is_empty());
     }
 

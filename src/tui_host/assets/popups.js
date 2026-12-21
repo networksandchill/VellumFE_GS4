@@ -65,6 +65,8 @@ export function clampRect(r, viewport) {
 
 const RETRY_MS = 4000;
 const IDLE_RETRY_MS = 8000;
+// While Lich's WebUI is down (`;ui` off), ask again this often.
+const BRIDGE_POLL_MS = 15000;
 
 export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl }) {
   const drafts = globalThis.WebuiCore.createDraftStore();
@@ -80,6 +82,7 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
     minimized: new Set(),
     z: 10,
     stopped: false,
+    bridgeUp: false,
   };
   let geometry = {};
   try { geometry = JSON.parse(localStorage.getItem(geoKey) || "{}"); } catch { geometry = {}; }
@@ -292,6 +295,7 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
         setPages(Array.isArray(d.webui_pages) ? d.webui_pages : []);
         break;
       case "webui_pages":
+        state.bridgeUp = true;
         setPages(d.pages);
         break;
       case "webui_render": {
@@ -307,6 +311,7 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
         hidePage(d.page, false);
         break;
       case "webui_connected":
+        state.bridgeUp = !!d.connected;
         if (!d.connected) setPages([]);
         break;
       case "webui_notice":
@@ -349,6 +354,8 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
       ws.send(JSON.stringify({ t: "subscribe", d: { mode: "webui" } }));
       // The snapshot (current page list) comes in reply to resume.
       ws.send(JSON.stringify({ t: "resume", d: { seq: 0 } }));
+      // Pages only flow once Vellum's bridge to Lich is up; ask for it.
+      ws.send(JSON.stringify({ t: "webui_connect", d: {} }));
       state.connected = true;
       // Pages open before a reconnect need their renders again.
       for (const id of state.popups.keys()) send("webui_subscribe", { page: id });
@@ -382,6 +389,9 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
   });
 
   connect();
+  setInterval(() => {
+    if (!state.bridgeUp && !state.idle) send("webui_connect", {});
+  }, BRIDGE_POLL_MS);
 
   return {
     toggle(id) {

@@ -52,6 +52,8 @@ pub enum WebUiEvent {
     /// `never_connected` distinguishes "endpoint was never reachable"
     /// (wrong/loopback-bound host, firewall) from a lost session.
     Disconnected {
+        /// The task stopped retrying and exited; the bridge is dead.
+        gave_up: bool,
     },
 }
 
@@ -73,7 +75,6 @@ impl WebUiHandle {
             page: page.to_string(),
         });
     }
-
 }
 
 impl Drop for WebUiHandle {
@@ -232,16 +233,14 @@ async fn run_bridge(
                     });
                 }
                 if attempts >= MAX_RECONNECT_ATTEMPTS {
-                    let _ = event_tx.send(WebUiEvent::Disconnected {
-                    });
+                    let _ = event_tx.send(WebUiEvent::Disconnected { gave_up: true });
                     return;
                 }
             }
         }
 
         if event_tx
-            .send(WebUiEvent::Disconnected {
-            })
+            .send(WebUiEvent::Disconnected { gave_up: false })
             .is_err()
         {
             return; // frontend gone
@@ -424,9 +423,7 @@ fn handle_server_text(raw: &str, event_tx: &mpsc::UnboundedSender<WebUiEvent>) {
                     schema_version
                 );
             }
-            WebUiEvent::Hello {
-                pages,
-            }
+            WebUiEvent::Hello { pages }
         }
         WebUiServerMessage::Pages { pages } => WebUiEvent::Pages(pages),
         WebUiServerMessage::Render { page, seq, tree } => WebUiEvent::Render { page, seq, tree },

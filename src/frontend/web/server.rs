@@ -1649,6 +1649,11 @@ async fn handle_client_message(
                 slices,
             })
             .is_ok(),
+        ClientMessage::WebUiConnect => state
+            .handles
+            .event_tx
+            .send(RemoteEvent::WebUiConnect)
+            .is_ok(),
         ClientMessage::WebUiSubscribe { page } => state
             .handles
             .event_tx

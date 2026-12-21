@@ -692,6 +692,19 @@ async fn async_run(
             }
         }
 
+        // Lich WebUI: relay bridge events to web clients (the browser TUI's
+        // popups, the phone), send a queued `;ui handshake` to Lich, and
+        // start the bridge once its reply has been parsed off the feed.
+        if app_core.pump_webui() {
+            app_core.needs_render = true;
+        }
+        for raw in app_core.take_webui_pending_raw() {
+            let _ = command_tx.send(raw);
+        }
+        if let Some(handshake) = app_core.take_webui_handshake() {
+            app_core.start_webui(&tokio::runtime::Handle::current(), &handshake);
+        }
+
         // `.reconnect` (via UiAction::Reconnect) sets a flag core can't act on
         // itself — the network channels live here. Rebuild the session with a
         // fresh command channel and a task pointed at the existing server_rx.
@@ -1027,6 +1040,9 @@ async fn async_run(
                     crate::core::remote::RemoteEvent::WebUiClientGone { client_id } => {
                         app_core.webui_client_gone(client_id);
                     }
+                    crate::core::remote::RemoteEvent::WebUiConnect => {
+                        app_core.webui_connect();
+                    }
                     crate::core::remote::RemoteEvent::WebUiEvent { page, cid, value } => {
                         app_core.webui_send_event(page, cid, value);
                     }
@@ -1190,11 +1206,18 @@ async fn async_run(
                 ServerMessage::Connected => {
                     tracing::info!("Connected to game server");
                     app_core.game_state.connected = true;
+                    // Lich WebUI exists only behind Lich, never on a direct
+                    // eAccess session.
+                    app_core.set_webui_available(direct.is_none());
                     app_core.needs_render = true;
                 }
                 ServerMessage::Disconnected => {
                     tracing::info!("Disconnected from game server");
                     app_core.game_state.connected = false;
+                    // The bridge belonged to that Lich session.
+                    app_core.set_webui_available(false);
+                    app_core.stop_webui();
+                    drop(app_core.take_webui_handshake());
                     app_core.clear_pending_goals_launches();
                     app_core.needs_render = true;
                 }

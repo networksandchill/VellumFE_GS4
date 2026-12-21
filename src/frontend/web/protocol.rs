@@ -902,6 +902,7 @@ pub enum ClientMessage {
     },
     /// The phone opened a Lich WebUI panel: subscribe to the page so renders
     /// flow. Core forwards a `subscribe` to Lich.
+    WebUiConnect,
     WebUiSubscribe { page: String },
     /// The phone closed a WebUI panel: unsubscribe.
     WebUiUnsubscribe { page: String },
@@ -1310,6 +1311,7 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
                 slices,
             })
         }
+        "webui_connect" => Some(ClientMessage::WebUiConnect),
         "webui_subscribe" => {
             let page = msg.d.get("page")?.as_str()?.to_string();
             Some(ClientMessage::WebUiSubscribe { page })
@@ -1717,6 +1719,18 @@ mod tests {
         // Watch still drops the page list.
         let w = snap_json(SubscribeMode::Watch, &state);
         assert!(w["webui_pages"].as_array().map_or(true, |a| a.is_empty()));
+    }
+
+    #[test]
+    fn webui_connect_parses_with_or_without_payload() {
+        assert_eq!(
+            parse_client_message(r#"{"t":"webui_connect","d":{}}"#),
+            Some(ClientMessage::WebUiConnect)
+        );
+        assert_eq!(
+            parse_client_message(r#"{"t":"webui_connect"}"#),
+            Some(ClientMessage::WebUiConnect)
+        );
     }
 
     #[test]

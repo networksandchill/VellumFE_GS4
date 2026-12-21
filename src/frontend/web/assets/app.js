@@ -7370,6 +7370,9 @@ webuiOverlay.querySelector("#webui-back").addEventListener("click", () => {
 
 function openWebUi() {
   if (!webuiState.available) return;
+  // Pages arrive only once the client's bridge to Lich is up; a TUI or
+  // desktop session doesn't start it on its own.
+  if (!webuiState.connected) sendJson("webui_connect", {});
   webuiOverlay.hidden = false;
   webuiOpenPage = null;
   renderWebUi();

@@ -925,6 +925,8 @@ pub enum RemoteEvent {
     /// every subscription that client held, releasing upstream pages whose
     /// last consumer just left.
     WebUiClientGone { client_id: u64 },
+    /// A client wants the WebUI: start the bridge if it is down.
+    WebUiConnect,
     /// A phone WebUI interaction (button/input/row): core forwards it to
     /// Lich as a `WebUiClientMessage::Event`. `value` is component-specific.
     WebUiEvent {
