@@ -4028,6 +4028,7 @@ dependencies = [
  "getrandom 0.3.4",
  "include_dir",
  "keyring",
+ "libc",
  "native-tls",
  "open",
  "portable-pty",

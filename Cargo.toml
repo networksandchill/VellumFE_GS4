@@ -135,6 +135,10 @@ desktop = ["dep:arboard", "dep:open", "dep:sysinfo", "dep:keyring", "dep:rpasswo
 native-tls = { version = "0.2", features = ["vendored"] }
 
 # Platform-specific dependencies for window position persistence
+[target.'cfg(unix)'.dependencies]
+# Signals for the browser TUI host's hang-up (foreground process group).
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",

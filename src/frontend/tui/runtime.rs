@@ -279,14 +279,36 @@ async fn reconnect_port(
         return None;
     };
     say(server_tx, &format!("Lich is not running; launching: {cmd}")).await;
-    if let Err(e) = tokio::process::Command::new("sh")
+    // The command must not write to our terminal: its output would land on
+    // top of the TUI. Its error output goes to the game window instead.
+    let mut child = match tokio::process::Command::new("sh")
         .arg("-c")
         .arg(&cmd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
     {
-        say(server_tx, &format!("Failed to run relaunch command: {e}")).await;
-        return None;
+        Ok(child) => child,
+        Err(e) => {
+            say(server_tx, &format!("Failed to run relaunch command: {e}")).await;
+            return None;
+        }
+    };
+    if let Some(stderr) = child.stderr.take() {
+        let tx = server_tx.clone();
+        tokio::spawn(async move {
+            use tokio::io::AsyncBufReadExt;
+            let mut lines = tokio::io::BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                say(&tx, &format!("relaunch: {line}")).await;
+            }
+        });
     }
+    // Reap it whenever it ends (it usually backgrounds Lich and exits).
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
 
     let mut found = None;
     for _ in 0..120 {

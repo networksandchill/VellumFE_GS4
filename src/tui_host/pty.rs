@@ -211,8 +211,21 @@ impl PtySession {
             .compare_exchange(viewer, 0, Ordering::SeqCst, Ordering::SeqCst);
     }
 
-    /// Hang up the session (SIGHUP), as closing a terminal window would.
+    /// Hang up the session, as closing a terminal window would: SIGHUP to
+    /// the session's first process and to the terminal's foreground process
+    /// group. The first alone is not enough: a script running a program in
+    /// the foreground (`play` running VellumFE) defers its own handler until
+    /// that program exits, and the program never hears of the hang-up.
     pub fn hang_up(&self) {
+        #[cfg(unix)]
+        if let Some(group) = lock(&self.master).process_group_leader() {
+            if group > 0 && unsafe { libc::killpg(group, libc::SIGHUP) } != 0 {
+                tracing::debug!(
+                    "tui-host: hang-up of group {group} failed: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
         if let Err(e) = lock(&self.killer).kill() {
             tracing::debug!("tui-host: hang-up failed: {e}");
         }
