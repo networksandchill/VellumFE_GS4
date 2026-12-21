@@ -557,7 +557,10 @@ mod tests {
         let w = Windows::default();
         w.remember_cookie("Irim", 40123, "lich_webui_40123=abc; HttpOnly; Path=/");
         w.remember_cookie("Irim", 40123, "other=1; Path=/");
-        assert_eq!(w.lich_cookie("irim", 40123).as_deref(), Some("lich_webui_40123=abc"));
+        assert_eq!(
+            w.lich_cookie("irim", 40123).as_deref(),
+            Some("lich_webui_40123=abc")
+        );
         assert_eq!(w.lich_cookie("irim", 1), None);
         assert_eq!(
             auth_redirect_target("token=x&to=%2F%3Fpage%3Dmap").as_deref(),

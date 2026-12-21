@@ -73,9 +73,30 @@
       transition: opacity .3s;
     }
     .card.stale { opacity: .45; }
+    /* Phones: one full-width card per row, so each is a big tap target. */
+    @media (max-width: 560px) {
+      #wall, .cluster, .cluster-cards { width: 100%; }
+      .card { width: 100%; }
+    }
     /* Tap a card to play that character. */
     .card { cursor: pointer; -webkit-tap-highlight-color: transparent; }
     .card:active { border-color: #d9b44f; }
+    /* A configured character that isn't logged in (tui-host): tap to log in. */
+    .card.offline { opacity: .6; border-style: dashed; }
+    .card.offline .sub { color: #8a8f98; font-size: 12px; }
+    .card.offline.busy { opacity: 1; border-color: #d9b44f; }
+    .section-head { width: 100%; color: #8a8f98; font-size: 12px; padding: 8px 2px 0; }
+    #pair { display: none; max-width: 420px; padding: 18px 4px; font-size: 13px; color: #8a8f98; }
+    #pair.visible { display: block; }
+    #pair form { display: flex; gap: 8px; margin-top: 10px; }
+    #pair input {
+      flex: 1; background: #111318; border: 1px solid #2a2e37; border-radius: 6px;
+      color: #d6d6d6; font: inherit; font-size: 16px; padding: 8px 10px;
+    }
+    #pair button {
+      background: #1a1d24; border: 1px solid #3a3f4a; border-radius: 6px;
+      color: #d6d6d6; font: inherit; padding: 8px 14px;
+    }
     .card-head { display: flex; align-items: baseline; gap: 6px; }
     .card-head .name { font-weight: bold; font-size: 15px; }
     .card-head .room { margin-left: auto; font-size: 11px; color: #8a8f98; cursor: default; }
@@ -130,6 +151,13 @@
     <button id="gear" type="button">&#9881; display</button>
   </header>
   <div id="config"></div>
+  <div id="pair">
+    <p id="pair-msg">Pair this device: paste the token from the server's <code>web-token</code> file.</p>
+    <form id="pair-form">
+      <input id="pair-token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="token">
+      <button type="submit">Pair</button>
+    </form>
+  </div>
   <div id="wall"><div class="empty">Looking for sessions&hellip;</div></div>
 
   <!-- Relative on purpose: this page is served at /characters (direct) or
@@ -292,6 +320,11 @@
     const peers = new Map();
     // port -> WebSocket, so a session list refresh does not double-connect.
     const sockets = new Map();
+    // Configured characters that aren't logged in, by lowercased name
+    // ({character, session}); only `vellum-fe tui-host` lists these.
+    const offline = new Map();
+    // The lowercased character being logged in from its offline card.
+    let loggingIn = null;
 
     // Fragment first (dashboard link / QR); else whatever the play page or
     // dashboard stored on this origin, so the wheel can link here bare.
@@ -304,6 +337,15 @@
       } catch { return ""; }
     }
     document.getElementById("back").href = BASE + "/" + location.hash;
+    // The host's phone home (/phone) is the app's landing page: nothing to
+    // go back to.
+    if (/\/phone$/.test(location.pathname)) document.getElementById("back").hidden = true;
+    // Keep a fragment token where the play page looks for it too, so an
+    // installed app that launches bare stays paired.
+    function rememberToken(t) {
+      try { if (t) localStorage.setItem("vellum-token", t); } catch {}
+    }
+    if (/token=/.test(location.hash)) rememberToken(pairingToken());
 
     // Open a character's play page. Same origin under the proxy, so an
     // installed PWA stays in its own window.
@@ -663,7 +705,7 @@
         }
       }
       wall.replaceChildren();
-      if (!peers.size) {
+      if (!peers.size && !offline.size) {
         wall.appendChild(el("div", "empty", "No sessions running"));
         return;
       }
@@ -686,6 +728,61 @@
         box.appendChild(row);
         wall.appendChild(box);
       }
+      if (offline.size) {
+        wall.appendChild(el("div", "section-head", "Not logged in"));
+        const row = el("div", "cluster-cards");
+        for (const o of offline.values()) row.appendChild(renderOfflineCard(o));
+        wall.appendChild(row);
+      }
+    }
+
+    function renderOfflineCard(o) {
+      const key = o.character.toLowerCase();
+      const card = el("div", "card offline");
+      const head = el("div", "card-head");
+      head.appendChild(el("span", "name", o.character));
+      card.appendChild(head);
+      if (loggingIn === key) {
+        card.classList.add("busy");
+        card.appendChild(el("div", "sub", "logging in…"));
+      } else {
+        card.appendChild(el("div", "sub", o.error || "tap to log in"));
+        card.addEventListener("click", () => logIn(o));
+      }
+      return card;
+    }
+
+    // Start the character's host session, then open it once its web
+    // server is up (a Lich login takes a while).
+    async function logIn(o) {
+      if (loggingIn) return;
+      const key = o.character.toLowerCase();
+      loggingIn = key;
+      o.error = null;
+      scheduleRender();
+      let ok = false;
+      try {
+        const res = await fetch(`${BASE}/api/sessions/${encodeURIComponent(o.session)}/start`, {
+          method: "POST", headers: { "x-vellum-token": pairingToken() },
+        });
+        ok = res.ok;
+      } catch {}
+      if (ok) {
+        for (let i = 0; i < 60; i++) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const live = (await refreshSessions())
+            .find((s) => !s.offline && s.port && s.character.toLowerCase() === key);
+          if (live) {
+            loggingIn = null;
+            playCharacter(live.port);
+            return;
+          }
+        }
+      }
+      loggingIn = null;
+      const again = offline.get(key);
+      if (again) again.error = ok ? "did not come up · tap to retry" : "could not start";
+      scheduleRender();
     }
 
     function renderCard(peer, now) {
@@ -861,14 +958,52 @@
 
     async function refreshSessions() {
       let sessions = [];
+      const token = pairingToken();
       try {
-        const token = encodeURIComponent(pairingToken());
-        sessions = await (await fetch(`${BASE}/sessions?token=${token}`)).json();
+        const res = await fetch(`${BASE}/sessions?token=${encodeURIComponent(token)}`);
+        if (res.status === 401 || res.status === 403) {
+          showPairing(!!token);
+          return [];
+        }
+        sessions = await res.json();
         if (!Array.isArray(sessions)) sessions = [];
-      } catch { /* keep whatever is connected */ }
-      for (const s of sessions) connect(s);
+      } catch { return []; /* keep whatever is connected */ }
+      document.getElementById("pair").classList.remove("visible");
+      const errors = new Map([...offline].map(([k, o]) => [k, o.error]));
+      offline.clear();
+      for (const s of sessions) {
+        if (s.offline) {
+          const key = s.character.toLowerCase();
+          offline.set(key, { ...s, error: errors.get(key) || null });
+          // A card left from before the logout would open a dead page.
+          for (const [port, peer] of [...peers]) {
+            if (!peer.connected && (peer.character || "").toLowerCase() === key) peers.delete(port);
+          }
+        } else if (s.port) {
+          connect(s);
+        }
+      }
       scheduleRender();
+      return sessions;
     }
+
+    function showPairing(rejected) {
+      const box = document.getElementById("pair");
+      if (rejected) {
+        document.getElementById("pair-msg").textContent =
+          "That token was not accepted. Paste the token from the server's web-token file.";
+      }
+      box.classList.add("visible");
+      document.getElementById("wall").replaceChildren();
+    }
+    document.getElementById("pair-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const t = document.getElementById("pair-token").value.trim();
+      if (!t) return;
+      rememberToken(t);
+      history.replaceState(null, "", location.pathname + location.search + `#token=${encodeURIComponent(t)}`);
+      refreshSessions();
+    });
 
     buildConfigPanel();
     refreshSessions();

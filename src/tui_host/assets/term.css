@@ -52,7 +52,6 @@ body.start { overflow: auto; }
 .session .name { font-weight: 600; font-size: 16px; }
 .session .detail { color: var(--fg-dim); font-size: 13px; }
 .session .stop { padding: 0 14px; color: var(--fg-dim); }
-.session .phone { padding: 0 14px; }
 
 /* ---- terminal page ---- */
 body.term { display: flex; flex-direction: column; height: var(--vvh); overflow: hidden; overscroll-behavior: none; }

@@ -28,7 +28,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::config::{HostConfig, SessionSpec};
 use super::pty::{PtySession, SpawnSpec};
-use super::{lich, lich_proxy, relay};
+use super::{lich, lich_proxy, phone, relay};
 
 /// How long a browser gets to send its auth frame.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -218,6 +218,10 @@ fn router(state: Shared) -> Router {
         .route("/manifest.webmanifest", get(manifest))
         .route("/sw.js", get(service_worker))
         .route("/icon.svg", get(icon))
+        .route("/phone", get(phone_html))
+        .route("/phone.webmanifest", get(phone_manifest))
+        .route("/pairing-core.js", get(pairing_core))
+        .route("/sessions", get(phone_sessions))
         .route("/health", get(|| async { "ok" }))
         .route("/api/sessions", get(list_sessions))
         .route("/api/sessions/{name}/start", post(start_session))
@@ -268,6 +272,18 @@ async fn icon() -> Response {
         "image/svg+xml",
         include_bytes!("../frontend/web/assets/icon.svg"),
     )
+}
+
+async fn phone_html() -> Response {
+    ([NO_CACHE], Html(phone::page())).into_response()
+}
+
+async fn phone_manifest() -> Response {
+    static_response("application/manifest+json", phone::MANIFEST.as_bytes())
+}
+
+async fn pairing_core() -> Response {
+    static_response(JS, include_bytes!("../frontend/web/assets/pairing-core.js"))
 }
 
 const JS: &str = "text/javascript; charset=utf-8";
@@ -390,6 +406,24 @@ async fn start_session(
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+/// The phone wall's character list (`/phone`). Answers like a character's
+/// own `/sessions`: 403 `{"error":"forbidden"}` on a bad token.
+async fn phone_sessions(State(state): State<Shared>, RawQuery(query): RawQuery) -> Response {
+    if !authorized(&state, &HeaderMap::new(), query.as_deref()) {
+        return (
+            StatusCode::FORBIDDEN,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"error":"forbidden"}"#,
+        )
+            .into_response();
+    }
+    let state2 = Arc::clone(&state);
+    let rows = tokio::task::spawn_blocking(move || phone::sessions(&state2.cfg))
+        .await
+        .unwrap_or_default();
+    ([NO_CACHE], axum::Json(rows)).into_response()
 }
 
 async fn stop_session(
@@ -802,6 +836,11 @@ async fn relay_get(
     Path((name, rest)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
+    // A character's own session list and wall give way to the host's, which
+    // also offers the characters that aren't logged in.
+    if matches!(rest.as_str(), "" | "characters") {
+        return axum::response::Redirect::to("/phone").into_response();
+    }
     // A relayed GET carries the host token, swapped for the upstream one;
     // only the phone client's public shell (which its server serves to
     // anyone) may come without.
