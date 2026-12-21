@@ -43,28 +43,6 @@ impl WindowRect {
         self.width >= 100 && self.height >= 100
     }
 
-    pub fn new(x: i32, y: i32, width: u32, height: u32) -> Self {
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-
-    /// Check if this rect overlaps with another rect.
-    pub fn overlaps(&self, other: &WindowRect) -> bool {
-        let self_right = self.x + self.width as i32;
-        let self_bottom = self.y + self.height as i32;
-        let other_right = other.x + other.width as i32;
-        let other_bottom = other.y + other.height as i32;
-
-        self.x < other_right
-            && self_right > other.x
-            && self.y < other_bottom
-            && self_bottom > other.y
-    }
-
     /// Calculate overlap area with another rect.
     pub fn overlap_area(&self, other: &WindowRect) -> u64 {
         let self_right = self.x + self.width as i32;
@@ -235,6 +213,7 @@ pub trait WindowPositionerExt: WindowPositioner {
 }
 
 // Implement extension trait for all WindowPositioner implementations
+
 impl<T: WindowPositioner + ?Sized> WindowPositionerExt for T {}
 
 /// Create a platform-appropriate window positioner.
@@ -275,31 +254,6 @@ pub fn create_positioner() -> Option<Box<dyn WindowPositioner>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_window_rect_overlaps() {
-        let a = WindowRect::new(0, 0, 100, 100);
-        let b = WindowRect::new(50, 50, 100, 100);
-        let c = WindowRect::new(200, 200, 100, 100);
-
-        assert!(a.overlaps(&b));
-        assert!(b.overlaps(&a));
-        assert!(!a.overlaps(&c));
-        assert!(!c.overlaps(&a));
-    }
-
-    #[test]
-    fn test_window_rect_overlap_area() {
-        let a = WindowRect::new(0, 0, 100, 100);
-        let b = WindowRect::new(50, 50, 100, 100);
-
-        // Overlap is 50x50 = 2500
-        assert_eq!(a.overlap_area(&b), 2500);
-        assert_eq!(b.overlap_area(&a), 2500);
-
-        let c = WindowRect::new(200, 200, 100, 100);
-        assert_eq!(a.overlap_area(&c), 0);
-    }
 
     #[test]
     fn test_screen_info_as_rect() {

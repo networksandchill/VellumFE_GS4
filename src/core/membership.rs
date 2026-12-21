@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::core::curated_maps::CuratedMaps;
 use crate::core::mapdb::MapDb;
-use crate::core::satellites::{Satellite, SatelliteIndex, DEFAULT_MIN_ROOMS};
+use crate::core::satellites::{SatelliteIndex, DEFAULT_MIN_ROOMS};
 
 #[derive(Debug, Clone, Default)]
 pub struct Membership {
@@ -27,8 +27,6 @@ pub struct Membership {
     rooms_of_map: BTreeMap<String, Vec<u32>>,
     /// map key → display name.
     names: HashMap<String, String>,
-    /// The decomposition itself, kept for portals/annotations/explorer.
-    pub satellites: SatelliteIndex,
     /// Curated slugs, for "is this a base map" checks.
     curated_keys: std::collections::HashSet<String>,
 }
@@ -138,18 +136,8 @@ impl Membership {
             map_of_room,
             rooms_of_map,
             names,
-            satellites,
             curated_keys,
         })
-    }
-
-    /// The satellite whose portals sit on this base-map room, if any —
-    /// the map renderer's "there is an enterable place here" marker.
-    pub fn satellite_at_base_room(&self, room_id: u32) -> Option<&Satellite> {
-        self.satellites
-            .satellites
-            .values()
-            .find(|s| s.portals.iter().any(|p| p.outside == room_id))
     }
 }
 
@@ -228,16 +216,5 @@ mod tests {
             list.iter().skip(1).all(|e| !e.3),
             "satellites after curated"
         );
-    }
-
-    #[test]
-    fn base_room_annotations_find_their_satellite() {
-        let db = MapDb::from_json(WORLD).unwrap();
-        let m = Membership::build(&db, &curated());
-        // Room 1 (Town Square) is the portal room for both the well and the
-        // closet; any of them is a valid annotation source.
-        let sat = m.satellite_at_base_room(1).expect("square has satellites");
-        assert!(sat.portals.iter().any(|p| p.outside == 1));
-        assert!(m.satellite_at_base_room(2).is_none());
     }
 }

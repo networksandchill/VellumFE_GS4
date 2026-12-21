@@ -87,18 +87,6 @@ impl GroupState {
         matches!(self.leader, GroupLeader::SelfLed)
     }
 
-    /// Everyone in the group including the leader, for display. When we
-    /// follow someone, the leader is a member of the group we are in but is
-    /// tracked separately, so callers that want "the whole roster" ask here.
-    pub fn everyone(&self) -> Vec<&GroupMember> {
-        let mut out = Vec::with_capacity(self.members.len() + 1);
-        if let GroupLeader::Other(leader) = &self.leader {
-            out.push(leader);
-        }
-        out.extend(self.members.iter());
-        out
-    }
-
     /// Add a member if not already present. Returns true if the roster changed.
     pub fn add(&mut self, member: GroupMember) -> bool {
         if self.members.iter().any(|m| m.id == member.id) {
@@ -801,23 +789,6 @@ mod tests {
         // Disbanding leaves NO doubt about the roster, unlike joining someone
         // else's group. Confirmed, not unconfirmed.
         assert!(g.confirmed);
-    }
-
-    #[test]
-    fn everyone_includes_the_leader_we_follow() {
-        let mut g = GroupState::default();
-        g.replace(
-            GroupLeader::Other(member("-1", "Bob")),
-            vec![member("-2", "Carol")],
-        );
-        let names: Vec<&str> = g.everyone().iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, vec!["Bob", "Carol"]);
-
-        // When we lead, there is no separate leader entry to prepend.
-        let mut g2 = GroupState::default();
-        g2.replace(GroupLeader::SelfLed, vec![member("-2", "Carol")]);
-        let names: Vec<&str> = g2.everyone().iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, vec!["Carol"]);
     }
 
     #[test]

@@ -91,11 +91,6 @@ impl ColorForm {
         }
     }
 
-    /// Create a form for editing an existing color (without scope info - defaults to global)
-    pub fn new_edit(palette_color: &PaletteColor) -> Self {
-        Self::new_edit_with_scope(palette_color, true)
-    }
-
     /// Create a form for editing an existing color with scope tracking
     pub fn new_edit_with_scope(palette_color: &PaletteColor, is_global: bool) -> Self {
         let mut original_name = ['\0'; 64];
@@ -132,11 +127,6 @@ impl ColorForm {
             drag_offset_x: 0,
             drag_offset_y: 0,
         }
-    }
-
-    /// Get the current scope setting
-    pub fn get_is_global(&self) -> bool {
-        self.is_global
     }
 
     pub fn handle_input(&mut self, key_event: KeyEvent) -> Option<FormAction> {
@@ -237,7 +227,7 @@ impl ColorForm {
     /// and the form had no status field, so an invalid save just did nothing.
     fn reject(&mut self, message: &str) -> Option<FormAction> {
         self.status_message = Some(message.to_string());
-        Some(FormAction::Error(message.to_string()))
+        Some(FormAction::Error)
     }
 
     fn save_internal(&mut self) -> Option<FormAction> {
@@ -849,17 +839,6 @@ impl ColorForm {
         // Use centralized mode-aware color parser
         super::colors::parse_color_to_ratatui(hex)
     }
-
-    /// Get the original name if in edit mode
-    pub fn get_original_name(&self) -> Option<String> {
-        match self.mode {
-            FormMode::Edit {
-                original_name,
-                original_len,
-            } => Some(original_name.iter().take(original_len).collect()),
-            FormMode::Create => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -869,33 +848,11 @@ pub enum FormAction {
         original_name: Option<String>,
         is_global: bool, // true = save to global/, false = save to character profile
     },
-    Delete,
-    Cancel,
-    Error(String),
+    Error,
 }
 
 // Trait implementations for ColorForm
-use super::widget_traits::{Cyclable, FieldNavigable, TextEditable, Toggleable};
-
-impl TextEditable for ColorForm {
-    fn get_focused_field(&self) -> Option<&TextArea<'static>> {
-        match self.focused_field {
-            0 => Some(&self.name),
-            1 => Some(&self.color),
-            2 => Some(&self.category),
-            _ => None,
-        }
-    }
-
-    fn get_focused_field_mut(&mut self) -> Option<&mut TextArea<'static>> {
-        match self.focused_field {
-            0 => Some(&mut self.name),
-            1 => Some(&mut self.color),
-            2 => Some(&mut self.category),
-            _ => None,
-        }
-    }
-}
+use super::widget_traits::{FieldNavigable, Toggleable};
 
 impl FieldNavigable for ColorForm {
     fn next_field(&mut self) {
@@ -905,25 +862,9 @@ impl FieldNavigable for ColorForm {
     fn previous_field(&mut self) {
         self.previous_field();
     }
-
-    fn field_count(&self) -> usize {
-        5 // name, category, color, scope, favorite
-    }
-
-    fn current_field(&self) -> usize {
-        self.focused_field
-    }
 }
 
 // Implement Saveable trait for uniform form interface
-impl super::widget_traits::Saveable for ColorForm {
-    type SaveResult = FormAction;
-
-    fn try_save(&mut self) -> Option<Self::SaveResult> {
-        // Delegate to internal save logic
-        self.save_internal()
-    }
-}
 
 impl Toggleable for ColorForm {
     fn toggle_focused(&mut self) -> Option<bool> {
@@ -940,15 +881,5 @@ impl Toggleable for ColorForm {
             }
             _ => None,
         }
-    }
-}
-
-impl Cyclable for ColorForm {
-    fn cycle_forward(&mut self) {
-        // No cyclable fields in ColorForm
-    }
-
-    fn cycle_backward(&mut self) {
-        // No cyclable fields in ColorForm
     }
 }

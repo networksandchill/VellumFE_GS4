@@ -17,8 +17,6 @@ use super::*;
 pub enum LivenessPolicy {
     /// Honor `placement.visibility` (the TUI's selection).
     TuiSelection,
-    /// Materialize every catalog window regardless of TUI visibility.
-    WholeCatalog,
 }
 
 impl AppCore {
@@ -30,18 +28,6 @@ impl AppCore {
             terminal_width,
             terminal_height,
             LivenessPolicy::TuiSelection,
-        );
-    }
-
-    /// Materialize EVERY catalog window (still skipping nothing but honoring
-    /// the same def list, which never contains `deleted_windows`). The GUI's
-    /// entry point: its own selection lives in `hidden_tabs`, so core
-    /// visibility must not gate which windows exist.
-    pub fn init_windows_all_catalog(&mut self, terminal_width: u16, terminal_height: u16) {
-        self.init_windows_with_policy(
-            terminal_width,
-            terminal_height,
-            LivenessPolicy::WholeCatalog,
         );
     }
 
@@ -210,13 +196,10 @@ impl AppCore {
                     }
                 }
                 WidgetType::CommandInput => WindowContent::CommandInput {
-                    text: String::new(),
-                    cursor: 0,
                     history: Vec::new(),
-                    history_index: None,
                 },
                 WidgetType::Progress => {
-                    let (label, progress_id, color, numbers_only, current_only) =
+                    let (label, progress_id, color) =
                         if let crate::config::WindowDef::Progress { data, .. } = window_def {
                             (
                                 data.label.clone().unwrap_or_else(|| title.to_string()),
@@ -224,17 +207,9 @@ impl AppCore {
                                     .clone()
                                     .unwrap_or_else(|| window_def.name().to_string()),
                                 data.color.clone(),
-                                data.numbers_only,
-                                data.current_only,
                             )
                         } else {
-                            (
-                                title.to_string(),
-                                window_def.name().to_string(),
-                                None,
-                                false,
-                                false,
-                            )
+                            (title.to_string(), window_def.name().to_string(), None)
                         };
                     WindowContent::Progress(ProgressData {
                         value: 100,
@@ -242,43 +217,25 @@ impl AppCore {
                         label,
                         color,
                         progress_id,
-                        numbers_only,
-                        current_only,
                     })
                 }
                 WidgetType::Countdown => {
-                    let (label, countdown_id, color, show_when_zero, count_past_zero) =
+                    let countdown_id =
                         if let crate::config::WindowDef::Countdown { data, .. } = window_def {
-                            (
-                                data.label.clone().unwrap_or_else(|| title.to_string()),
-                                data.id
-                                    .clone()
-                                    .unwrap_or_else(|| window_def.name().to_string()),
-                                data.color.clone(),
-                                data.show_when_zero.unwrap_or(false),
-                                data.count_past_zero.unwrap_or(false),
-                            )
+                            data.id
+                                .clone()
+                                .unwrap_or_else(|| window_def.name().to_string())
                         } else {
-                            (
-                                title.to_string(),
-                                window_def.name().to_string(),
-                                None,
-                                false,
-                                false,
-                            )
+                            window_def.name().to_string()
                         };
 
                     WindowContent::Countdown(CountdownData {
                         end_time: 0,
                         cast_end_time: 0,
-                        label,
                         countdown_id,
-                        color,
-                        show_when_zero,
-                        count_past_zero,
                     })
                 }
-                WidgetType::Map => WindowContent::Map(crate::data::MapData::default()),
+                WidgetType::Map => WindowContent::Map,
                 WidgetType::Compass => WindowContent::Compass(CompassData {
                     directions: Vec::new(),
                 }),
@@ -389,12 +346,7 @@ impl AppCore {
                 WidgetType::MiniVitals => WindowContent::MiniVitals,
                 WidgetType::Betrayer => WindowContent::Betrayer,
                 WidgetType::WebUi => {
-                    let page = if let crate::config::WindowDef::WebUi { data, .. } = window_def {
-                        data.page.clone()
-                    } else {
-                        String::new()
-                    };
-                    WindowContent::WebUi(crate::data::webui::WebUiPanelContent::new(page, title))
+                    WindowContent::WebUi(crate::data::webui::WebUiPanelContent::new(title))
                 }
                 // A resident dialog panel (combat, UberBar) renders from the
                 // dialog store by its bound id — see add_new_window's twin arm.
@@ -418,14 +370,11 @@ impl AppCore {
             };
 
             let window = WindowState {
-                name: window_def.name().to_string(),
                 widget_type,
                 content,
                 position,
                 visible: true,
-                content_align: window_def.base().content_align.clone(),
                 focused: false,
-                ephemeral: false,
             };
 
             self.ui_state
@@ -624,13 +573,10 @@ impl AppCore {
                 }
             }
             WidgetType::CommandInput => WindowContent::CommandInput {
-                text: String::new(),
-                cursor: 0,
                 history: Vec::new(),
-                history_index: None,
             },
             WidgetType::Progress => {
-                let (label, progress_id, color, numbers_only, current_only) =
+                let (label, progress_id, color) =
                     if let crate::config::WindowDef::Progress { data, .. } = window_def {
                         (
                             data.label.clone().unwrap_or_else(|| title.to_string()),
@@ -638,17 +584,9 @@ impl AppCore {
                                 .clone()
                                 .unwrap_or_else(|| window_def.name().to_string()),
                             data.color.clone(),
-                            data.numbers_only,
-                            data.current_only,
                         )
                     } else {
-                        (
-                            title.to_string(),
-                            window_def.name().to_string(),
-                            None,
-                            false,
-                            false,
-                        )
+                        (title.to_string(), window_def.name().to_string(), None)
                     };
                 WindowContent::Progress(ProgressData {
                     value: 100,
@@ -656,42 +594,24 @@ impl AppCore {
                     label,
                     color,
                     progress_id,
-                    numbers_only,
-                    current_only,
                 })
             }
             WidgetType::Countdown => {
-                let (label, countdown_id, color, show_when_zero, count_past_zero) =
+                let countdown_id =
                     if let crate::config::WindowDef::Countdown { data, .. } = window_def {
-                        (
-                            data.label.clone().unwrap_or_else(|| title.to_string()),
-                            data.id
-                                .clone()
-                                .unwrap_or_else(|| window_def.name().to_string()),
-                            data.color.clone(),
-                            data.show_when_zero.unwrap_or(false),
-                            data.count_past_zero.unwrap_or(false),
-                        )
+                        data.id
+                            .clone()
+                            .unwrap_or_else(|| window_def.name().to_string())
                     } else {
-                        (
-                            title.to_string(),
-                            window_def.name().to_string(),
-                            None,
-                            false,
-                            false,
-                        )
+                        window_def.name().to_string()
                     };
                 WindowContent::Countdown(CountdownData {
                     end_time: 0,
                     cast_end_time: 0,
-                    label,
                     countdown_id,
-                    color,
-                    show_when_zero,
-                    count_past_zero,
                 })
             }
-            WidgetType::Map => WindowContent::Map(crate::data::MapData::default()),
+            WidgetType::Map => WindowContent::Map,
             WidgetType::Compass => WindowContent::Compass(CompassData {
                 directions: Vec::new(),
             }),
@@ -797,12 +717,7 @@ impl AppCore {
             WidgetType::MiniVitals => WindowContent::MiniVitals,
             WidgetType::Betrayer => WindowContent::Betrayer,
             WidgetType::WebUi => {
-                let page = if let crate::config::WindowDef::WebUi { data, .. } = window_def {
-                    data.page.clone()
-                } else {
-                    String::new()
-                };
-                WindowContent::WebUi(crate::data::webui::WebUiPanelContent::new(page, title))
+                WindowContent::WebUi(crate::data::webui::WebUiPanelContent::new(title))
             }
             // A resident dialog panel (combat, UberBar) renders from the
             // dialog store by its bound id. Without this arm the window fell
@@ -830,14 +745,11 @@ impl AppCore {
         };
 
         let window = WindowState {
-            name: window_def.name().to_string(),
             widget_type,
             content,
             position: position.clone(),
             visible: true,
-            content_align: window_def.base().content_align.clone(),
             focused: false,
-            ephemeral: false,
         };
 
         self.ui_state
@@ -988,21 +900,6 @@ impl AppCore {
         // Update text stream subscriber map (removed window may have had stream subscriptions)
         self.message_processor
             .update_text_stream_subscribers(&self.ui_state);
-    }
-
-    /// Handle terminal resize
-    pub fn resize(&mut self, width: u16, height: u16) {
-        // Recalculate all window positions
-        let positions = self.calculate_window_positions(width, height);
-
-        // Update all window positions
-        for (name, position) in positions {
-            if let Some(window) = self.ui_state.get_window_mut(&name) {
-                window.position = position;
-            }
-        }
-
-        self.needs_render = true;
     }
 
     /// Calculate window positions based on layout and terminal size

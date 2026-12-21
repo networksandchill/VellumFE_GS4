@@ -143,10 +143,6 @@ impl CommandInputModel {
         }
     }
 
-    pub fn set_min_command_length(&mut self, min_length: usize) {
-        self.min_command_length = min_length;
-    }
-
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -229,29 +225,6 @@ impl CommandInputModel {
         self.push_undo_snapshot();
         let byte_idx = self.char_pos_to_byte_idx(self.cursor_pos);
         self.text.remove(byte_idx);
-        self.reset_completion();
-        self.is_user_typed = true;
-        self.redo_stack.clear();
-    }
-
-    pub fn delete_word_forward(&mut self) {
-        if self.selection.is_some() {
-            self.delete_selection();
-            return;
-        }
-        let chars: Vec<char> = self.text.chars().collect();
-        let char_count = chars.len();
-        if self.cursor_pos >= char_count {
-            return;
-        }
-        self.push_undo_snapshot();
-        let mut end_pos = self.cursor_pos;
-        while end_pos < char_count && !chars[end_pos].is_whitespace() {
-            end_pos += 1;
-        }
-        let start_byte = self.char_pos_to_byte_idx(self.cursor_pos);
-        let end_byte = self.char_pos_to_byte_idx(end_pos);
-        self.text.drain(start_byte..end_byte);
         self.reset_completion();
         self.is_user_typed = true;
         self.redo_stack.clear();

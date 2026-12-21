@@ -615,56 +615,6 @@ impl WindowEditor {
         false
     }
 
-    pub fn handle_sub_editor_reorder(&mut self, down: bool) -> bool {
-        if let Some(editor) = self.tab_editor.as_mut() {
-            if matches!(editor.mode, TabEditorMode::List) {
-                if down {
-                    editor.move_down();
-                } else {
-                    editor.move_up();
-                }
-                return true;
-            }
-        }
-
-        if let Some(editor) = self.indicator_editor.as_mut() {
-            if matches!(editor.mode, IndicatorEditorMode::List) {
-                if down {
-                    editor.move_down();
-                } else {
-                    editor.move_up();
-                }
-                return true;
-            }
-        }
-
-        if self.performance_metrics_editor.is_some() {
-            return true;
-        }
-
-        if let Some(editor) = self.text_replacements_editor.as_mut() {
-            if matches!(editor.mode, TextReplacementsEditorMode::List) {
-                if down {
-                    editor.move_down();
-                } else {
-                    editor.move_up();
-                }
-                return true;
-            }
-        }
-
-        if let Some(editor) = self.bar_order_editor.as_mut() {
-            if down {
-                editor.move_down();
-            } else {
-                editor.move_up();
-            }
-            return true;
-        }
-
-        false
-    }
-
     pub fn handle_sub_editor_key(&mut self, key_event: TfKeyEvent) -> bool {
         if let Some(editor) = self.tab_editor.as_mut() {
             match editor.mode {

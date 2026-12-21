@@ -87,19 +87,6 @@ impl ColorPaletteBrowser {
         Self::from_entries(entries)
     }
 
-    /// Legacy constructor - treats all colors as global
-    pub fn new(colors: Vec<PaletteColor>) -> Self {
-        let entries: Vec<PaletteColorEntry> = colors
-            .into_iter()
-            .map(|color| PaletteColorEntry {
-                color,
-                is_global: true,
-            })
-            .collect();
-
-        Self::from_entries(entries)
-    }
-
     /// Create browser from pre-built entries
     fn from_entries(mut entries: Vec<PaletteColorEntry>) -> Self {
         // Sort by category, then by name
@@ -123,12 +110,6 @@ impl ColorPaletteBrowser {
         }
     }
 
-    pub fn set_filter(&mut self, filter: String) {
-        self.filter = filter.to_lowercase();
-        self.selected_index = 0;
-        self.scroll_offset = 0;
-    }
-
     pub fn filtered_entries(&self) -> Vec<&PaletteColorEntry> {
         if self.filter.is_empty() {
             self.entries.iter().collect()
@@ -146,10 +127,6 @@ impl ColorPaletteBrowser {
     /// Legacy method for compatibility
     pub fn filtered_colors(&self) -> Vec<&PaletteColor> {
         self.filtered_entries().iter().map(|e| &e.color).collect()
-    }
-
-    pub fn get_colors(&self) -> Vec<&PaletteColor> {
-        self.entries.iter().map(|e| &e.color).collect()
     }
 
     /// Get the is_global status of the currently selected color
@@ -172,25 +149,6 @@ impl ColorPaletteBrowser {
             self.selected_index += 1;
             self.adjust_scroll();
         }
-    }
-
-    pub fn page_up(&mut self) {
-        if self.selected_index >= 10 {
-            self.selected_index -= 10;
-        } else {
-            self.selected_index = 0;
-        }
-        self.adjust_scroll();
-    }
-
-    pub fn page_down(&mut self) {
-        let filtered = self.filtered_colors();
-        if self.selected_index + 10 < filtered.len() {
-            self.selected_index += 10;
-        } else if !filtered.is_empty() {
-            self.selected_index = filtered.len() - 1;
-        }
-        self.adjust_scroll();
     }
 
     fn adjust_scroll(&mut self) {
@@ -723,23 +681,6 @@ impl ColorPaletteBrowser {
         parse_color_to_ratatui(input)
     }
 
-    /// Move to next page (alias for page_down)
-    pub fn next_page(&mut self) {
-        if self.entries.is_empty() {
-            return;
-        }
-        let max_index = self.entries.len() - 1;
-        self.selected_index = (self.selected_index + 10).min(max_index);
-    }
-
-    /// Move to previous page (alias for page_up)
-    pub fn previous_page(&mut self) {
-        if self.entries.is_empty() {
-            return;
-        }
-        self.selected_index = self.selected_index.saturating_sub(10);
-    }
-
     /// Update the list of color palette entries with source tracking
     pub fn update_items_with_source(
         &mut self,
@@ -786,7 +727,7 @@ impl ColorPaletteBrowser {
 }
 
 // Trait implementations for ColorPaletteBrowser
-use super::widget_traits::{Navigable, Selectable};
+use super::widget_traits::Navigable;
 
 impl Navigable for ColorPaletteBrowser {
     fn navigate_up(&mut self) {
@@ -795,30 +736,5 @@ impl Navigable for ColorPaletteBrowser {
 
     fn navigate_down(&mut self) {
         self.navigate_down();
-    }
-
-    fn page_up(&mut self) {
-        self.page_up();
-    }
-
-    fn page_down(&mut self) {
-        self.page_down();
-    }
-}
-
-impl Selectable for ColorPaletteBrowser {
-    fn get_selected(&self) -> Option<String> {
-        self.get_selected()
-    }
-
-    fn delete_selected(&mut self) -> Option<String> {
-        let name = self.get_selected()?;
-        self.entries.retain(|e| e.color.name != name);
-        let filtered = self.filtered_entries();
-        if self.selected_index >= filtered.len() && self.selected_index > 0 {
-            self.selected_index = filtered.len() - 1;
-        }
-        self.adjust_scroll();
-        Some(name)
     }
 }

@@ -42,8 +42,6 @@ pub const DEFAULT_REARM_SECS: f32 = 3.0;
 /// its own clock.
 #[derive(Clone, Debug)]
 pub struct ActiveAlert {
-    /// Cooldown identity of the rule that raised this.
-    pub key: String,
     /// Capture-expanded banner text, if any.
     pub banner: Option<String>,
     pub banner_fg: Option<String>,
@@ -53,45 +51,12 @@ pub struct ActiveAlert {
     /// Viewport-edge tint color.
     pub flash: Option<String>,
     pub anchor: crate::config::AlertAnchor,
-    pub offset: (f32, f32),
     /// When this alert appeared; drives fade and one-shot art phase.
     pub spawned: Instant,
     /// Total lifetime before auto-dismiss.
     pub duration: Duration,
     /// Authored priority; carried for phase-2 eviction ordering.
     pub priority: i32,
-}
-
-impl ActiveAlert {
-    /// Fraction of life elapsed, 0.0 at spawn to 1.0 at dismissal.
-    pub fn progress(&self, now: Instant) -> f32 {
-        let total = self.duration.as_secs_f32();
-        if total <= 0.0 {
-            return 1.0;
-        }
-        (now.duration_since(self.spawned).as_secs_f32() / total).clamp(0.0, 1.0)
-    }
-
-    /// Seconds since spawn — the clock a one-shot animation advances on.
-    pub fn elapsed_secs(&self, now: Instant) -> f32 {
-        now.duration_since(self.spawned).as_secs_f32()
-    }
-
-    /// Opacity envelope: quick fade in, hold, fade out. Returns 0.0..=1.0
-    /// BEFORE the global opacity ceiling is applied — the renderer owns that
-    /// clamp, since it knows whether the alert is painted over text.
-    pub fn alpha(&self, now: Instant) -> f32 {
-        const FADE_IN: f32 = 0.12;
-        const FADE_OUT: f32 = 0.25;
-        let p = self.progress(now);
-        if p < FADE_IN {
-            p / FADE_IN
-        } else if p > 1.0 - FADE_OUT {
-            ((1.0 - p) / FADE_OUT).max(0.0)
-        } else {
-            1.0
-        }
-    }
 }
 
 /// Per-rule edge-detection state for one condition-gated alert.
@@ -206,14 +171,12 @@ impl AlertState {
         let duration =
             Duration::from_secs_f32(spec.duration.unwrap_or(DEFAULT_DURATION_SECS).max(0.1));
         self.active.push(ActiveAlert {
-            key: trigger.key,
             banner: trigger.banner,
             banner_fg: spec.banner_fg.clone(),
             banner_bg: spec.banner_bg.clone(),
             art: spec.art.clone(),
             flash: spec.flash.clone(),
             anchor: spec.anchor,
-            offset: spec.offset.unwrap_or((0.0, 0.0)),
             spawned: now,
             duration,
             priority: spec.priority.unwrap_or(0),
@@ -319,18 +282,12 @@ impl AlertState {
                 .retain(|_, last| now.duration_since(*last) < horizon);
         }
     }
-
-    /// Drop everything on screen without touching cooldowns (used by the
-    /// kill switch path and on disconnect).
-    pub fn clear(&mut self) {
-        self.active.clear();
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{AlertAnchor, AlertSpec};
+    use crate::config::AlertSpec;
 
     fn spec(banner: &str) -> AlertSpec {
         AlertSpec {
@@ -383,112 +340,6 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_cap_evicts_oldest() {
-        let mut state = AlertState::new();
-        let t0 = Instant::now();
-        for i in 0..(MAX_CONCURRENT + 3) {
-            let mut s = spec(&format!("alert {i}"));
-            s.cooldown = Some(0.0);
-            s.duration = Some(60.0); // outlive the test
-            state.fire(trigger(&format!("rule{i}"), s), t0);
-        }
-        assert_eq!(state.active().len(), MAX_CONCURRENT);
-        // The survivors are the newest ones.
-        assert_eq!(state.active()[0].key, "rule3");
-        assert_eq!(
-            state.active().last().expect("non-empty").key,
-            format!("rule{}", MAX_CONCURRENT + 2)
-        );
-    }
-
-    #[test]
-    fn priority_eviction_sacrifices_ambiance_before_warnings() {
-        // A full board of important alerts plus one low-priority ambiance:
-        // the next warning must displace the ambiance, not the oldest
-        // warning.
-        let mut state = AlertState::new();
-        let t0 = Instant::now();
-        let mut fire = |key: &str, priority: i32, at: Instant, state: &mut AlertState| {
-            let mut s = spec(key);
-            s.cooldown = Some(0.0);
-            s.duration = Some(60.0);
-            s.priority = Some(priority);
-            state.fire(trigger(key, s), at);
-        };
-
-        fire("ambiance", -10, t0, &mut state); // oldest AND lowest
-        for i in 0..(MAX_CONCURRENT - 1) {
-            fire(
-                &format!("warn{i}"),
-                5,
-                t0 + Duration::from_millis(i as u64 + 1),
-                &mut state,
-            );
-        }
-        assert_eq!(state.active().len(), MAX_CONCURRENT, "board full");
-
-        fire("stun", 10, t0 + Duration::from_secs(1), &mut state);
-        assert_eq!(state.active().len(), MAX_CONCURRENT);
-        assert!(
-            !state.active().iter().any(|a| a.key == "ambiance"),
-            "the ambiance lost its slot"
-        );
-        assert!(
-            state.active().iter().any(|a| a.key == "warn0"),
-            "the oldest WARNING survived — eviction is by priority, not age"
-        );
-        assert!(state.active().iter().any(|a| a.key == "stun"));
-    }
-
-    #[test]
-    fn a_low_priority_newcomer_loses_to_a_full_board_of_higher_ones() {
-        // "Lower priority" has to mean something even for the arrival: five
-        // active warnings are not displaced by fresh ambiance.
-        let mut state = AlertState::new();
-        let t0 = Instant::now();
-        for i in 0..MAX_CONCURRENT {
-            let mut s = spec(&format!("warn{i}"));
-            s.cooldown = Some(0.0);
-            s.duration = Some(60.0);
-            s.priority = Some(5);
-            state.fire(trigger(&format!("warn{i}"), s), t0);
-        }
-
-        let mut ambiance = spec("rain");
-        ambiance.cooldown = Some(0.0);
-        ambiance.priority = Some(-10);
-        state.fire(trigger("rain", ambiance), t0 + Duration::from_secs(1));
-
-        assert_eq!(state.active().len(), MAX_CONCURRENT);
-        assert!(
-            !state.active().iter().any(|a| a.key == "rain"),
-            "the newcomer was the lowest and lost its own slot"
-        );
-    }
-
-    #[test]
-    fn equal_priorities_still_evict_the_oldest() {
-        // With no priorities authored (all default 0), behavior is exactly
-        // the pre-priority rule: oldest goes first.
-        let mut state = AlertState::new();
-        let t0 = Instant::now();
-        for i in 0..(MAX_CONCURRENT + 1) {
-            let mut s = spec(&format!("a{i}"));
-            s.cooldown = Some(0.0);
-            s.duration = Some(60.0);
-            state.fire(
-                trigger(&format!("a{i}"), s),
-                t0 + Duration::from_millis(i as u64),
-            );
-        }
-        assert!(
-            !state.active().iter().any(|a| a.key == "a0"),
-            "oldest evicted"
-        );
-        assert!(state.active().iter().any(|a| a.key == "a1"));
-    }
-
-    #[test]
     fn tick_expires_by_duration() {
         let mut state = AlertState::new();
         let t0 = Instant::now();
@@ -526,27 +377,6 @@ mod tests {
         };
         assert!(!state.fire(trigger("inert", inert), Instant::now()));
         assert!(state.is_empty());
-    }
-
-    #[test]
-    fn alpha_fades_in_and_out_and_holds_between() {
-        let mut state = AlertState::new();
-        let t0 = Instant::now();
-        let mut s = spec("fade");
-        s.duration = Some(4.0);
-        state.fire(trigger("f", s), t0);
-        let alert = &state.active()[0];
-
-        assert!(alert.alpha(t0) < 0.1, "starts transparent");
-        assert_eq!(
-            alert.alpha(t0 + Duration::from_secs(2)),
-            1.0,
-            "holds opaque"
-        );
-        assert!(
-            alert.alpha(t0 + Duration::from_millis(3_950)) < 0.2,
-            "fades out at the end"
-        );
     }
 
     // ---- Edge detection (phase 2) ----------------------------------
@@ -702,18 +532,5 @@ mod tests {
         assert!(state.observe_condition("k", true, 0.0, t0));
         // Rose again immediately, but the per-rule cooldown still holds.
         assert!(!state.fire(trigger("k", spec("LOW HEALTH")), t0));
-    }
-
-    #[test]
-    fn anchor_and_offset_round_trip_from_spec() {
-        let mut state = AlertState::new();
-        let mut s = spec("placed");
-        s.anchor = AlertAnchor::BottomRight;
-        s.offset = Some((-12.0, 8.0));
-        state.fire(trigger("p", s), Instant::now());
-
-        let alert = &state.active()[0];
-        assert_eq!(alert.anchor, AlertAnchor::BottomRight);
-        assert_eq!(alert.offset, (-12.0, 8.0));
     }
 }

@@ -322,10 +322,6 @@ pub enum Cond {
     RoomHasObject(String),
     /// Home-town citizenship matches (case-insensitive).
     Citizenship(String),
-    /// Profession matches (case-insensitive).
-    Profession(String),
-    /// Society membership matches (case-insensitive).
-    Society(String),
     /// Negation, so a recognizer can express "unless X" without every
     /// condition needing an inverted twin.
     Not(Box<Cond>),

@@ -32,7 +32,6 @@ pub enum HighlightBrowserMouseAction {
 #[derive(Clone)]
 pub struct HighlightEntry {
     pub name: String,
-    pub pattern: String,
     pub category: Option<String>,
     pub fg: Option<String>,
     pub bg: Option<String>,
@@ -86,16 +85,6 @@ impl HighlightBrowser {
         Self::from_entries(entries)
     }
 
-    /// Legacy constructor - treats all highlights as global (merged)
-    pub fn new(highlights: &HashMap<String, crate::config::HighlightPattern>) -> Self {
-        let entries: Vec<HighlightEntry> = highlights
-            .iter()
-            .map(|(name, pattern)| Self::pattern_to_entry(name, pattern, true))
-            .collect();
-
-        Self::from_entries(entries)
-    }
-
     /// Convert a HighlightPattern to a HighlightEntry
     fn pattern_to_entry(
         name: &str,
@@ -104,7 +93,6 @@ impl HighlightBrowser {
     ) -> HighlightEntry {
         HighlightEntry {
             name: name.to_string(),
-            pattern: pattern.pattern.clone(),
             category: pattern.category.clone(),
             fg: pattern.fg.clone(),
             bg: pattern.bg.clone(),
@@ -144,12 +132,6 @@ impl HighlightBrowser {
         }
     }
 
-    pub fn set_category_filter(&mut self, category: Option<String>) {
-        self.category_filter = category;
-        self.selected_index = 0;
-        self.scroll_offset = 0;
-    }
-
     fn filtered_entries(&self) -> Vec<&HighlightEntry> {
         if let Some(ref filter) = self.category_filter {
             self.entries
@@ -175,25 +157,6 @@ impl HighlightBrowser {
             self.selected_index += 1;
             self.adjust_scroll();
         }
-    }
-
-    pub fn page_up(&mut self) {
-        if self.selected_index >= 10 {
-            self.selected_index -= 10;
-        } else {
-            self.selected_index = 0;
-        }
-        self.adjust_scroll();
-    }
-
-    pub fn page_down(&mut self) {
-        let filtered = self.filtered_entries();
-        if self.selected_index + 10 < filtered.len() {
-            self.selected_index += 10;
-        } else if !filtered.is_empty() {
-            self.selected_index = filtered.len() - 1;
-        }
-        self.adjust_scroll();
     }
 
     fn adjust_scroll(&mut self) {
@@ -754,16 +717,6 @@ impl HighlightBrowser {
         super::colors::parse_color_to_ratatui(hex)
     }
 
-    /// Move to next page (alias for page_down)
-    pub fn next_page(&mut self) {
-        self.page_down();
-    }
-
-    /// Move to previous page (alias for page_up)
-    pub fn previous_page(&mut self) {
-        self.page_up();
-    }
-
     /// Update the list of highlight entries with source tracking for [G]/[C] indicators
     pub fn update_items_with_source(
         &mut self,
@@ -811,7 +764,7 @@ impl HighlightBrowser {
 }
 
 // Trait implementations for HighlightBrowser
-use super::widget_traits::{Navigable, Selectable};
+use super::widget_traits::Navigable;
 
 impl Navigable for HighlightBrowser {
     fn navigate_up(&mut self) {
@@ -820,36 +773,5 @@ impl Navigable for HighlightBrowser {
 
     fn navigate_down(&mut self) {
         self.navigate_down();
-    }
-
-    fn page_up(&mut self) {
-        self.page_up();
-    }
-
-    fn page_down(&mut self) {
-        self.page_down();
-    }
-}
-
-impl Selectable for HighlightBrowser {
-    fn get_selected(&self) -> Option<String> {
-        self.get_selected()
-    }
-
-    fn delete_selected(&mut self) -> Option<String> {
-        // Get the selected item name before deleting
-        let name = self.get_selected()?;
-
-        // Remove from entries list
-        self.entries.retain(|e| e.name != name);
-
-        // Adjust selection if needed
-        let filtered = self.filtered_entries();
-        if self.selected_index >= filtered.len() && self.selected_index > 0 {
-            self.selected_index = filtered.len() - 1;
-        }
-        self.adjust_scroll();
-
-        Some(name)
     }
 }

@@ -78,11 +78,6 @@ impl AppCore {
                     }
                 },
             },
-            // Stash the catalog for the GUI Assets panel to read; no core
-            // side effect (the panel renders it and drives install/update).
-            Effect::Catalog(entries) => {
-                self.jinx_catalog = Some(entries);
-            }
         }
     }
 }

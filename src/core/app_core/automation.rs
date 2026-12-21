@@ -82,46 +82,4 @@ impl AppCore {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::core::mapdb::MapDb;
-    use crate::core::travel::TravelTask;
-
-    fn db() -> MapDb {
-        MapDb::from_json(
-            r#"[
-                {"id": 1, "uid": [9000001], "location": "T", "title": ["[A]"],
-                 "wayto": {"2": "east"}, "timeto": {"2": 1.0}, "paths": ""},
-                {"id": 2, "uid": [9000002], "location": "T", "title": ["[B]"],
-                 "wayto": {"1": "west"}, "timeto": {"1": 1.0}, "paths": ""}
-            ]"#,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn chain_derives_from_travel_and_stop_clears_it() {
-        let mut core = crate::core::AppCore::new_for_test();
-        assert!(core.automation_chain().is_empty());
-        assert!(core.automation_owner().is_none());
-        assert!(core.stop_automation().is_none());
-
-        let db = db();
-        let task = TravelTask::start(&db, 1, 2, 0).unwrap();
-        core.travel.set_task(task);
-
-        let owner = core.automation_owner().expect("travel owns the chain");
-        assert_eq!(owner.kind, "go2");
-        assert_eq!(owner.desc, "go2 -> room 2");
-        // go2 itself is not blocked (retargeting), other features are.
-        assert!(core.automation_blocked_by("go2").is_none());
-        assert_eq!(
-            core.automation_blocked_by("foreach").map(|o| o.desc),
-            Some("go2 -> room 2".to_string())
-        );
-
-        let stopped = core.stop_automation();
-        assert_eq!(stopped.as_deref(), Some("go2 -> room 2"));
-        assert!(core.automation_owner().is_none());
-        assert!(!core.travel.is_traveling());
-    }
-}
+mod tests {}

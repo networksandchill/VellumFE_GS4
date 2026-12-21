@@ -16,7 +16,6 @@ pub struct SpellColorEntry {
     pub index: usize, // Index in config.spell_colors
     pub spells: Vec<u32>,
     pub bar_color: String,
-    pub text_color: String,
     pub bg_color: String,
 }
 
@@ -41,10 +40,6 @@ impl SpellColorBrowser {
                 index,
                 spells: sc.spells.clone(),
                 bar_color: sc.bar_color.clone().unwrap_or_else(|| sc.color.clone()),
-                text_color: sc
-                    .text_color
-                    .clone()
-                    .unwrap_or_else(|| "#ffffff".to_string()),
                 bg_color: sc.bg_color.clone().unwrap_or_else(String::new),
             })
             .collect();
@@ -77,22 +72,6 @@ impl SpellColorBrowser {
             if self.selected_index >= self.scroll_offset + visible_rows {
                 self.scroll_offset = self.selected_index - visible_rows + 1;
             }
-        }
-    }
-
-    pub fn page_up(&mut self) {
-        let page_size = 15;
-        self.selected_index = self.selected_index.saturating_sub(page_size);
-        self.scroll_offset = self.scroll_offset.saturating_sub(page_size);
-    }
-
-    pub fn page_down(&mut self) {
-        let page_size = 15;
-        let max_index = self.entries.len().saturating_sub(1);
-        self.selected_index = (self.selected_index + page_size).min(max_index);
-        let visible_rows = 15;
-        if self.selected_index >= self.scroll_offset + visible_rows {
-            self.scroll_offset = self.selected_index - visible_rows + 1;
         }
     }
 
@@ -359,16 +338,6 @@ impl SpellColorBrowser {
         super::colors::parse_color_to_ratatui(hex)
     }
 
-    /// Move to next page (alias for page_down)
-    pub fn next_page(&mut self) {
-        self.page_down();
-    }
-
-    /// Move to previous page (alias for page_up)
-    pub fn previous_page(&mut self) {
-        self.page_up();
-    }
-
     /// Update the list of spell color entries
     pub fn update_items(&mut self, spell_colors: &[SpellColorRange]) {
         self.entries = spell_colors
@@ -378,10 +347,6 @@ impl SpellColorBrowser {
                 index,
                 spells: sc.spells.clone(),
                 bar_color: sc.bar_color.clone().unwrap_or_else(|| sc.color.clone()),
-                text_color: sc
-                    .text_color
-                    .clone()
-                    .unwrap_or_else(|| "#ffffff".to_string()),
                 bg_color: sc.bg_color.clone().unwrap_or_else(String::new),
             })
             .collect();
@@ -395,7 +360,7 @@ impl SpellColorBrowser {
 }
 
 // Trait implementations for SpellColorBrowser
-use super::widget_traits::{Navigable, Selectable};
+use super::widget_traits::Navigable;
 
 impl Navigable for SpellColorBrowser {
     fn navigate_up(&mut self) {
@@ -404,40 +369,5 @@ impl Navigable for SpellColorBrowser {
 
     fn navigate_down(&mut self) {
         self.navigate_down();
-    }
-
-    fn page_up(&mut self) {
-        self.page_up();
-    }
-
-    fn page_down(&mut self) {
-        self.page_down();
-    }
-}
-
-impl Selectable for SpellColorBrowser {
-    fn get_selected(&self) -> Option<String> {
-        if self.selected_index < self.entries.len() {
-            Some(self.entries[self.selected_index].index.to_string())
-        } else {
-            None
-        }
-    }
-
-    fn delete_selected(&mut self) -> Option<String> {
-        if self.selected_index < self.entries.len() {
-            let index = self.entries[self.selected_index].index;
-            self.entries.remove(self.selected_index);
-            if self.selected_index >= self.entries.len() && self.selected_index > 0 {
-                self.selected_index -= 1;
-            }
-            // Adjust scroll manually (no adjust_scroll method)
-            if self.selected_index < self.scroll_offset {
-                self.scroll_offset = self.selected_index;
-            }
-            Some(index.to_string())
-        } else {
-            None
-        }
     }
 }

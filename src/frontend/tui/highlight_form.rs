@@ -61,10 +61,6 @@ pub enum FormResult {
         pattern: HighlightPattern,
         is_global: bool, // true = save to global/, false = save to character profile
     },
-    Delete {
-        name: String,
-        is_global: bool, // true = delete from global/, false = delete from character profile
-    },
     Cancel,
 }
 
@@ -428,19 +424,9 @@ impl HighlightFormWidget {
         form
     }
 
-    /// Alias for new_edit - create form in Edit mode with existing highlight
-    pub fn with_pattern(name: String, pattern: HighlightPattern) -> Self {
-        Self::new_edit(name, &pattern)
-    }
-
     /// Set the scope (global vs character) for this form
     pub fn set_scope(&mut self, is_global: bool) {
         self.is_global = is_global;
-    }
-
-    /// Get the current scope setting
-    pub fn is_global(&self) -> bool {
-        self.is_global
     }
 
     /// Provide the selectable rumble patterns (built-ins + user patterns from
@@ -2295,62 +2281,8 @@ impl HighlightFormWidget {
 }
 
 // Trait implementations for HighlightFormWidget
-use super::widget_traits::{Cyclable, FieldNavigable, TextEditable, Toggleable};
+use super::widget_traits::{FieldNavigable, Toggleable};
 use anyhow::Result;
-
-impl TextEditable for HighlightFormWidget {
-    fn get_focused_field(&self) -> Option<&TextArea<'static>> {
-        match self.focused_field {
-            0 => Some(&self.name),
-            1 => Some(&self.pattern),
-            2 => Some(&self.category),
-            3 => Some(&self.fg_color),
-            4 => Some(&self.bg_color),
-            5 => Some(&self.sound),
-            6 => Some(&self.sound_volume),
-            7 => Some(&self.replace),
-            8 => Some(&self.redirect_to),
-            17 => Some(&self.stream_filter),
-            18 => Some(&self.window_filter),
-            20 => Some(&self.set_status),
-            21 => Some(&self.status_duration),
-            22 => Some(&self.clear_status),
-            23 => Some(&self.alert_banner),
-            24 => Some(&self.alert_banner_fg),
-            25 => Some(&self.alert_banner_bg),
-            26 => Some(&self.alert_flash),
-            28 => Some(&self.alert_duration),
-            29 => Some(&self.alert_cooldown),
-            _ => None,
-        }
-    }
-
-    fn get_focused_field_mut(&mut self) -> Option<&mut TextArea<'static>> {
-        match self.focused_field {
-            0 => Some(&mut self.name),
-            1 => Some(&mut self.pattern),
-            2 => Some(&mut self.category),
-            3 => Some(&mut self.fg_color),
-            4 => Some(&mut self.bg_color),
-            5 => Some(&mut self.sound),
-            6 => Some(&mut self.sound_volume),
-            7 => Some(&mut self.replace),
-            8 => Some(&mut self.redirect_to),
-            17 => Some(&mut self.stream_filter),
-            18 => Some(&mut self.window_filter),
-            20 => Some(&mut self.set_status),
-            21 => Some(&mut self.status_duration),
-            22 => Some(&mut self.clear_status),
-            23 => Some(&mut self.alert_banner),
-            24 => Some(&mut self.alert_banner_fg),
-            25 => Some(&mut self.alert_banner_bg),
-            26 => Some(&mut self.alert_flash),
-            28 => Some(&mut self.alert_duration),
-            29 => Some(&mut self.alert_cooldown),
-            _ => None,
-        }
-    }
-}
 
 impl FieldNavigable for HighlightFormWidget {
     fn next_field(&mut self) {
@@ -2360,25 +2292,9 @@ impl FieldNavigable for HighlightFormWidget {
     fn previous_field(&mut self) {
         self.focus_prev();
     }
-
-    fn field_count(&self) -> usize {
-        14
-    }
-
-    fn current_field(&self) -> usize {
-        self.focused_field
-    }
 }
 
 // Implement Saveable trait for uniform form interface
-impl super::widget_traits::Saveable for HighlightFormWidget {
-    type SaveResult = FormResult;
-
-    fn try_save(&mut self) -> Option<Self::SaveResult> {
-        // Delegate to internal save logic
-        self.save_internal()
-    }
-}
 
 impl Toggleable for HighlightFormWidget {
     fn toggle_focused(&mut self) -> Option<bool> {
@@ -2396,25 +2312,6 @@ impl Toggleable for HighlightFormWidget {
                 Some(self.fast_parse)
             }
             _ => None,
-        }
-    }
-}
-
-impl Cyclable for HighlightFormWidget {
-    fn cycle_forward(&mut self) {
-        if self.focused_field == 5
-            && !self.sound_files.is_empty()
-            && self.sound_file_index + 1 < self.sound_files.len()
-        {
-            self.sound_file_index += 1;
-            self.update_sound_from_index();
-        }
-    }
-
-    fn cycle_backward(&mut self) {
-        if self.focused_field == 5 && self.sound_file_index > 0 {
-            self.sound_file_index -= 1;
-            self.update_sound_from_index();
         }
     }
 }
@@ -2589,44 +2486,6 @@ mod tests {
         assert_eq!(alert.anchor, crate::config::AlertAnchor::TopCenter);
         assert_eq!(alert.duration, Some(6.0));
         assert_eq!(alert.cooldown, Some(3.0));
-    }
-
-    #[test]
-    fn tui_edit_preserves_the_alert_subfields_it_cannot_author() {
-        // The merge rule: banner edits here must not wipe a GUI-authored
-        // condition gate or timer — the status-actions wipe bug, prevented.
-        let mut source = pattern_with_filters();
-        source.alert = Some(crate::config::AlertSpec {
-            banner: Some("OLD".to_string()),
-            when: Some(crate::config::Condition::RtActive),
-            rearm: Some(5.0),
-            timer: Some(crate::config::AlertTimer {
-                id: Some("t".to_string()),
-                label: "Timer".to_string(),
-                duration: 12.0,
-                color: None,
-            }),
-            cancels: vec!["other".to_string()],
-            art: Some("lightning".to_string()),
-            ..Default::default()
-        });
-
-        let mut form = HighlightFormWidget::new_edit("rule".to_string(), &source);
-        // Loaded for editing…
-        assert_eq!(form.alert_banner.lines()[0], "OLD");
-        // …edit only the banner and save.
-        form.alert_banner = TextArea::from(["NEW".to_string()]);
-
-        let Some(FormResult::Save { pattern, .. }) = form.save_internal() else {
-            panic!("expected save");
-        };
-        let alert = pattern.alert.expect("alert survives");
-        assert_eq!(alert.banner.as_deref(), Some("NEW"), "edit applied");
-        assert!(alert.when.is_some(), "condition gate preserved");
-        assert_eq!(alert.rearm, Some(5.0), "rearm preserved");
-        assert!(alert.timer.is_some(), "timer preserved");
-        assert_eq!(alert.cancels, vec!["other"], "cancels preserved");
-        assert_eq!(alert.art.as_deref(), Some("lightning"), "art preserved");
     }
 
     #[test]

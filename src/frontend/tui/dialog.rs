@@ -13,9 +13,9 @@ use ratatui::{
 /// Hit-test area for a dialog row - mirrors DialogRow structure for accurate click detection
 pub enum DialogRowArea {
     /// Display label row (no interaction)
-    DisplayLabel { area: Rect },
+    DisplayLabel {},
     /// Progress bar row (no interaction)
-    ProgressBar { area: Rect },
+    ProgressBar {},
     /// Field + button on same row - separate hit areas for each
     FieldWithButton {
         field_area: Rect,
@@ -463,12 +463,6 @@ pub fn compute_dialog_layout(screen: Rect, dialog: &DialogState) -> DialogLayout
         for _ in &dialog.display_labels {
             if current_y < y.saturating_add(height.saturating_sub(1)) {
                 row_areas.push(DialogRowArea::DisplayLabel {
-                    area: Rect {
-                        x: inner_x,
-                        y: current_y,
-                        width: inner_width,
-                        height: 1,
-                    },
                 });
                 current_y += 1;
             }
@@ -577,12 +571,6 @@ pub fn compute_dialog_layout(screen: Rect, dialog: &DialogState) -> DialogLayout
     for _ in &dialog.display_labels {
         if current_y < y.saturating_add(height.saturating_sub(1)) {
             row_areas.push(DialogRowArea::DisplayLabel {
-                area: Rect {
-                    x: inner_x,
-                    y: current_y,
-                    width: inner_width,
-                    height: 1,
-                },
             });
             current_y += 1;
         }
@@ -592,12 +580,6 @@ pub fn compute_dialog_layout(screen: Rect, dialog: &DialogState) -> DialogLayout
     for _ in &dialog.progress_bars {
         if current_y < y.saturating_add(height.saturating_sub(1)) {
             row_areas.push(DialogRowArea::ProgressBar {
-                area: Rect {
-                    x: inner_x,
-                    y: current_y,
-                    width: inner_width,
-                    height: 1,
-                },
             });
             current_y += 1;
         }

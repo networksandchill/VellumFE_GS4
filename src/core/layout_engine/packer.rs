@@ -1437,7 +1437,7 @@ fn merge_cluster_members(
     }
 
     let mut occupied: HashSet<Cell> = HashSet::new();
-    let mut place = |idx: usize, off: Cell, occupied: &mut HashSet<Cell>| {
+    let place = |idx: usize, off: Cell, occupied: &mut HashSet<Cell>| {
         for p in groups[idx].positions.values() {
             occupied.insert(Cell {
                 x: p.x + off.x,

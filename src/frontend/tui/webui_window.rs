@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn waiting_state_when_no_tree() {
-        let content = WebUiPanelContent::new("demo/main", "Demo");
+        let content = WebUiPanelContent::new("Demo");
         let out = text_of(&render_lines(&content));
         assert!(out.contains("Demo"));
         assert!(out.contains("waiting"));
@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn renders_header_text_and_button() {
-        let mut content = WebUiPanelContent::new("demo/main", "Demo");
+        let mut content = WebUiPanelContent::new("Demo");
         let mut page = node("page");
         let mut header = node("header");
         header.text = Some("Status".into());
@@ -365,7 +365,7 @@ mod tests {
 
     #[test]
     fn renders_table_aligned() {
-        let mut content = WebUiPanelContent::new("demo/main", "Demo");
+        let mut content = WebUiPanelContent::new("Demo");
         let mut table = node("table");
         table.headings = Some(vec!["Name".into(), "HP".into()]);
         table.rows = Some(vec![
@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn renders_checkbox_and_input_state() {
-        let mut content = WebUiPanelContent::new("demo/main", "Demo");
+        let mut content = WebUiPanelContent::new("Demo");
         let mut page = node("page");
         let mut cb = node("checkbox");
         cb.label = Some("Enabled".into());
@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn password_input_is_masked() {
-        let mut content = WebUiPanelContent::new("demo/main", "Demo");
+        let mut content = WebUiPanelContent::new("Demo");
         let mut input = node("password_input");
         input.label = Some("Pass".into());
         input.value = Some(serde_json::Value::String("secret".into()));
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn unknown_node_still_renders_children() {
-        let mut content = WebUiPanelContent::new("demo/main", "Demo");
+        let mut content = WebUiPanelContent::new("Demo");
         let mut weird = node("some_future_widget");
         let mut text = node("text");
         text.text = Some("inner".into());

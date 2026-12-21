@@ -287,12 +287,6 @@ impl Config {
         Ok(Self::global_dir()?.join("config.toml"))
     }
 
-    /// Get path to debug log for a character
-    /// Returns: ~/.vellum-fe/{character}/debug.log
-    pub fn get_log_path(character: Option<&str>) -> Result<PathBuf> {
-        Ok(Self::profile_dir(character)?.join("debug.log"))
-    }
-
     /// Get path to command history for a character
     /// Returns: ~/.vellum-fe/{character}/history.txt
     pub fn history_path(character: Option<&str>) -> Result<PathBuf> {

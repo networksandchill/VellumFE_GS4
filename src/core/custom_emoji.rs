@@ -34,17 +34,6 @@ pub enum EmojiFormat {
 }
 
 impl EmojiFormat {
-    /// May this format carry animation frames? GIF/APNG/WebP can all be
-    /// animated (Discord serves animated custom emoji as WebP). Whether a given
-    /// file actually animates is decided at decode time by the frame count; the
-    /// GUI renderer doesn't gate on this, so it's an advisory/coverage hint.
-    pub fn is_animated(self) -> bool {
-        matches!(
-            self,
-            EmojiFormat::Apng | EmojiFormat::Gif | EmojiFormat::Webp
-        )
-    }
-
     /// MIME type for the web endpoint's Content-Type header.
     pub fn mime(self) -> &'static str {
         match self {
@@ -97,10 +86,6 @@ impl CustomEmojiRegistry {
     /// Number of installed custom emoji.
     pub fn len(&self) -> usize {
         self.by_name.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.by_name.is_empty()
     }
 
     /// All installed emoji, unordered.
@@ -317,30 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn animated_png_detected_by_actl_before_idat() {
-        let tmp = std::env::temp_dir().join(format!("vellum_emoji_apng_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-
-        // acTL before IDAT => animated.
-        write_file(
-            &tmp,
-            "wave.png",
-            &[PNG_SIG, b"....acTL....IDAT...."].concat(),
-        );
-        // IDAT with no acTL => static.
-        write_file(&tmp, "still.png", &[PNG_SIG, b"....IDAT...."].concat());
-
-        let reg = CustomEmojiRegistry::scan_dir(&tmp);
-        assert_eq!(reg.get("wave").unwrap().format, EmojiFormat::Apng);
-        assert!(reg.get("wave").unwrap().format.is_animated());
-        assert_eq!(reg.get("still").unwrap().format, EmojiFormat::Png);
-        assert!(!reg.get("still").unwrap().format.is_animated());
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
     fn rejects_names_that_are_not_valid_shortcodes() {
         let tmp =
             std::env::temp_dir().join(format!("vellum_emoji_badnames_{}", std::process::id()));
@@ -356,12 +317,5 @@ mod tests {
         assert_eq!(reg.len(), 1);
 
         let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn missing_dir_yields_empty_registry() {
-        let reg =
-            CustomEmojiRegistry::scan_dir(Path::new("/definitely/not/a/real/emoji/dir/xyzzy"));
-        assert!(reg.is_empty());
     }
 }

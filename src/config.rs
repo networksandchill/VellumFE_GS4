@@ -42,65 +42,58 @@ mod window_def;
 mod window_registry;
 pub mod wrayth_import;
 
-pub use alertpacks::{
-    pack_hash, AlertPack, AlertPackApprovals, AlertPackScope, RoomScope, SCOPE_KEY,
-};
+pub use alertpacks::{AlertPack, AlertPackApprovals, RoomScope};
 pub use colors::{
-    ColorConfig, HarmonyRecipe, PaletteColor, PresetColor, PromptColor, SpellColorRange,
-    SpellColorStyle, UiColors,
+    ColorConfig, HarmonyRecipe, PaletteColor, SpellColorRange, SpellColorStyle, UiColors,
 };
 pub use conditions::{
-    Cmp, Condition, EffectCategory, HandSlot, NameMatch, VitalKind, VitalUnit, INJURY_AREAS,
+    Condition, EffectCategory, HandSlot, NameMatch, VitalKind, VitalUnit, INJURY_AREAS,
 };
 pub use highlights::{
-    highlight_web_fields, AlertAnchor, AlertSpec, AlertTimer, EventAction, EventPattern,
-    HighlightPattern, RedirectMode,
+    highlight_web_fields, AlertAnchor, AlertSpec, EventAction, EventPattern, HighlightPattern,
+    RedirectMode,
 };
 pub use hotbars::{
-    GradientDir, HotbarButton, HotbarButtonState, HotbarCountdownSource, HotbarDef, HotbarIcon,
-    HotbarStyle, HotbarsConfig, IconMode,
+    HotbarButton, HotbarCountdownSource, HotbarDef, HotbarIcon, HotbarStyle, HotbarsConfig,
+    IconMode,
 };
 pub use keybinds::{
-    canonicalize_keypad_bind, keyboard_dead_action_reason, parse_key_string,
-    reserved_combo_conflict, touch_wheel_action_catalog, validate_wheel_spans, AppKeybinds,
-    ControllerBindKey, KeyAction, KeyBindAction, MacroAction, MenuKeybindField, MenuKeybinds,
-    RumbleConfig, RumblePattern, TuningConfig, WheelMeta, WheelSlice, WheelSpanIssue,
-    CONTROLLER_BUTTON_ORDER, TOUCH_WHEEL_CLIENT_ACTIONS, TOUCH_WHEEL_KEY, WHEEL_MIN_SPAN_DEG,
+    keyboard_dead_action_reason, parse_key_string, reserved_combo_conflict,
+    touch_wheel_action_catalog, validate_wheel_spans, AppKeybinds, KeyAction, KeyBindAction,
+    MacroAction, MenuKeybinds, RumbleConfig, TuningConfig, WheelMeta, WheelSlice, TOUCH_WHEEL_KEY,
 };
 pub use layout::{ContentAlign, Layout, LayoutConfig};
-pub use macros::{MacroButton, MacroGroup, MacroOption, MacrosConfig};
+pub use macros::{MacroButton, MacroOption, MacrosConfig};
 #[cfg(test)]
 pub use paths::VELLUM_FE_DIR_TEST_LOCK;
-pub use paths::{is_valid_layout_name, write_atomic, DialogPosition, SavedDialogPositions};
-pub use presets::{IndicatorTemplateEntry, IndicatorTemplateStore, StatusIconState};
+pub use paths::{write_atomic, DialogPosition, SavedDialogPositions};
+pub use presets::{IndicatorTemplateEntry, IndicatorTemplateStore};
 pub use settings::{
     ConnectionConfig, FocusConfig, GameArtSettings, Go2Config, HighlightsConfig, LoggingConfig,
-    MapConfig, RoomImagesSettings, SorterConfig, SorterRule, SoundConfig, StreamRoute,
-    StreamsConfig, TargetListConfig, TtsConfig, TtsSubstitution, UiConfig, WebConfig,
+    MapConfig, RoomImagesSettings, SorterConfig, SoundConfig, StreamRoute, StreamsConfig,
+    TargetListConfig, TtsConfig, UiConfig, WebConfig,
 };
 pub use widgets::ResizeIntent;
 pub use widgets::{
     apply_compiled_text_replacements, compile_text_replacements, default_minivitals_bar_order,
-    ActiveEffectsWidgetData, BestiaryViewWidgetData, BetrayerWidgetData, BorderSides, CardRow,
+    ActiveEffectsWidgetData, BestiaryViewWidgetData, BetrayerWidgetData, BorderSides,
     CommandInputWidgetData, CompassWidgetData, CompiledTextReplacement, ContainerWidgetData,
     ContainersWidgetData, CountdownWidgetData, CreatureFieldWidgetData, DashboardIndicatorDef,
     DashboardLayout, DashboardWidgetData, DialogPanelWidgetData, EncumbranceWidgetData,
-    ExperienceWidgetData, GS4ExperienceWidgetData, HandIconState, HandWidgetData,
-    HotkeybarWidgetData, IndicatorWidgetData, InjuryDollWidgetData, InventoryWidgetData,
-    ItemsWidgetData, MapWidgetData, MiniVitalsWidgetData, MissingSpellsWidgetData,
-    MultiAccountWidgetData, PerceptionWidgetData, PerformanceWidgetData, PlayersWidgetData,
-    ProgressWidgetData, QuickbarDefinition, QuickbarEntryConfig, QuickbarWidgetData,
-    QuickbarsConfig, RoomWidgetData, SortDirection, SpacerWidgetData, SpellsWidgetData,
-    TabbedTextTab, TabbedTextWidgetData, TargetsWidgetData, TextReplacement, TextWidgetData,
-    TuiPlacement, WebUiWidgetData, WindowBase, WindowBinding, WindowVisibility,
-    DEFAULT_INJURY_PALETTE,
+    ExperienceWidgetData, GS4ExperienceWidgetData, HandWidgetData, HotkeybarWidgetData,
+    IndicatorWidgetData, InjuryDollWidgetData, InventoryWidgetData, ItemsWidgetData, MapWidgetData,
+    MiniVitalsWidgetData, MissingSpellsWidgetData, MultiAccountWidgetData, PerceptionWidgetData,
+    PerformanceWidgetData, PlayersWidgetData, ProgressWidgetData, QuickbarDefinition,
+    QuickbarEntryConfig, QuickbarWidgetData, QuickbarsConfig, RoomWidgetData, SortDirection,
+    SpacerWidgetData, SpellsWidgetData, TabbedTextTab, TabbedTextWidgetData, TargetsWidgetData,
+    TextReplacement, TextWidgetData, TuiPlacement, WebUiWidgetData, WindowBase, WindowBinding,
+    WindowVisibility, DEFAULT_INJURY_PALETTE,
 };
 pub use window_def::WindowDef;
-pub use window_registry::{RegistryBinding, WindowRegistry};
+pub use window_registry::WindowRegistry;
 
 // Embed default configuration files at compile time
 // Files are under defaults/globals/ to mirror the user's ~/.vellum-fe/global/ structure
-const DEFAULT_CONFIG: &str = include_str!("../defaults/globals/config.toml");
 const DEFAULT_COLORS: &str = include_str!("../defaults/globals/colors.toml");
 const DEFAULT_HIGHLIGHTS: &str = include_str!("../defaults/globals/highlights.toml");
 const DEFAULT_KEYBINDS: &str = include_str!("../defaults/globals/keybinds.toml");
@@ -376,17 +369,6 @@ pub struct Config {
     pub macros: MacrosConfig, // Macro buttons for the web frontend
     #[serde(skip)] // Phone-edited overlay, persisted to macros-local.toml
     pub macros_local: MacrosConfig,
-}
-
-/// Deserialize an optional string, treating "" as None. The sparse save
-/// writes an empty string to record a deliberately cleared Option, since
-/// TOML cannot express null and an omitted key means "inherit".
-fn empty_string_as_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::Deserialize;
-    Ok(Option::<String>::deserialize(deserializer)?.filter(|s| !s.is_empty()))
 }
 
 fn default_title_position() -> String {

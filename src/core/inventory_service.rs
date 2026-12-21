@@ -38,8 +38,6 @@ const MAX_RESTARTS: u32 = 2;
 /// One outstanding request (initial or continuation).
 #[derive(Debug, Clone)]
 struct InFlight {
-    /// Cursor this request asked for; None = the initial load request.
-    cursor: Option<(String, String)>,
     deadline_ms: u64,
 }
 
@@ -151,7 +149,6 @@ impl InventoryService {
         load.in_flight.insert(
             token.clone(),
             InFlight {
-                cursor: None,
                 deadline_ms: now_ms + REQUEST_TIMEOUT_MS,
             },
         );
@@ -270,7 +267,6 @@ impl InventoryService {
                 load.in_flight.insert(
                     token.clone(),
                     InFlight {
-                        cursor: Some((root.clone(), last.clone())),
                         deadline_ms: now_ms + REQUEST_TIMEOUT_MS,
                     },
                 );

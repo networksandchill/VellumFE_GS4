@@ -79,14 +79,6 @@ impl RemoteBuffer {
         names
     }
 
-    /// Last `n` lines of one stream, oldest first.
-    pub fn tail(&self, stream: &str, n: usize) -> Vec<RemoteLine> {
-        match self.streams.get(stream) {
-            Some(ring) => ring.iter().rev().take(n).rev().cloned().collect(),
-            None => Vec::new(),
-        }
-    }
-
     /// Last `n` lines per stream across all streams, merged and sorted by
     /// seq (oldest first). Used to build connect-time snapshots.
     pub fn snapshot_tail(&self, n_per_stream: usize) -> Vec<RemoteLine> {
@@ -148,18 +140,6 @@ mod tests {
     }
 
     #[test]
-    fn ring_evicts_oldest_per_stream() {
-        let mut buf = RemoteBuffer::new(2);
-        buf.push("main", line("a", "main"));
-        buf.push("main", line("b", "main"));
-        buf.push("main", line("c", "main"));
-        let tail = buf.tail("main", 10);
-        assert_eq!(tail.len(), 2);
-        assert_eq!(tail[0].seq, 2);
-        assert_eq!(tail[1].seq, 3);
-    }
-
-    #[test]
     fn snapshot_tail_merges_streams_in_seq_order() {
         let mut buf = RemoteBuffer::new(10);
         buf.push("main", line("a", "main"));
@@ -202,9 +182,4 @@ mod tests {
         assert!(buf.lines_since(3).is_some());
     }
 
-    #[test]
-    fn tail_unknown_stream_is_empty() {
-        let buf = RemoteBuffer::default();
-        assert!(buf.tail("nope", 5).is_empty());
-    }
 }

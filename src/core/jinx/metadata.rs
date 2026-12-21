@@ -60,52 +60,11 @@ impl InstalledDb {
     pub fn get(&self, name: &str) -> Option<&InstalledAsset> {
         self.assets.get(name)
     }
-
-    pub fn remove(&mut self, name: &str) -> bool {
-        self.assets.remove(name).is_some()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn record_and_roundtrip() {
-        let mut db = InstalledDb::default();
-        db.record(
-            "parchment.vellumpack",
-            InstalledAsset {
-                repo: "vellum-skins".into(),
-                digest: "abc=".into(),
-                version: Some("1.2.0".into()),
-                kind: "skin".into(),
-                last_updated: Some(1_700_000_000),
-            },
-        );
-        db.record(
-            "gameobj-data.xml",
-            InstalledAsset {
-                repo: "elanthia-online".into(),
-                digest: "def=".into(),
-                version: None,
-                kind: "data".into(),
-                last_updated: None,
-            },
-        );
-        let toml = toml::to_string_pretty(&db).unwrap();
-        let back: InstalledDb = toml::from_str(&toml).unwrap();
-        assert_eq!(back.assets.len(), 2);
-        assert_eq!(
-            back.get("parchment.vellumpack").unwrap().version.as_deref(),
-            Some("1.2.0")
-        );
-        assert!(back.get("gameobj-data.xml").unwrap().version.is_none());
-
-        let mut db = back;
-        assert!(db.remove("gameobj-data.xml"));
-        assert!(!db.remove("gameobj-data.xml"));
-    }
 
     #[test]
     fn update_available_is_digest_mismatch() {

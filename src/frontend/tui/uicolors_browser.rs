@@ -15,13 +15,6 @@ use ratatui::{
 use tui_textarea::TextArea;
 
 #[derive(Clone, Debug)]
-pub enum UIColorEntryType {
-    UIColor,
-    Preset,
-    PromptColor,
-}
-
-#[derive(Clone, Debug)]
 pub enum UIColorEditorResult {
     Save {
         fg: Option<String>,
@@ -36,7 +29,6 @@ pub struct UIColorEntry {
     pub category: String,
     pub fg_color: Option<String>,
     pub bg_color: Option<String>,
-    pub entry_type: UIColorEntryType,
 }
 
 /// Inline color editor popup (52x9) for editing individual color entries
@@ -47,9 +39,6 @@ pub struct UIColorEditor {
     focused_field: usize, // 0 = fg, 1 = bg
     popup_x: u16,
     popup_y: u16,
-    pub dragging: bool,
-    drag_offset_x: u16,
-    drag_offset_y: u16,
     textarea_bg_color: Color,
 }
 
@@ -79,9 +68,6 @@ impl UIColorEditor {
             focused_field: 0,
             popup_x: 0,
             popup_y: 0,
-            dragging: false,
-            drag_offset_x: 0,
-            drag_offset_y: 0,
             textarea_bg_color,
         }
     }
@@ -150,35 +136,6 @@ impl UIColorEditor {
             }
         }
         None
-    }
-
-    pub fn handle_mouse(&mut self, mouse_col: u16, mouse_row: u16, mouse_down: bool, area: Rect) {
-        const POPUP_WIDTH: u16 = 52;
-
-        if !mouse_down {
-            self.dragging = false;
-            return;
-        }
-
-        // Title bar detection: top border row, excluding corners
-        let on_title_bar = mouse_row == self.popup_y
-            && mouse_col > self.popup_x
-            && mouse_col < self.popup_x + POPUP_WIDTH.saturating_sub(1);
-
-        if on_title_bar && !self.dragging {
-            self.dragging = true;
-            self.drag_offset_x = mouse_col.saturating_sub(self.popup_x);
-            self.drag_offset_y = mouse_row.saturating_sub(self.popup_y);
-        }
-
-        if self.dragging {
-            self.popup_x = mouse_col.saturating_sub(self.drag_offset_x);
-            self.popup_y = mouse_row.saturating_sub(self.drag_offset_y);
-
-            // Keep within bounds
-            self.popup_x = self.popup_x.min(area.width.saturating_sub(POPUP_WIDTH));
-            self.popup_y = self.popup_y.min(area.height.saturating_sub(9));
-        }
     }
 
     pub fn render(
@@ -437,9 +394,6 @@ pub struct UIColorsBrowser {
     scroll_offset: usize,
     popup_x: u16,
     popup_y: u16,
-    pub dragging: bool,
-    drag_offset_x: u16,
-    drag_offset_y: u16,
     width: u16,
     height: u16,
     pub editor: Option<UIColorEditor>,
@@ -455,63 +409,54 @@ impl UIColorsBrowser {
             category: "UI".to_string(),
             fg_color: Some(colors.ui.background_color.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
         entries.push(UIColorEntry {
             name: "Border".to_string(),
             category: "UI".to_string(),
             fg_color: Some(colors.ui.border_color.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
         entries.push(UIColorEntry {
             name: "Command Echo".to_string(),
             category: "UI".to_string(),
             fg_color: Some(colors.ui.command_echo_color.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
         entries.push(UIColorEntry {
             name: "Focused Border".to_string(),
             category: "UI".to_string(),
             fg_color: Some(colors.ui.focused_border_color.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
         entries.push(UIColorEntry {
             name: "System Messages".to_string(),
             category: "UI".to_string(),
             fg_color: Some(colors.ui.system_message_color.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
         entries.push(UIColorEntry {
             name: "Window Title".to_string(),
             category: "UI".to_string(),
             fg_color: Some(colors.ui.title_color.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
         entries.push(UIColorEntry {
             name: "Text".to_string(),
             category: "UI".to_string(),
             fg_color: Some(colors.ui.text_color.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
         entries.push(UIColorEntry {
             name: "Text Selection".to_string(),
             category: "UI".to_string(),
             fg_color: Some(colors.ui.selection_bg_color.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
         entries.push(UIColorEntry {
             name: "Textarea Background".to_string(),
             category: "UI".to_string(),
             fg_color: Some(colors.ui.textarea_background.clone()),
             bg_color: None,
-            entry_type: UIColorEntryType::UIColor,
         });
 
         // Add presets (sorted by name)
@@ -524,7 +469,6 @@ impl UIColorsBrowser {
                     category: "PRESETS".to_string(),
                     fg_color: preset.fg.clone(),
                     bg_color: preset.bg.clone(),
-                    entry_type: UIColorEntryType::Preset,
                 });
             }
         }
@@ -543,7 +487,6 @@ impl UIColorsBrowser {
                     category: "PROMPT".to_string(),
                     fg_color: prompt.color.clone(),
                     bg_color: None,
-                    entry_type: UIColorEntryType::PromptColor,
                 });
             }
         }
@@ -554,9 +497,6 @@ impl UIColorsBrowser {
             scroll_offset: 0,
             popup_x: 0,
             popup_y: 0,
-            dragging: false,
-            drag_offset_x: 0,
-            drag_offset_y: 0,
             width: 70,
             height: 20,
             editor: None,
@@ -575,24 +515,6 @@ impl UIColorsBrowser {
             self.selected_index += 1;
             self.adjust_scroll();
         }
-    }
-
-    pub fn page_up(&mut self) {
-        if self.selected_index >= 10 {
-            self.selected_index -= 10;
-        } else {
-            self.selected_index = 0;
-        }
-        self.adjust_scroll();
-    }
-
-    pub fn page_down(&mut self) {
-        if self.selected_index + 10 < self.entries.len() {
-            self.selected_index += 10;
-        } else if !self.entries.is_empty() {
-            self.selected_index = self.entries.len() - 1;
-        }
-        self.adjust_scroll();
     }
 
     fn adjust_scroll(&mut self) {
@@ -660,33 +582,6 @@ impl UIColorsBrowser {
             ));
         }
         None
-    }
-
-    pub fn handle_mouse(&mut self, mouse_col: u16, mouse_row: u16, mouse_down: bool, area: Rect) {
-        if !mouse_down {
-            self.dragging = false;
-            return;
-        }
-
-        // Title bar detection: top border row, excluding corners
-        let on_title_bar = mouse_row == self.popup_y
-            && mouse_col > self.popup_x
-            && mouse_col < self.popup_x + self.width.saturating_sub(1);
-
-        if on_title_bar && !self.dragging {
-            self.dragging = true;
-            self.drag_offset_x = mouse_col.saturating_sub(self.popup_x);
-            self.drag_offset_y = mouse_row.saturating_sub(self.popup_y);
-        }
-
-        if self.dragging {
-            self.popup_x = mouse_col.saturating_sub(self.drag_offset_x);
-            self.popup_y = mouse_row.saturating_sub(self.drag_offset_y);
-
-            // Keep within bounds
-            self.popup_x = self.popup_x.min(area.width.saturating_sub(self.width));
-            self.popup_y = self.popup_y.min(area.height.saturating_sub(self.height));
-        }
     }
 
     pub fn render(
@@ -984,20 +879,10 @@ impl UIColorsBrowser {
         }
         Color::Black
     }
-
-    /// Move to next page (alias for page_down)
-    pub fn next_page(&mut self) {
-        self.page_down();
-    }
-
-    /// Move to previous page (alias for page_up)
-    pub fn previous_page(&mut self) {
-        self.page_up();
-    }
 }
 
 // Trait implementations for UIColorsBrowser
-use super::widget_traits::{Navigable, Selectable};
+use super::widget_traits::Navigable;
 
 impl Navigable for UIColorsBrowser {
     fn navigate_up(&mut self) {
@@ -1006,26 +891,5 @@ impl Navigable for UIColorsBrowser {
 
     fn navigate_down(&mut self) {
         self.navigate_down();
-    }
-
-    fn page_up(&mut self) {
-        self.page_up();
-    }
-
-    fn page_down(&mut self) {
-        self.page_down();
-    }
-}
-
-impl Selectable for UIColorsBrowser {
-    fn get_selected(&self) -> Option<String> {
-        self.entries
-            .get(self.selected_index)
-            .map(|e| e.name.clone())
-    }
-
-    fn delete_selected(&mut self) -> Option<String> {
-        // UI colors can't be deleted, only edited
-        None
     }
 }

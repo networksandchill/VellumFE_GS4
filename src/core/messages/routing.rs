@@ -296,9 +296,9 @@ impl MessageProcessor {
         // Keys are canonicalized (trimmed + ascii-lowercased) so routing can do
         // one O(1) lookup per line instead of eq_ignore_ascii_case per window.
         // Dedupe so a window with the same stream on multiple tabs appears once.
-        let mut add = |subscribers: &mut std::collections::HashMap<String, Vec<String>>,
-                       stream: &str,
-                       window_name: &String| {
+        let add = |subscribers: &mut std::collections::HashMap<String, Vec<String>>,
+                   stream: &str,
+                   window_name: &String| {
             let entry = subscribers
                 .entry(stream.trim().to_ascii_lowercase())
                 .or_default();

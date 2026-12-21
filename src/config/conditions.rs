@@ -144,21 +144,6 @@ impl Condition {
             _ => {}
         }
     }
-
-    /// Every creature-status id this tree tests via `Condition::CrtrStatus`,
-    /// descending through All/Any. Used by ranked overlay art to find which
-    /// derived effect supplies its `{severity}`.
-    pub fn referenced_crtr_status_ids(&self, out: &mut Vec<String>) {
-        match self {
-            Condition::CrtrStatus { id, .. } => out.push(id.clone()),
-            Condition::All { conditions } | Condition::Any { conditions } => {
-                for c in conditions {
-                    c.referenced_crtr_status_ids(out);
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Body-part ids the injury feed uses (same keys as the injury doll). The
@@ -192,19 +177,6 @@ pub enum HandSlot {
     Either,
     /// The prepared-spell hand.
     Spell,
-}
-
-impl HandSlot {
-    pub const ALL: [HandSlot; 4] = [Self::Right, Self::Left, Self::Either, Self::Spell];
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Right => "Right hand",
-            Self::Left => "Left hand",
-            Self::Either => "Either hand",
-            Self::Spell => "Spell hand",
-        }
-    }
 }
 
 /// Effect dialog categories, matching the GameState.effects HashMap keys.
@@ -263,15 +235,6 @@ impl Cmp {
             Self::Le => lhs <= rhs,
             Self::Gt => lhs > rhs,
             Self::Ge => lhs >= rhs,
-        }
-    }
-
-    pub fn symbol(&self) -> &'static str {
-        match self {
-            Self::Lt => "<",
-            Self::Le => "<=",
-            Self::Gt => ">",
-            Self::Ge => ">=",
         }
     }
 }

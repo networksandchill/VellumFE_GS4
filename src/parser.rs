@@ -196,7 +196,6 @@ pub enum ParsedElement {
     /// removal; clearContainer was handled, delete was silently dropped.
     /// DARK in Phase 1.
     DeleteContainer {
-        id: String,
     },
     /// Placement/persistence attributes riding a window-declaring tag
     /// (`streamWindow`/`openDialog`/`container`), raw — the PlacementHint
@@ -300,7 +299,6 @@ pub enum ParsedElement {
     DialogPanelOpen {
         id: String,
         title: Option<String>,
-        save: bool,
     },
     DialogFields {
         id: String,
@@ -375,11 +373,6 @@ pub enum ParsedElement {
     InventoryManager {
         token: String,
         room: String,
-        /// Continuation-envelope echo: the requested subtree root exist id.
-        /// Present only on responses to a `... continue ...` request.
-        root: Option<String>,
-        /// Continuation-envelope echo: the last item already delivered.
-        after: Option<String>,
         /// Error/status marker. `"stale"` = the continuation cursor is no
         /// longer valid (response must be empty; reload from scratch). Any
         /// other non-empty value is a failure.
@@ -944,8 +937,8 @@ impl XmlParser {
         } else if tag.starts_with("<exposeContainer ") {
             self.handle_expose(tag, elements, "container");
         } else if tag.starts_with("<deleteContainer ") {
-            if let Some(id) = Self::extract_attribute(tag, "id") {
-                elements.push(ParsedElement::DeleteContainer { id });
+            if Self::extract_attribute(tag, "id").is_some() {
+                elements.push(ParsedElement::DeleteContainer {});
             }
         } else if tag.starts_with("<d ") || tag == "<d>" {
             self.handle_d_tag(tag);

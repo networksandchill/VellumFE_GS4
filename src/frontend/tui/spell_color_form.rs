@@ -32,7 +32,6 @@ pub enum SpellColorFormResult {
         edit_index: Option<usize>,
     },
     Delete(usize), // Index to delete
-    Cancel,
 }
 
 const POPUP_WIDTH: u16 = 52;
@@ -559,29 +558,7 @@ impl SpellColorFormWidget {
 }
 
 // Trait implementations for SpellColorFormWidget
-use super::widget_traits::{Cyclable, FieldNavigable, TextEditable, Toggleable};
-
-impl TextEditable for SpellColorFormWidget {
-    fn get_focused_field(&self) -> Option<&TextArea<'static>> {
-        match self.focused_field {
-            0 => Some(&self.spell_ids),
-            1 => Some(&self.bar_color),
-            2 => Some(&self.text_color),
-            3 => Some(&self.bg_color),
-            _ => None,
-        }
-    }
-
-    fn get_focused_field_mut(&mut self) -> Option<&mut TextArea<'static>> {
-        match self.focused_field {
-            0 => Some(&mut self.spell_ids),
-            1 => Some(&mut self.bar_color),
-            2 => Some(&mut self.text_color),
-            3 => Some(&mut self.bg_color),
-            _ => None,
-        }
-    }
-}
+use super::widget_traits::{FieldNavigable, Toggleable};
 
 impl FieldNavigable for SpellColorFormWidget {
     fn next_field(&mut self) {
@@ -591,40 +568,14 @@ impl FieldNavigable for SpellColorFormWidget {
     fn previous_field(&mut self) {
         self.previous_field();
     }
-
-    fn field_count(&self) -> usize {
-        4
-    }
-
-    fn current_field(&self) -> usize {
-        self.focused_field
-    }
 }
 
 // Implement Saveable trait for uniform form interface
-impl super::widget_traits::Saveable for SpellColorFormWidget {
-    type SaveResult = SpellColorFormResult;
-
-    fn try_save(&mut self) -> Option<Self::SaveResult> {
-        // Delegate to internal save logic
-        self.save_internal()
-    }
-}
 
 impl Toggleable for SpellColorFormWidget {
     fn toggle_focused(&mut self) -> Option<bool> {
         // No toggleable fields in SpellColorFormWidget
         None
-    }
-}
-
-impl Cyclable for SpellColorFormWidget {
-    fn cycle_forward(&mut self) {
-        // No cyclable fields in SpellColorFormWidget
-    }
-
-    fn cycle_backward(&mut self) {
-        // No cyclable fields in SpellColorFormWidget
     }
 }
 

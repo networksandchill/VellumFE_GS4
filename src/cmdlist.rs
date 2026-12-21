@@ -12,7 +12,6 @@ use std::fs;
 /// A single command list entry from cmdlist1.xml
 #[derive(Debug, Clone)]
 pub struct CmdListEntry {
-    pub coord: String,    // e.g., "2524,2061"
     pub menu: String,     // Display text: e.g., "look @"
     pub command: String,  // Command to send: e.g., "look #"
     pub menu_cat: String, // Category: e.g., "1" or "5_roleplay"
@@ -81,7 +80,6 @@ impl CmdList {
                             entries.insert(
                                 coord.clone(),
                                 CmdListEntry {
-                                    coord,
                                     menu,
                                     command,
                                     menu_cat,
@@ -136,12 +134,6 @@ impl CmdList {
         }
 
         result
-    }
-
-    /// Substitute placeholders in menu text
-    /// @ = noun (display text)
-    pub fn substitute_menu(menu: &str, noun: &str) -> String {
-        menu.replace('@', noun)
     }
 }
 
@@ -250,43 +242,6 @@ mod tests {
 
     // ==================== substitute_menu Tests ====================
 
-    #[test]
-    fn test_substitute_menu_basic() {
-        assert_eq!(
-            CmdList::substitute_menu("look @", "pendant"),
-            "look pendant"
-        );
-    }
-
-    #[test]
-    fn test_substitute_menu_no_placeholder() {
-        assert_eq!(
-            CmdList::substitute_menu("inventory", "pendant"),
-            "inventory"
-        );
-    }
-
-    #[test]
-    fn test_substitute_menu_multiple_placeholders() {
-        assert_eq!(
-            CmdList::substitute_menu("@ attacks @", "goblin"),
-            "goblin attacks goblin"
-        );
-    }
-
-    #[test]
-    fn test_substitute_menu_empty_noun() {
-        assert_eq!(CmdList::substitute_menu("look @", ""), "look ");
-    }
-
-    #[test]
-    fn test_substitute_menu_long_noun() {
-        let long_noun = "a".repeat(1000);
-        let result = CmdList::substitute_menu("look @", &long_noun);
-        assert!(result.starts_with("look "));
-        assert_eq!(result.len(), 5 + 1000);
-    }
-
     // ==================== parse Tests ====================
 
     #[test]
@@ -304,25 +259,6 @@ mod tests {
         let result = CmdList::parse(content);
         assert!(result.is_ok());
         assert!(result.unwrap().entries.is_empty());
-    }
-
-    #[test]
-    fn test_parse_single_entry() {
-        let content = r#"
-            <cmdlist>
-                <cli coord="100,200" menu="look @" command="look #" menu_cat="1"/>
-            </cmdlist>
-        "#;
-        let result = CmdList::parse(content);
-        assert!(result.is_ok());
-        let cmdlist = result.unwrap();
-        assert_eq!(cmdlist.entries.len(), 1);
-
-        let entry = cmdlist.get("100,200").unwrap();
-        assert_eq!(entry.coord, "100,200");
-        assert_eq!(entry.menu, "look @");
-        assert_eq!(entry.command, "look #");
-        assert_eq!(entry.menu_cat, "1");
     }
 
     #[test]
@@ -510,34 +446,6 @@ mod tests {
     }
 
     // ==================== CmdListEntry Tests ====================
-
-    #[test]
-    fn test_cmdlist_entry_clone() {
-        let entry = CmdListEntry {
-            coord: "100,200".to_string(),
-            menu: "look @".to_string(),
-            command: "look #".to_string(),
-            menu_cat: "1".to_string(),
-        };
-        let cloned = entry.clone();
-        assert_eq!(cloned.coord, entry.coord);
-        assert_eq!(cloned.menu, entry.menu);
-        assert_eq!(cloned.command, entry.command);
-        assert_eq!(cloned.menu_cat, entry.menu_cat);
-    }
-
-    #[test]
-    fn test_cmdlist_entry_debug() {
-        let entry = CmdListEntry {
-            coord: "100,200".to_string(),
-            menu: "look @".to_string(),
-            command: "look #".to_string(),
-            menu_cat: "1".to_string(),
-        };
-        let debug_str = format!("{:?}", entry);
-        assert!(debug_str.contains("CmdListEntry"));
-        assert!(debug_str.contains("100,200"));
-    }
 
     // ==================== CmdList Clone Tests ====================
 

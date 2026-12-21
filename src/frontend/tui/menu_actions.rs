@@ -2,7 +2,6 @@
 //!
 //! Processes menu action commands from the TUI.
 
-use crate::config;
 use crate::core::AppCore;
 use crate::data::ui_state::{InputMode, PopupMenu};
 use crate::data::UiAction;

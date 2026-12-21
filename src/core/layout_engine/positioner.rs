@@ -111,9 +111,6 @@ impl Bounds {
     pub fn width(&self) -> i32 {
         self.max_x - self.min_x + 1
     }
-    pub fn height(&self) -> i32 {
-        self.max_y - self.min_y + 1
-    }
 }
 
 /// Port of `calculateRoomPositionsWithGroups`: repeat BFS component builds
@@ -353,7 +350,7 @@ fn optimize_component(
             // duplicates keep their first slot, like a JS Set.
             let mut candidates: Vec<Cell> = Vec::new();
             let mut seen: HashSet<Cell> = HashSet::new();
-            let mut add = |c: Cell, candidates: &mut Vec<Cell>, seen: &mut HashSet<Cell>| {
+            let add = |c: Cell, candidates: &mut Vec<Cell>, seen: &mut HashSet<Cell>| {
                 if seen.insert(c) {
                     candidates.push(c);
                 }

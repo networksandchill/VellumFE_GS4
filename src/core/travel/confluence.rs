@@ -68,8 +68,6 @@ pub const TRANQUILITY_GO: &str = "go tranquility";
 /// The cross-half landmark: a hot target reached from the cold side (or vice
 /// versa) routes toward the pit and `go pit` first.
 pub const PIT_LOOT: &str = "gaping bottomless pit";
-/// The command that crosses hot↔cold via the pit.
-pub const PIT_GO: &str = "go pit";
 
 /// True if `room` is anywhere in the Confluence zone.
 pub fn is_confluence_room(room: u32) -> bool {
@@ -94,9 +92,6 @@ pub enum ConfluenceMove {
     /// Standing on the exit portal — warp out (`go tranquility`). The trip's
     /// Confluence leg is done; the executor re-paths from wherever we land.
     Arrive,
-    /// Cross hot↔cold through the pit (`go pit`) — we're on the wrong half and
-    /// standing on the pit.
-    CrossPit,
     /// Walk this compass direction (a normal `<dir>` like "north"/"go portal").
     Go(String),
     /// No exits at all / not in the zone — bail to a normal re-path.
@@ -297,11 +292,6 @@ impl ConfluenceState {
         self.wander.retain(|&id| id != arrived);
         self.wander.push(arrived);
     }
-
-    /// Number of rooms we've learned exits for (for status/tests).
-    pub fn learned_rooms(&self) -> usize {
-        self.learned.len()
-    }
 }
 
 #[cfg(test)]
@@ -334,34 +324,6 @@ mod tests {
             s.choose_dir(23282, true, &nouns(&[TRANQUILITY_LOOT])),
             ConfluenceMove::Arrive
         );
-    }
-
-    #[test]
-    fn first_visit_records_exits_no_shift() {
-        let mut s = ConfluenceState::new();
-        assert!(!s.record_exits(23282, &dirs(&["north", "east"])));
-        assert_eq!(s.learned_rooms(), 1);
-    }
-
-    #[test]
-    fn changed_exits_wipe_the_whole_map() {
-        let mut s = ConfluenceState::new();
-        assert!(!s.record_exits(23282, &dirs(&["north", "east"])));
-        s.record_arrival(23282, "north", 23283);
-        assert!(!s.record_exits(23283, &dirs(&["south"])));
-        assert_eq!(s.learned_rooms(), 2);
-        // Revisit 23282 but the exits shifted — everything is wiped.
-        assert!(s.record_exits(23282, &dirs(&["north", "west"])));
-        assert_eq!(s.learned_rooms(), 0);
-    }
-
-    #[test]
-    fn same_exits_do_not_wipe() {
-        let mut s = ConfluenceState::new();
-        assert!(!s.record_exits(23282, &dirs(&["east", "north"])));
-        // Order-independent compare.
-        assert!(!s.record_exits(23282, &dirs(&["north", "east"])));
-        assert_eq!(s.learned_rooms(), 1);
     }
 
     #[test]

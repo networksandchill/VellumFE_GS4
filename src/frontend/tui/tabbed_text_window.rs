@@ -235,34 +235,6 @@ impl TabbedTextWindow {
         self.last_content_area
     }
 
-    pub fn remove_tab(&mut self, name: &str) -> bool {
-        // Can't remove the last tab
-        if self.tabs.len() <= 1 {
-            return false;
-        }
-
-        if let Some(idx) = self.tabs.iter().position(|t| t.name == name) {
-            self.tabs.remove(idx);
-
-            // Adjust active index if needed
-            if self.active_tab_index >= self.tabs.len() {
-                self.active_tab_index = self.tabs.len().saturating_sub(1);
-            }
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn rename_tab(&mut self, old_name: &str, new_name: String) -> bool {
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.name == old_name) {
-            tab.name = new_name;
-            true
-        } else {
-            false
-        }
-    }
-
     pub fn switch_to_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.active_tab_index = index;
@@ -272,16 +244,6 @@ impl TabbedTextWindow {
                 tab.unread_count = 0;
             }
         }
-    }
-
-    pub fn switch_to_tab_by_name(&mut self, name: &str) {
-        if let Some(idx) = self.tabs.iter().position(|t| t.name == name) {
-            self.switch_to_tab(idx);
-        }
-    }
-
-    pub fn get_tab_names(&self) -> Vec<String> {
-        self.tabs.iter().map(|t| t.name.clone()).collect()
     }
 
     pub fn get_tab_window_mut(&mut self, index: usize) -> Option<&mut TextWindow> {
@@ -432,41 +394,12 @@ impl TabbedTextWindow {
         self.tab_bar_position == TabBarPosition::Top
     }
 
-    /// Check if any tabs have unread messages
-    pub fn has_unread_tabs(&self) -> bool {
-        self.tabs.iter().any(|t| t.has_unread)
-    }
-
     /// Total wrapped line count across all tabs (for memory tracking)
     pub fn total_wrapped_line_count(&self) -> usize {
         self.tabs
             .iter()
             .map(|t| t.window.wrapped_line_count())
             .sum()
-    }
-
-    pub fn reorder_tabs(&mut self, new_order: &[String]) {
-        let active_name = self.tabs.get(self.active_tab_index).map(|t| t.name.clone());
-        let mut new_tabs = Vec::new();
-        for name in new_order {
-            if let Some(idx) = self.tabs.iter().position(|t| &t.name == name) {
-                new_tabs.push(self.tabs.remove(idx));
-            }
-        }
-        // Add any tabs that weren't in the new order
-        new_tabs.append(&mut self.tabs);
-        self.tabs = new_tabs;
-
-        // Reset active index to previously active tab if it still exists
-        if let Some(active_name) = active_name {
-            if let Some(new_idx) = self.tabs.iter().position(|t| t.name == active_name) {
-                self.active_tab_index = new_idx;
-            } else {
-                self.active_tab_index = 0;
-            }
-        } else {
-            self.active_tab_index = 0;
-        }
     }
 
     /// Mark a tab as having unread content, incrementing its counter by `count`
@@ -476,29 +409,6 @@ impl TabbedTextWindow {
                 tab.has_unread = true;
                 tab.unread_count = tab.unread_count.saturating_add(count);
             }
-        }
-    }
-
-    pub fn add_text_to_tab(&mut self, tab_name: &str, styled: super::text_window::StyledText) {
-        if let Some((idx, tab)) = self
-            .tabs
-            .iter_mut()
-            .enumerate()
-            .find(|(_, t)| t.name == tab_name)
-        {
-            tab.window.add_text(styled);
-
-            // Mark as unread if not active tab
-            if idx != self.active_tab_index && !tab.ignore_activity {
-                tab.has_unread = true;
-                tab.unread_count += 1;
-            }
-        }
-    }
-
-    pub fn finish_line_for_tab(&mut self, tab_name: &str, width: u16) {
-        if let Some(tab) = self.tabs.iter_mut().find(|t| t.name == tab_name) {
-            tab.window.finish_line(width);
         }
     }
 
@@ -549,13 +459,6 @@ impl TabbedTextWindow {
         self.tabs
             .get(self.active_tab_index)
             .is_some_and(|tab| tab.window.is_scrolled_back())
-    }
-
-    /// Check if the active tab is frozen for selection
-    pub fn is_frozen_for_selection(&self) -> bool {
-        self.tabs
-            .get(self.active_tab_index)
-            .is_some_and(|tab| tab.window.is_frozen_for_selection())
     }
 
     /// Freeze the active tab's buffer for selection (new lines go to pending queue)
@@ -983,21 +886,6 @@ impl TabbedTextWindow {
         }
     }
 
-    pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
-        let theme = crate::theme::ThemePresets::dark();
-        let focused_border_color = theme.window_border_focused;
-        self.render_with_focus(
-            area,
-            buf,
-            false,
-            None,
-            "#4a4a4a",
-            0,
-            &theme,
-            focused_border_color,
-        );
-    }
-
     fn render_tab_bar(&self, area: Rect, buf: &mut Buffer) {
         let active_color = self
             .tab_active_color
@@ -1101,32 +989,14 @@ impl TabbedTextWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::SpanType;
-    use crate::frontend::tui::text_window::StyledText;
-
-    fn styled_text(text: &str) -> StyledText {
-        StyledText {
-            content: text.to_string(),
-            fg: None,
-            bg: None,
-            bold: false,
-            span_type: SpanType::Normal,
-            link_data: None,
-        }
-    }
+    
+    
 
     fn make_window() -> TabbedTextWindow {
         let mut window = TabbedTextWindow::new("Tabs", TabBarPosition::Top);
         window.add_tab("Main".to_string(), 100, false, false);
         window.add_tab("Thoughts".to_string(), 100, false, false);
         window
-    }
-
-    #[test]
-    fn test_add_tab_and_get_names() {
-        let window = make_window();
-        let names = window.get_tab_names();
-        assert_eq!(names, vec!["Main".to_string(), "Thoughts".to_string()]);
     }
 
     #[test]
@@ -1140,35 +1010,4 @@ mod tests {
         assert_eq!(window.get_active_tab_index(), 1);
     }
 
-    #[test]
-    fn test_remove_tab_disallows_last() {
-        let mut window = TabbedTextWindow::new("Tabs", TabBarPosition::Top);
-        window.add_tab("Main".to_string(), 100, false, false);
-        assert!(!window.remove_tab("Main"));
-
-        window.add_tab("Other".to_string(), 100, false, false);
-        assert!(window.remove_tab("Main"));
-        assert_eq!(window.get_tab_names(), vec!["Other".to_string()]);
-        assert_eq!(window.get_active_tab_index(), 0);
-    }
-
-    #[test]
-    fn test_reorder_tabs_preserves_active_by_name() {
-        let mut window = make_window();
-        window.add_tab("Other".to_string(), 100, false, false);
-        window.switch_to_tab(2); // "Other"
-
-        window.reorder_tabs(&["Other".to_string(), "Main".to_string()]);
-        let names = window.get_tab_names();
-        let active = window.get_active_tab_index();
-        assert_eq!(names[active], "Other");
-        assert_eq!(
-            names,
-            vec![
-                "Other".to_string(),
-                "Main".to_string(),
-                "Thoughts".to_string()
-            ]
-        );
-    }
 }

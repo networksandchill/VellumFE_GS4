@@ -4,8 +4,6 @@
 //! offers utilities for translating between screen coordinates and window
 //! rectangles.
 
-use crate::frontend::common::Rect;
-
 /// Represents a position in the text (window, line, column)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextPosition {
@@ -102,29 +100,6 @@ impl SelectionState {
     pub fn is_empty(&self) -> bool {
         self.start == self.end
     }
-}
-
-/// Convert screen coordinates (x, y) to window-relative coordinates
-/// Returns None if the click is outside any window
-pub fn screen_to_window_coords(
-    screen_x: u16,
-    screen_y: u16,
-    window_rect: Rect,
-) -> Option<(u16, u16)> {
-    // Check if click is within window bounds
-    if screen_x < window_rect.x
-        || screen_x >= window_rect.x + window_rect.width
-        || screen_y < window_rect.y
-        || screen_y >= window_rect.y + window_rect.height
-    {
-        return None;
-    }
-
-    // Convert to window-relative coordinates
-    let rel_x = screen_x - window_rect.x;
-    let rel_y = screen_y - window_rect.y;
-
-    Some((rel_x, rel_y))
 }
 
 #[cfg(test)]
@@ -330,64 +305,4 @@ mod tests {
     }
 
     // ==================== Screen to Window Coords ====================
-
-    #[test]
-    fn test_screen_to_window_coords_inside() {
-        let rect = Rect {
-            x: 10,
-            y: 5,
-            width: 80,
-            height: 24,
-        };
-
-        // Click inside window
-        let result = screen_to_window_coords(15, 10, rect);
-        assert_eq!(result, Some((5, 5)));
-
-        // Click at top-left corner
-        let result = screen_to_window_coords(10, 5, rect);
-        assert_eq!(result, Some((0, 0)));
-
-        // Click at bottom-right (just inside)
-        let result = screen_to_window_coords(89, 28, rect);
-        assert_eq!(result, Some((79, 23)));
-    }
-
-    #[test]
-    fn test_screen_to_window_coords_outside() {
-        let rect = Rect {
-            x: 10,
-            y: 5,
-            width: 80,
-            height: 24,
-        };
-
-        // Click to the left
-        assert_eq!(screen_to_window_coords(9, 10, rect), None);
-
-        // Click above
-        assert_eq!(screen_to_window_coords(15, 4, rect), None);
-
-        // Click to the right (at boundary)
-        assert_eq!(screen_to_window_coords(90, 10, rect), None);
-
-        // Click below (at boundary)
-        assert_eq!(screen_to_window_coords(15, 29, rect), None);
-    }
-
-    #[test]
-    fn test_screen_to_window_coords_at_origin() {
-        let rect = Rect {
-            x: 0,
-            y: 0,
-            width: 100,
-            height: 50,
-        };
-
-        let result = screen_to_window_coords(0, 0, rect);
-        assert_eq!(result, Some((0, 0)));
-
-        let result = screen_to_window_coords(50, 25, rect);
-        assert_eq!(result, Some((50, 25)));
-    }
 }

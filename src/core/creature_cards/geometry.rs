@@ -125,15 +125,13 @@ pub fn resolve_geometry(
 ) -> CreatureGeometry {
     let boss = c.flags.as_ref().is_some_and(|f| f.is_boss());
     let bestiary = super::bestiary_height_units(&c.name, c.noun.as_deref());
-    let quad = super::bestiary_body_type(&c.name, c.noun.as_deref())
-        .is_some_and(|t| t == "quadruped");
+    let quad =
+        super::bestiary_body_type(&c.name, c.noun.as_deref()).is_some_and(|t| t == "quadruped");
     // The creature's NATURAL reference height — before boss emphasis, the
     // readability clamp, or a standing override. Authored pose sizes are
     // true world heights measured against this, so the display factor
     // below can re-express them in shown units.
-    let natural_h = bestiary
-        .map(|(h, _)| h)
-        .unwrap_or(CardSize::default().h);
+    let natural_h = bestiary.map(|(h, _)| h).unwrap_or(CardSize::default().h);
 
     // ---- reference height + readability policy --------------------------
     let (mut world_h, source, mut boss_emphasis) = match bestiary {
@@ -277,26 +275,6 @@ impl CalibrationStore {
     pub fn resolve(&self, token: &str) -> Option<ArtCalibration> {
         self.entries.get(token).copied().flatten()
     }
-
-    /// Record calibration (the frontend's sidecar + alpha-derived content
-    /// data) for a token. Bumps the revision only when the stored value
-    /// actually changes, so settled frames cost a lookup.
-    pub fn refine(&mut self, token: &str, cal: ArtCalibration) {
-        let slot = self.entries.entry(token.to_string()).or_default();
-        if *slot != Some(cal) {
-            *slot = Some(cal);
-            self.revision += 1;
-        }
-    }
-
-    /// Drop everything (skin/sidecar reload): the frontend re-feeds on
-    /// its next prepare pass and placed units re-derive their boxes.
-    pub fn invalidate(&mut self) {
-        if !self.entries.is_empty() {
-            self.entries.clear();
-        }
-        self.revision += 1;
-    }
 }
 
 /// The shared store. A process global (like the bestiary) because the
@@ -348,7 +326,11 @@ mod tests {
         assert!((g.standing.w - 0.4).abs() < 1e-3);
         assert_eq!(g.standing.span, 0.65);
         // Quadruped prone keeps 0.70 of its height.
-        assert!((g.prone.h - 0.8 * 0.70).abs() < 1e-3, "prone h {}", g.prone.h);
+        assert!(
+            (g.prone.h - 0.8 * 0.70).abs() < 1e-3,
+            "prone h {}",
+            g.prone.h
+        );
         assert!((g.prone.w - (0.8f32 * 0.90).max(0.35)).abs() < 1e-3);
     }
 
@@ -490,7 +472,10 @@ mod tests {
             }),
         };
         let g = resolve_geometry(&creature("giant rat", "rat"), Some(&cal));
-        assert!((g.prone.h - 0.55 * 0.4).abs() < 1e-4, "exact, no 0.30 floor");
+        assert!(
+            (g.prone.h - 0.55 * 0.4).abs() < 1e-4,
+            "exact, no 0.30 floor"
+        );
         // A prone image at a different resolution with authored size: the
         // absolute size wins over the (meaningless) pixel ratio, exact.
         let cal = ArtCalibration {
@@ -534,7 +519,10 @@ mod tests {
                 ..Default::default()
             }),
         };
-        let g = resolve_geometry(&creature("agresh troll chieftain", "chieftain"), Some(&cal(0.9)));
+        let g = resolve_geometry(
+            &creature("agresh troll chieftain", "chieftain"),
+            Some(&cal(0.9)),
+        );
         assert!((g.prone.h - 0.9).abs() < 1e-4, "unclamped: exact");
         // giant rat: 1 ft (0.2) clamps UP to 0.55 (factor 2.75); an
         // authored 0.1-unit prone scales up with it.
@@ -594,30 +582,5 @@ mod tests {
         // Same shape, each at its own scale.
         assert!((bear.standing.w / bear.world_h - 1.4).abs() < 1e-3);
         assert!((kobold.standing.w / kobold.world_h - 1.4).abs() < 1e-3);
-    }
-
-    /// Revision handling: refine bumps only on change; invalidate always
-    /// bumps and forces re-seeding.
-    #[test]
-    fn store_revision_semantics() {
-        let mut store = CalibrationStore::default();
-        let r0 = store.revision();
-        let cal = ArtCalibration {
-            standing: PoseCalibration {
-                size: Some(1.5),
-                aspect: Some(1.0),
-                span: None,
-                content_ratio: None,
-            },
-            prone: None,
-        };
-        store.refine("geometry_test_token", cal);
-        assert_eq!(store.revision(), r0 + 1);
-        store.refine("geometry_test_token", cal);
-        assert_eq!(store.revision(), r0 + 1, "no-change refine must not bump");
-        assert_eq!(store.resolve("geometry_test_token"), Some(cal));
-        assert_eq!(store.resolve("unseen_token"), None, "miss = fallback");
-        store.invalidate();
-        assert_eq!(store.revision(), r0 + 2);
     }
 }

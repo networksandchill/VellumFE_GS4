@@ -16,39 +16,6 @@ impl AppCore {
         self.message_processor.remote = Some(sink);
     }
 
-    /// The port our own web sidecar actually bound, once it has.
-    ///
-    /// The configured port is only a starting point -- `serve` walks upward
-    /// when it is taken, which is exactly what happens when several instances
-    /// run on one machine. The multi-account hub needs the real one so it can
-    /// skip dialing itself.
-    pub fn remote_bound_port(&self) -> Option<u16> {
-        self.message_processor
-            .remote
-            .as_ref()
-            .and_then(|sink| sink.bound_port())
-    }
-
-    /// The authenticated endpoint installed by our web sidecar. Port and
-    /// token originate from the serving task as one indivisible readiness
-    /// value, so launchers cannot advertise mismatched auth state.
-    pub fn remote_launch_endpoint(&self) -> Option<crate::core::remote::RemoteLaunchEndpoint> {
-        self.message_processor
-            .remote
-            .as_ref()
-            .and_then(|sink| sink.launch_endpoint())
-    }
-
-    /// True when a remote (phone/web) client is connected. The GUI keeps its
-    /// frame loop alive while this holds, because the frame loop is what feeds
-    /// the phone and a minimized desktop window stops painting frames.
-    pub fn has_remote_clients(&self) -> bool {
-        self.message_processor
-            .remote
-            .as_ref()
-            .is_some_and(|sink| sink.has_remote_clients())
-    }
-
     /// Re-publish radial-wheel definitions to remote clients after the
     /// wheel config changed (keybinds reload, desktop wheel editor).
     /// No-op when web is disabled.
@@ -157,42 +124,6 @@ impl AppCore {
     /// Reserved dynamic wheel name: slices are built from the current
     /// room's portal list at open time instead of TOML.
     pub const PORTAL_WHEEL_KEY: &str = "portals";
-
-    /// Slices for a wheel key: the dynamic portals wheel first
-    /// (shadowing any static wheel of that name), else the static
-    /// config lookup. Owned — dynamic slices have no home in config.
-    pub fn wheel_slices(
-        &self,
-        key: &str,
-        path: &[usize],
-    ) -> Option<Vec<crate::config::WheelSlice>> {
-        if key == Self::PORTAL_WHEEL_KEY {
-            if !path.is_empty() {
-                return None; // flat wheel: portals have no folders
-            }
-            let slices: Vec<crate::config::WheelSlice> = self
-                .portal_candidate_list()
-                .into_iter()
-                .map(|c| crate::config::WheelSlice {
-                    // The wedge shows the movement label (verb-stripped for a
-                    // plain "go gate" -> "gate"); a StringProc edge's label is
-                    // already the movement (e.g. "climb footpath"). The pick
-                    // runs c.command (a .go2 <id> for proc edges).
-                    label: c
-                        .label
-                        .split_once(' ')
-                        .map(|(_, rest)| rest.to_string())
-                        .unwrap_or_else(|| c.label.clone()),
-                    command: c.command,
-                    // Dynamic slices carry no span/inner/color: the portals
-                    // ring stays evenly spaced with the global dead zone.
-                    ..Default::default()
-                })
-                .collect();
-            return (!slices.is_empty()).then_some(slices);
-        }
-        self.config.wheel_level_slices(key, path).cloned()
-    }
 
     /// Resolve a wheel pick (remote clients): the dynamic portals wheel by
     /// index, else static config. `<target_id>`/`<target_noun>` resolve

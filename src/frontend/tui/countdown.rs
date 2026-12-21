@@ -135,23 +135,6 @@ impl Countdown {
         if cast > rt { (cast, true) } else { (rt, false) }
     }
 
-    /// Get remaining whole seconds, ceiling-rounded ("time until free").
-    ///
-    /// Applies server_time_offset to local time to account for clock drift.
-    /// Uses millisecond precision for "now" so we don't add up to ~1s of
-    /// floor bias on top of the server's whole-second RT/CT timestamp; the
-    /// old `.as_secs()` truncation biased "now" earlier, making the timer
-    /// read high. Ceiling means a displayed "1" persists until RT actually
-    /// clears, then blanks within one ~16ms render frame.
-    #[cfg(test)]
-    fn remaining_seconds(&self, server_time_offset: i64) -> i64 {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as i64;
-        Self::remaining_seconds_from(self.end_time, server_time_offset, now_ms)
-    }
-
     /// Pure ceiling math, split out so the boundary behavior is testable
     /// without depending on the wall clock. `end_time` and
     /// `server_time_offset` are whole-second server-domain values;

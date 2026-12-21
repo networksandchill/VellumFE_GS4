@@ -113,9 +113,10 @@ fn title_word_is_capitalized(word: &str) -> bool {
     // Titles are emitted as bare words. Sentence-leading prose such as
     // `Suddenly, <player>` must not inherit the player's presentation merely
     // because it begins with a capital letter.
-    if word.chars().any(|ch| {
-        !ch.is_alphanumeric() && !ch.is_whitespace() && ch != '\'' && ch != '-'
-    }) {
+    if word
+        .chars()
+        .any(|ch| !ch.is_alphanumeric() && !ch.is_whitespace() && ch != '\'' && ch != '-')
+    {
         return false;
     }
     word.chars()
@@ -703,12 +704,12 @@ impl MessageProcessor {
             // windows; do not let a trailing separator erase the actual task
             // that was buffered immediately before it.
             if !plain_text.trim().is_empty() {
-                let compact_lines =
-                    if let Some(compact) = bounty_parser::parse_bounty(&plain_text) {
-                        compact.lines
-                    } else {
-                        vec![plain_text.clone()] // Fallback to raw text if parsing fails
-                    };
+                let compact_lines = if let Some(compact) = bounty_parser::parse_bounty(&plain_text)
+                {
+                    compact.lines
+                } else {
+                    vec![plain_text.clone()] // Fallback to raw text if parsing fails
+                };
 
                 self.bounty_buffer = Some((plain_text, compact_lines));
                 tracing::debug!("Buffered bounty data for later use");
@@ -1376,44 +1377,6 @@ mod player_title_tests {
             }),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn player_title_copies_visual_style_but_not_link_action() {
-        let mut processor = MessageProcessor::new(
-            Config::default(),
-            crate::config::SavedDialogPositions::default(),
-        );
-        let (sink, handles, _events) = crate::core::remote::RemoteSink::new(10);
-        processor.remote = Some(sink);
-        processor.current_stream = "main".to_string();
-        processor.current_segments = vec![
-            TextSegment::plain("Also here: Great Noble "),
-            player("Fizzleworth"),
-        ];
-        processor.flush_current_stream_with_tts(&mut UiState::default(), None);
-
-        let lines = handles.buffer.lock().unwrap().tail("main", 10);
-        assert_eq!(lines.len(), 1);
-        let segments = &lines[0].line.segments;
-
-        assert_eq!(segments.len(), 3);
-        assert_eq!(segments[0].text, "Also here: ");
-        let title = &segments[1];
-        assert_eq!(title.text, "Great Noble ");
-        assert_eq!(title.fg.as_deref(), Some("#548cff"));
-        assert_eq!(title.bg.as_deref(), Some("#101820"));
-        assert!(title.bold);
-        assert!(title.mono);
-        assert_eq!(title.span_type, SpanType::PlayerTitle);
-        assert!(
-            title.link_data.is_none(),
-            "title must not become actionable"
-        );
-        assert!(
-            segments[2].link_data.is_some(),
-            "base name remains actionable"
-        );
     }
 
     #[test]

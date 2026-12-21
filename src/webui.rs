@@ -34,8 +34,6 @@ use crate::data::webui::{WebUiClientMessage, WebUiServerMessage};
 pub enum WebUiEvent {
     /// Connection established; carries the server's hello payload.
     Hello {
-        schema_version: u32,
-        session: crate::data::webui::WebUiSession,
         pages: Vec<crate::data::webui::WebUiPageDescriptor>,
     },
     /// Page registry changed (script started/stopped a page).
@@ -54,20 +52,12 @@ pub enum WebUiEvent {
     /// `never_connected` distinguishes "endpoint was never reachable"
     /// (wrong/loopback-bound host, firewall) from a lost session.
     Disconnected {
-        gave_up: bool,
-        never_connected: bool,
-    },
-    /// Result of a `fetch_image` request (raw encoded bytes on success).
-    ImageFetched {
-        src: String,
-        data: Result<Vec<u8>, String>,
     },
 }
 
 /// Handle to a running bridge task. Dropping the sender ends the task after
 /// the current socket closes.
 pub struct WebUiHandle {
-    pub port: u16,
     outbound_tx: mpsc::UnboundedSender<WebUiClientMessage>,
     /// None only for test handles (no bridge task behind them).
     task: Option<tokio::task::JoinHandle<()>>,
@@ -84,27 +74,6 @@ impl WebUiHandle {
         });
     }
 
-    pub fn shutdown(&self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-    }
-
-    /// Test-only handle: upstream client messages land on the returned
-    /// receiver instead of a socket, so tests can assert exactly what would
-    /// be sent to Lich.
-    #[cfg(test)]
-    pub(crate) fn test_pair() -> (WebUiHandle, mpsc::UnboundedReceiver<WebUiClientMessage>) {
-        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
-        (
-            WebUiHandle {
-                port: 0,
-                outbound_tx,
-                task: None,
-            },
-            outbound_rx,
-        )
-    }
 }
 
 impl Drop for WebUiHandle {
@@ -133,7 +102,6 @@ pub fn start(
     let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
     let task = runtime.spawn(run_bridge(host, port, token, event_tx, outbound_rx));
     WebUiHandle {
-        port,
         outbound_tx,
         task: Some(task),
     }
@@ -265,8 +233,6 @@ async fn run_bridge(
                 }
                 if attempts >= MAX_RECONNECT_ATTEMPTS {
                     let _ = event_tx.send(WebUiEvent::Disconnected {
-                        gave_up: true,
-                        never_connected: !ever_connected,
                     });
                     return;
                 }
@@ -275,8 +241,6 @@ async fn run_bridge(
 
         if event_tx
             .send(WebUiEvent::Disconnected {
-                gave_up: false,
-                never_connected: !ever_connected,
             })
             .is_err()
         {
@@ -287,63 +251,6 @@ async fn run_bridge(
         let delay = std::time::Duration::from_millis(500u64 << attempts.min(4));
         tokio::time::sleep(delay).await;
     }
-}
-
-/// Fetches one image from the WebUI server's `/files/` route on a background
-/// task; the result arrives as `WebUiEvent::ImageFetched` on `event_tx`.
-///
-/// The route requires the same auth cookie as the WebSocket. Responses are
-/// always `Connection: close` (one request per connection, server.rb), so
-/// the body is simply everything after the headers until EOF.
-pub fn fetch_image(
-    runtime: &tokio::runtime::Handle,
-    host: String,
-    port: u16,
-    token: String,
-    src: String,
-    event_tx: mpsc::UnboundedSender<WebUiEvent>,
-) {
-    runtime.spawn(async move {
-        let fetch = http_get_files(&host, port, &token, &src);
-        let data = match tokio::time::timeout(std::time::Duration::from_secs(10), fetch).await {
-            Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(err)) => Err(err.to_string()),
-            Err(_) => Err("image fetch timed out".to_string()),
-        };
-        let _ = event_tx.send(WebUiEvent::ImageFetched { src, data });
-    });
-}
-
-async fn http_get_files(host: &str, port: u16, token: &str, path: &str) -> anyhow::Result<Vec<u8>> {
-    anyhow::ensure!(
-        path.starts_with("/files/") && !path.contains("..") && !path.contains(['\r', '\n']),
-        "unsupported image source"
-    );
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    let mut stream = tokio::net::TcpStream::connect((host, port)).await?;
-    let encoded_path = path.replace(' ', "%20");
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nCookie: lich_webui={}\r\nConnection: close\r\n\r\n",
-        encoded_path, host, port, token
-    );
-    stream.write_all(request.as_bytes()).await?;
-
-    let mut response = Vec::new();
-    stream.read_to_end(&mut response).await?;
-
-    let header_end = response
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| anyhow::anyhow!("malformed HTTP response"))?;
-    let head = String::from_utf8_lossy(&response[..header_end]);
-    let status_line = head.lines().next().unwrap_or_default();
-    anyhow::ensure!(
-        status_line.split_whitespace().nth(1) == Some("200"),
-        "image fetch failed: {}",
-        status_line
-    );
-    Ok(response[header_end + 4..].to_vec())
 }
 
 /// Failure modes of a `/files/` fetch, split so the web image proxy can map
@@ -508,7 +415,6 @@ fn handle_server_text(raw: &str, event_tx: &mpsc::UnboundedSender<WebUiEvent>) {
     let event = match message {
         WebUiServerMessage::Hello {
             schema_version,
-            session,
             pages,
             ..
         } => {
@@ -519,8 +425,6 @@ fn handle_server_text(raw: &str, event_tx: &mpsc::UnboundedSender<WebUiEvent>) {
                 );
             }
             WebUiEvent::Hello {
-                schema_version,
-                session,
                 pages,
             }
         }

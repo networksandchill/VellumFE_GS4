@@ -63,27 +63,6 @@ pub const SERVICE_TAGS: &[&str] = &[
     "wizardguild",
 ];
 
-/// Split a room's tags into (service/structured, forageables). The stable
-/// side is deliberately the SMALL list — service tags plus structured
-/// `x:y` tags; everything else is treated as a forageable. Herbs are the
-/// churny side (new ones get added to the mapdb often), so classifying by
-/// exclusion means new herb tags land in Forageables with no list to
-/// maintain (owner decision 2026-08-17). Misfiled oddballs are fixed by
-/// extending SERVICE_TAGS, which rarely changes.
-pub fn partition_tags(tags: &[String]) -> (Vec<&str>, Vec<&str>) {
-    let mut service = Vec::new();
-    let mut forage = Vec::new();
-    for tag in tags {
-        let t = tag.as_str();
-        if SERVICE_TAGS.contains(&t) || t.contains(':') {
-            service.push(t);
-        } else {
-            forage.push(t);
-        }
-    }
-    (service, forage)
-}
-
 /// Rooms carrying this tag are player-shop warrens — hundreds of
 /// near-identical rooms that dwarf their town on the map.
 const PLAYERSHOP_TAG: &str = "meta:playershop";
@@ -418,10 +397,6 @@ impl MapDb {
             Slot::Unplaced { .. } => None,
         }
     }
-
-    pub fn location_of_uid(&self, uid: i64) -> Option<&str> {
-        self.location_of_room_id(self.room_id_of_uid(uid)?)
-    }
 }
 
 /// Newest `map-<timestamp>.json` in Lich's per-game data directory
@@ -521,7 +496,11 @@ pub fn find_latest_mapdb(game_data_dir: &std::path::Path) -> Option<std::path::P
             let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
                 continue;
             };
-            if best_mtime.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+            if best_mtime
+                .as_ref()
+                .map(|(t, _)| modified > *t)
+                .unwrap_or(true)
+            {
                 best_mtime = Some((modified, path));
             }
         }
@@ -663,18 +642,6 @@ mod tests {
     }
 
     #[test]
-    fn uid_lookups_prefer_placed_rooms_and_expose_all_ids() {
-        let db = MapDb::from_json(SAMPLE).unwrap();
-        // 731009 is carried by placed 369 and unplaced 50000: the map
-        // resolution answer is the placed room.
-        assert_eq!(db.room_id_of_uid(731009), Some(369));
-        assert_eq!(db.location_of_uid(731009), Some("Mist Harbor"));
-        assert_eq!(db.ids_of_uid(731009), &[369, 50000]);
-        assert_eq!(db.room_ids_with_tag("bank"), &[369]);
-        assert_eq!(db.room_ids_with_tag("nope"), &[] as &[u32]);
-    }
-
-    #[test]
     fn playershop_rooms_split_into_their_own_pseudo_location() {
         let json = r#"[
             {"id": 1, "uid": [100], "location": "Mist Harbor",
@@ -710,26 +677,5 @@ mod tests {
         assert_eq!(db.room_ids_with_tag("meta:playershop"), &[2, 3, 4]);
         // Un-located tagged rooms stay unplaced, not invented into a location.
         assert_eq!(db.location_of_room_id(4), None);
-    }
-
-    #[test]
-    fn partition_tags_splits_service_from_forageables() {
-        let tags: Vec<String> = [
-            "bank",
-            "herbalist",
-            "meta:transport",
-            "urchin:wl",
-            "acantha leaf",
-            "wolifrew lichen",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let (service, forage) = partition_tags(&tags);
-        assert_eq!(
-            service,
-            vec!["bank", "herbalist", "meta:transport", "urchin:wl"]
-        );
-        assert_eq!(forage, vec!["acantha leaf", "wolifrew lichen"]);
     }
 }

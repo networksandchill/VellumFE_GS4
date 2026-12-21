@@ -31,7 +31,7 @@ pub mod parse;
 pub mod ready_stow;
 
 pub use parse::parse_anchor;
-pub use ready_stow::{ReadyKey, ReadyStow, StowKey};
+pub use ready_stow::ReadyStow;
 
 use std::collections::HashMap;
 

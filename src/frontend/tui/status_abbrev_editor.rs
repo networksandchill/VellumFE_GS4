@@ -28,17 +28,6 @@ pub enum Column {
     Abbrev,
 }
 
-/// Result surfaced to input.rs after handling a key.
-#[derive(Debug, Clone, PartialEq)]
-pub enum StatusAbbrevEditorResult {
-    /// Persist the map and close.
-    Save,
-    /// Close without saving.
-    Cancel,
-    /// Stay open (redraw).
-    None,
-}
-
 pub struct StatusAbbrevEditor {
     /// Working rows (name, abbrev), committed on Save. Kept sorted by name on
     /// entry so the list has a stable order.

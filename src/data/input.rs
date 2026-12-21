@@ -137,16 +137,6 @@ impl KeyCode {
             .find(|(_, canonical, aliases)| *canonical == name || aliases.contains(&name))
             .map(|(code, _, _)| *code)
     }
-
-    /// Whether this is a numpad key.
-    pub fn is_keypad(self) -> bool {
-        self.keypad_name().is_some()
-    }
-}
-
-/// Every canonical numpad keybind name, in keypad order.
-pub fn keypad_names() -> impl Iterator<Item = &'static str> {
-    KEYPAD_NAMES.iter().map(|(_, name, _)| *name)
 }
 
 /// A keyboard event combining a key code and modifiers
@@ -154,21 +144,6 @@ pub fn keypad_names() -> impl Iterator<Item = &'static str> {
 pub struct KeyEvent {
     pub code: KeyCode,
     pub modifiers: KeyModifiers,
-}
-
-impl KeyEvent {
-    /// Create a new key event
-    pub fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
-        Self { code, modifiers }
-    }
-
-    /// Create a key event with no modifiers
-    pub fn from_code(code: KeyCode) -> Self {
-        Self {
-            code,
-            modifiers: KeyModifiers::NONE,
-        }
-    }
 }
 
 /// Keyboard modifiers (Ctrl, Shift, Alt).
@@ -194,20 +169,6 @@ impl KeyModifiers {
         alt: false,
     };
 
-    /// Only Shift pressed
-    pub const SHIFT: Self = KeyModifiers {
-        ctrl: false,
-        shift: true,
-        alt: false,
-    };
-
-    /// Only Alt pressed
-    pub const ALT: Self = KeyModifiers {
-        ctrl: false,
-        shift: false,
-        alt: true,
-    };
-
     /// Check if any modifiers are active
     pub fn is_empty(&self) -> bool {
         !self.ctrl && !self.shift && !self.alt
@@ -221,11 +182,6 @@ impl KeyModifiers {
     /// Check if Shift is pressed (regardless of other modifiers)
     pub fn contains_shift(&self) -> bool {
         self.shift
-    }
-
-    /// Check if Alt is pressed (regardless of other modifiers)
-    pub fn contains_alt(&self) -> bool {
-        self.alt
     }
 }
 
@@ -273,26 +229,6 @@ impl MouseEvent {
             modifiers,
         }
     }
-
-    /// Get the button if this is a button event
-    pub fn button(&self) -> Option<MouseButton> {
-        match self.kind {
-            MouseEventKind::Down(btn) | MouseEventKind::Up(btn) | MouseEventKind::Drag(btn) => {
-                Some(btn)
-            }
-            _ => None,
-        }
-    }
-
-    /// Check if this is a left click (down event)
-    pub fn is_left_click(&self) -> bool {
-        matches!(self.kind, MouseEventKind::Down(MouseButton::Left))
-    }
-
-    /// Check if this is a right click (down event)
-    pub fn is_right_click(&self) -> bool {
-        matches!(self.kind, MouseEventKind::Down(MouseButton::Right))
-    }
 }
 
 #[cfg(test)]
@@ -312,31 +248,6 @@ mod tests {
     // ===========================================
     // Numpad name table
     // ===========================================
-
-    /// No canonical name may contain '+', or it would collide with the modifier
-    /// separator and become unbindable with modifiers - the original bug.
-    #[test]
-    fn canonical_keypad_names_have_no_modifier_separator() {
-        for name in keypad_names() {
-            assert!(
-                !name.contains('+'),
-                "canonical name {name} contains the modifier separator"
-            );
-        }
-    }
-
-    #[test]
-    fn keypad_names_round_trip_to_their_codes() {
-        for name in keypad_names() {
-            let code = KeyCode::from_keypad_name(name)
-                .unwrap_or_else(|| panic!("{name} should resolve to a key code"));
-            assert_eq!(
-                code.keypad_name(),
-                Some(name),
-                "{name} did not round-trip back to itself"
-            );
-        }
-    }
 
     #[test]
     fn legacy_symbol_names_resolve_to_canonical_codes() {
@@ -367,25 +278,6 @@ mod tests {
             Some("num_plus"),
             "an alias must never become the canonical name"
         );
-    }
-
-    #[test]
-    fn all_sixteen_numpad_keys_are_named() {
-        assert_eq!(keypad_names().count(), 16);
-    }
-
-    #[test]
-    fn non_keypad_codes_have_no_keypad_name() {
-        for code in [
-            KeyCode::Enter,
-            KeyCode::Up,
-            KeyCode::Home,
-            KeyCode::Char('5'),
-            KeyCode::F(5),
-        ] {
-            assert_eq!(code.keypad_name(), None);
-            assert!(!code.is_keypad());
-        }
     }
 
     #[test]
@@ -496,118 +388,15 @@ mod tests {
     }
 
     #[test]
-    fn test_key_modifiers_shift() {
-        let mods = KeyModifiers::SHIFT;
-        assert!(!mods.ctrl);
-        assert!(mods.shift);
-        assert!(!mods.alt);
-        assert!(!mods.is_empty());
-        assert!(mods.contains_shift());
-    }
-
-    #[test]
-    fn test_key_modifiers_alt() {
-        let mods = KeyModifiers::ALT;
-        assert!(!mods.ctrl);
-        assert!(!mods.shift);
-        assert!(mods.alt);
-        assert!(!mods.is_empty());
-        assert!(mods.contains_alt());
-    }
-
-    #[test]
-    fn test_key_modifiers_combined() {
-        let mods = KeyModifiers {
-            ctrl: true,
-            shift: true,
-            alt: false,
-        };
-        assert!(mods.contains_ctrl());
-        assert!(mods.contains_shift());
-        assert!(!mods.contains_alt());
-        assert!(!mods.is_empty());
-    }
-
-    #[test]
-    fn test_key_modifiers_all() {
-        let mods = KeyModifiers {
-            ctrl: true,
-            shift: true,
-            alt: true,
-        };
-        assert!(mods.contains_ctrl());
-        assert!(mods.contains_shift());
-        assert!(mods.contains_alt());
-    }
-
-    #[test]
     fn test_key_modifiers_default() {
         let mods = KeyModifiers::default();
         assert!(mods.is_empty());
         assert_eq!(mods, KeyModifiers::NONE);
     }
 
-    #[test]
-    fn test_key_modifiers_equality() {
-        assert_eq!(KeyModifiers::NONE, KeyModifiers::NONE);
-        assert_eq!(KeyModifiers::CTRL, KeyModifiers::CTRL);
-        assert_ne!(KeyModifiers::CTRL, KeyModifiers::SHIFT);
-        assert_ne!(KeyModifiers::ALT, KeyModifiers::NONE);
-    }
-
-    #[test]
-    fn test_key_modifiers_hash() {
-        use std::collections::HashSet;
-        let mut set = HashSet::new();
-        set.insert(KeyModifiers::NONE);
-        set.insert(KeyModifiers::CTRL);
-        set.insert(KeyModifiers::SHIFT);
-        assert_eq!(set.len(), 3);
-    }
-
     // ===========================================
     // KeyEvent tests
     // ===========================================
-
-    #[test]
-    fn test_key_event_new() {
-        let event = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CTRL);
-        assert_eq!(event.code, KeyCode::Char('c'));
-        assert!(event.modifiers.contains_ctrl());
-    }
-
-    #[test]
-    fn test_key_event_from_code() {
-        let event = KeyEvent::from_code(KeyCode::Enter);
-        assert_eq!(event.code, KeyCode::Enter);
-        assert!(event.modifiers.is_empty());
-    }
-
-    #[test]
-    fn test_key_event_equality() {
-        let event1 = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
-        let event2 = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
-        let event3 = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::SHIFT);
-
-        assert_eq!(event1, event2);
-        assert_ne!(event1, event3);
-    }
-
-    #[test]
-    fn test_key_event_hash() {
-        use std::collections::HashSet;
-        let mut set = HashSet::new();
-        set.insert(KeyEvent::from_code(KeyCode::Char('a')));
-        set.insert(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CTRL));
-        assert_eq!(set.len(), 2);
-    }
-
-    #[test]
-    fn test_key_event_clone() {
-        let event = KeyEvent::new(KeyCode::F(5), KeyModifiers::ALT);
-        let cloned = event;
-        assert_eq!(event, cloned);
-    }
 
     // ===========================================
     // MouseButton tests
@@ -703,105 +492,6 @@ mod tests {
             KeyModifiers::CTRL,
         );
         assert!(event.modifiers.contains_ctrl());
-    }
-
-    #[test]
-    fn test_mouse_event_button_down() {
-        let event = MouseEvent::new(
-            MouseEventKind::Down(MouseButton::Left),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert_eq!(event.button(), Some(MouseButton::Left));
-    }
-
-    #[test]
-    fn test_mouse_event_button_up() {
-        let event = MouseEvent::new(
-            MouseEventKind::Up(MouseButton::Right),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert_eq!(event.button(), Some(MouseButton::Right));
-    }
-
-    #[test]
-    fn test_mouse_event_button_drag() {
-        let event = MouseEvent::new(
-            MouseEventKind::Drag(MouseButton::Middle),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert_eq!(event.button(), Some(MouseButton::Middle));
-    }
-
-    #[test]
-    fn test_mouse_event_button_none() {
-        let moved = MouseEvent::new(MouseEventKind::Moved, 0, 0, KeyModifiers::NONE);
-        assert_eq!(moved.button(), None);
-
-        let scroll_up = MouseEvent::new(MouseEventKind::ScrollUp, 0, 0, KeyModifiers::NONE);
-        assert_eq!(scroll_up.button(), None);
-
-        let scroll_down = MouseEvent::new(MouseEventKind::ScrollDown, 0, 0, KeyModifiers::NONE);
-        assert_eq!(scroll_down.button(), None);
-    }
-
-    #[test]
-    fn test_is_left_click() {
-        let left_down = MouseEvent::new(
-            MouseEventKind::Down(MouseButton::Left),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert!(left_down.is_left_click());
-
-        let left_up = MouseEvent::new(
-            MouseEventKind::Up(MouseButton::Left),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert!(!left_up.is_left_click());
-
-        let right_down = MouseEvent::new(
-            MouseEventKind::Down(MouseButton::Right),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert!(!right_down.is_left_click());
-    }
-
-    #[test]
-    fn test_is_right_click() {
-        let right_down = MouseEvent::new(
-            MouseEventKind::Down(MouseButton::Right),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert!(right_down.is_right_click());
-
-        let right_up = MouseEvent::new(
-            MouseEventKind::Up(MouseButton::Right),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert!(!right_up.is_right_click());
-
-        let left_down = MouseEvent::new(
-            MouseEventKind::Down(MouseButton::Left),
-            0,
-            0,
-            KeyModifiers::NONE,
-        );
-        assert!(!left_down.is_right_click());
     }
 
     #[test]

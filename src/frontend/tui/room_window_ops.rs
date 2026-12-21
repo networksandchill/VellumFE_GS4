@@ -26,53 +26,6 @@ impl TuiFrontend {
         }
     }
 
-    /// Clear all components in a room window (called when pushStream id="room")
-    pub fn room_window_clear_components(&mut self, window_name: &str) {
-        if let Some(room_window) = self.widget_manager.room_windows.get_mut(window_name) {
-            room_window.clear_all_components();
-            tracing::debug!("Cleared all components for room window '{}'", window_name);
-        }
-    }
-
-    /// Start building a room component
-    pub fn room_window_start_component(&mut self, window_name: &str, component_id: String) {
-        if let Some(room_window) = self.widget_manager.room_windows.get_mut(window_name) {
-            room_window.start_component(component_id);
-        }
-    }
-
-    /// Add a segment to the current component in a room window
-    pub fn room_window_add_segment(
-        &mut self,
-        window_name: &str,
-        segment: crate::data::widget::TextSegment,
-    ) {
-        if let Some(room_window) = self.widget_manager.room_windows.get_mut(window_name) {
-            room_window.add_segment(segment);
-        }
-    }
-
-    /// Finish the current line in a room component
-    pub fn room_window_finish_line(&mut self, window_name: &str) {
-        if let Some(room_window) = self.widget_manager.room_windows.get_mut(window_name) {
-            room_window.finish_line();
-        }
-    }
-
-    /// Finish building the current component in a room window
-    pub fn room_window_finish_component(&mut self, window_name: &str) {
-        if let Some(room_window) = self.widget_manager.room_windows.get_mut(window_name) {
-            room_window.finish_component();
-        }
-    }
-
-    /// Set the title of a room window
-    pub fn room_window_set_title(&mut self, window_name: &str, title: String) {
-        if let Some(room_window) = self.widget_manager.room_windows.get_mut(window_name) {
-            room_window.set_title(title);
-        }
-    }
-
     /// Find a link at a given mouse position in a text or room window
     pub fn link_at_position(
         &self,

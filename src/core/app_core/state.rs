@@ -64,15 +64,6 @@ pub struct AppCore {
     pub message_processor: MessageProcessor,
 
     // === Stream Management ===
-    /// Current active stream ID (where text is being routed)
-    pub current_stream: String,
-
-    /// If true, discard text because no window exists for stream
-    pub discard_current_stream: bool,
-
-    /// Buffer for accumulating multi-line stream content
-    pub stream_buffer: String,
-
     /// Set when core wrote `config.appearance` outside the GUI's own
     /// funnel (skin-pack install/import) — the GUI must copy the store
     /// into its `ui_settings` next frame or its layout save would stomp
@@ -129,7 +120,10 @@ pub struct AppCore {
     pub field_overrides: crate::config::creature_field::FieldOverrides,
     pub(crate) scene_pick_inputs: Option<(Option<i64>, Option<String>, Option<String>)>,
     #[allow(clippy::type_complexity)]
-    pub(crate) field_params_inputs: Option<(Option<String>, crate::config::creature_field::FieldOverrides)>,
+    pub(crate) field_params_inputs: Option<(
+        Option<String>,
+        crate::config::creature_field::FieldOverrides,
+    )>,
     /// Game commands core logic queued outside the typed-command path (e.g.
     /// target cycling): the keybind-action dispatch returns no outcomes, so
     /// core-initiated sends ride the same per-frame `take_outbound` drain as
@@ -139,9 +133,6 @@ pub struct AppCore {
     /// Performance statistics tracking
     pub perf_stats: PerformanceStats,
 
-    /// Whether to show performance stats
-    pub show_perf_stats: bool,
-
     /// Sound player for highlight sounds
     pub sound_player: Option<crate::sound::SoundPlayer>,
 
@@ -150,8 +141,6 @@ pub struct AppCore {
 
     /// Queued haptic (rumble) events for frontends to drain (haptics.rs)
     pub pending_haptics: Vec<super::HapticEvent>,
-    /// Last-seen state for haptic transition detection
-    pub(crate) haptic_prev: super::HapticSnapshot,
     /// Cooldown clock for highlight-driven rumble (haptics.rs)
     pub(crate) last_highlight_rumble: Option<std::time::Instant>,
 
@@ -201,10 +190,6 @@ pub struct AppCore {
     /// in the render loop.
     pub indicator_templates:
         std::collections::HashMap<String, crate::config::IndicatorTemplateEntry>,
-    /// Latest Jinx catalog (all installable assets across repos), delivered by
-    /// the worker's `Catalog` request and read by the GUI Assets panel. None
-    /// until first fetched; the panel triggers a refresh on open.
-    pub jinx_catalog: Option<Vec<crate::core::jinx::worker::CatalogEntry>>,
     /// One-shot: emit the "game data is stale" login nudge on the first game
     /// text of the session. Set true at construction, cleared after firing.
     jinx_nudge_pending: bool,
@@ -295,12 +280,6 @@ pub struct AppCore {
 
     /// Dirty flag - true if state changed and needs re-render
     pub needs_render: bool,
-
-    /// Track if current chunk has main stream text
-    pub chunk_has_main_text: bool,
-
-    /// Track if current chunk has silent updates (vitals, buffs, etc.)
-    pub chunk_has_silent_updates: bool,
 
     /// Track if layout has been modified since last .savelayout
     pub layout_modified_since_save: bool,
@@ -419,8 +398,10 @@ pub struct AppCore {
     /// Upstream state is the union: the key set is replayed on a fresh
     /// socket's Hello so renders resume after a bridge reconnect, and Lich
     /// is unsubscribed only when a page's last consumer leaves.
-    pub(crate) webui_subscribed:
-        std::collections::HashMap<String, std::collections::HashSet<crate::core::remote::WebUiConsumer>>,
+    pub(crate) webui_subscribed: std::collections::HashMap<
+        String,
+        std::collections::HashSet<crate::core::remote::WebUiConsumer>,
+    >,
 }
 
 impl AppCore {
@@ -481,140 +462,6 @@ impl AppCore {
         self.gameobj_data = None;
         self.message_processor.reset_gameobj_cache();
         self.gameobj_data().type_count()
-    }
-
-    /// Create a new AppCore instance
-    /// Disk-free constructor for unit tests: default config, empty layout,
-    /// no cmdlist/sound, TTS disabled. Never touches VELLUM_FE_DIR.
-    #[cfg(test)]
-    pub(crate) fn new_for_test() -> Self {
-        let config = Config::default();
-        let layout = Layout {
-            windows: Vec::new(),
-            terminal_width: None,
-            terminal_height: None,
-            base_layout: None,
-            theme: None,
-            unknown_windows: Vec::new(),
-            deleted_windows: Vec::new(),
-        };
-        let saved_dialog_positions: crate::config::SavedDialogPositions = Default::default();
-        let message_processor =
-            MessageProcessor::new(config.clone(), saved_dialog_positions.clone());
-        let parser = XmlParser::with_presets(Vec::new(), config.event_patterns.clone());
-        let tts_manager = crate::tts::TtsManager::new(false, 1.0, 1.0);
-        let keybind_map = Self::build_keybind_map(&config);
-        let temp = std::env::temp_dir().join("vellum-fe-test");
-
-        Self {
-            config,
-            map: crate::core::map_service::MapService::new(
-                temp.join("cache"),
-                temp.join("map_overrides.json"),
-            ),
-            map_updater: crate::core::mapdb_update::MapDbUpdater::new(temp.join("mapdb")),
-            jinx_worker: crate::core::jinx::worker::JinxWorker::new(None),
-            skill_trainer_worker: Default::default(),
-            pending_goals_launches: std::collections::VecDeque::new(),
-            staged_goals_launch: None,
-            custom_status_expiries: std::collections::HashMap::new(),
-            alerts: crate::core::alerts::AlertState::new(),
-            alert_packs: Vec::new(),
-            alertpack_approvals: Default::default(),
-            last_pack_scope: None,
-            alert_packs_loaded: false,
-            indicator_templates: std::collections::HashMap::new(),
-            jinx_catalog: None,
-            jinx_nudge_pending: true,
-            travel: Default::default(),
-            pending_urchin_refresh: None,
-            pending_day_pass_scan: None,
-            day_pass_scan_open: None,
-            day_pass_sack_probed: false,
-            timed_commands: Vec::new(),
-            item_mover: crate::core::item_mover::ItemMover::new(),
-            last_announced_inv_token: String::new(),
-            last_announced_view_generation: 0,
-            hand_stash: None,
-            hand_stash_stack: Vec::new(),
-            remote_map_cache: None,
-            last_remote_map_revision: 0,
-            pending_map_views: Vec::new(),
-            layout,
-            display: Default::default(),
-            game_state: GameState::new(),
-            ui_state: UiState::new(),
-            parser,
-            message_processor,
-            current_stream: String::from("main"),
-            discard_current_stream: false,
-            stream_buffer: String::new(),
-            appearance_changed_externally: false,
-            cmdlist: None,
-            menu_request_counter: 0,
-            pending_menu_requests: HashMap::new(),
-            menu_categories: HashMap::new(),
-            last_link_click_pos: None,
-            last_tab_move: None,
-            tab_undo_to_apply: None,
-            creature_field: Default::default(),
-            creature_field_synced_gen: 0,
-            creature_field_synced_cal: 0,
-            stage_scene: None,
-            stage_scene_name: None,
-            default_stage_scene: None,
-            default_scene_name: None,
-            field_overrides: crate::config::creature_field::FieldOverrides::load(),
-            scene_pick_inputs: None, field_params_inputs: None,
-            queued_game_commands: Vec::new(),
-            perf_stats: PerformanceStats::new(),
-            show_perf_stats: false,
-            sound_player: None,
-            tts_manager,
-            pending_haptics: Vec::new(),
-            haptic_prev: Default::default(),
-            last_highlight_rumble: None,
-            evidence: crate::core::evidence::EvidenceStore::default(),
-            nav_room_id: None,
-            lich_room_id: None,
-            room_subtitle: None,
-            room_images: None,
-            room_components: HashMap::new(),
-            current_room_component: None,
-            room_window_dirty: false,
-            running: true,
-            needs_render: true,
-            chunk_has_main_text: false,
-            chunk_has_silent_updates: false,
-            layout_modified_since_save: false,
-            layout_autosave_pending: None,
-            save_reminder_shown: false,
-            force_show_command_input: false,
-            reconnect_requested: false,
-            disconnect_requested: false,
-            detach_quit_supported: false,
-            launch_requested: None,
-            base_layout_name: None,
-            keybind_map,
-            hotbar_key_conflicts: Vec::new(),
-            gameobj_data: None,
-            foreach: Default::default(),
-            saved_dialog_positions,
-            window_registry: Default::default(),
-            window_registry_dirty: false,
-            character_state_saved_gen: 0,
-            webui_bridge: None,
-            webui_rx: None,
-            webui_event_tx: None,
-            webui_endpoint: None,
-            webui_handshake_sent: false,
-            webui_pages: Vec::new(),
-            webui_available: false,
-            lich_connected: false,
-            webui_gui_tx: None,
-            webui_pending_raw: Vec::new(),
-            webui_subscribed: std::collections::HashMap::new(),
-        }
     }
 
     pub fn new(config: Config) -> Result<Self> {
@@ -737,7 +584,6 @@ impl AppCore {
             last_pack_scope: None,
             alert_packs_loaded: false,
             indicator_templates: std::collections::HashMap::new(),
-            jinx_catalog: None,
             jinx_nudge_pending: true,
             travel: Default::default(),
             pending_urchin_refresh: None,
@@ -759,9 +605,6 @@ impl AppCore {
             ui_state: UiState::new(),
             parser,
             message_processor,
-            current_stream: String::from("main"),
-            discard_current_stream: false,
-            stream_buffer: String::new(),
             appearance_changed_externally: false,
             cmdlist,
             menu_request_counter: 0,
@@ -778,14 +621,13 @@ impl AppCore {
             default_stage_scene: None,
             default_scene_name: None,
             field_overrides: crate::config::creature_field::FieldOverrides::load(),
-            scene_pick_inputs: None, field_params_inputs: None,
+            scene_pick_inputs: None,
+            field_params_inputs: None,
             queued_game_commands: Vec::new(),
             perf_stats: PerformanceStats::new(),
-            show_perf_stats: false,
             sound_player,
             tts_manager,
             pending_haptics: Vec::new(),
-            haptic_prev: Default::default(),
             last_highlight_rumble: None,
             evidence: crate::core::evidence::EvidenceStore::default(),
             nav_room_id: None,
@@ -797,8 +639,6 @@ impl AppCore {
             room_window_dirty: false,
             running: true,
             needs_render: true,
-            chunk_has_main_text: false,
-            chunk_has_silent_updates: false,
             layout_modified_since_save: false,
             layout_autosave_pending: None,
             save_reminder_shown: false,
@@ -892,11 +732,6 @@ impl AppCore {
             .map(|id| id.to_ascii_uppercase())
             .collect();
         self.message_processor.set_claimed_indicator_ids(claimed);
-    }
-
-    /// Look up a status template by id (case-insensitive) from the cache.
-    pub fn indicator_template(&self, id: &str) -> Option<&crate::config::IndicatorTemplateEntry> {
-        self.indicator_templates.get(&id.to_ascii_uppercase())
     }
 
     /// Whether some indicator template's condition `states` reference this id
@@ -1741,33 +1576,6 @@ impl AppCore {
         crate::config::GameType::from_game_string(self.config.connection.game.as_deref())
     }
 
-    /// Generate a unique spacer widget name based on existing spacers in layout
-    /// Uses max number + 1 algorithm, checking ALL widgets including hidden ones
-    /// Pattern: spacer_1, spacer_2, spacer_3, etc.
-    pub fn generate_spacer_name(layout: &Layout) -> String {
-        let max_number = layout
-            .windows
-            .iter()
-            .filter_map(|w| {
-                // Only consider spacer widgets
-                match w {
-                    crate::config::WindowDef::Spacer { base, .. } => {
-                        // Extract number from name like "spacer_5"
-                        if let Some(num_str) = base.name.strip_prefix("spacer_") {
-                            num_str.parse::<u32>().ok()
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                }
-            })
-            .max()
-            .unwrap_or(0);
-
-        format!("spacer_{}", max_number + 1)
-    }
-
     /// Feed-injected dot-commands (`<vellumCmd cmd=".."/>`, emitted by Lich
     /// scripts) waiting for the frontend's normal dot-command dispatch.
     /// Drained once per frame/tick by each frontend.
@@ -1786,13 +1594,6 @@ impl AppCore {
     /// frontend runtime closes the connection but keeps the app running.
     pub fn take_disconnect_request(&mut self) -> bool {
         std::mem::take(&mut self.disconnect_requested)
-    }
-
-    /// Consume a pending `.launch <character>` request (see `launch_requested`).
-    /// Returns the character name at most once per request; the frontend
-    /// runtime then runs the SSH-launcher flow and attaches.
-    pub fn take_launch_request(&mut self) -> Option<String> {
-        std::mem::take(&mut self.launch_requested)
     }
 
     /// Add a system message to a window that receives the "main" stream.
@@ -1989,32 +1790,12 @@ impl AppCore {
         self.add_system_message(&format!("VellumFE v{}", version));
     }
 
-    /// Start search mode (Ctrl+F)
-    pub fn start_search_mode(&mut self) {
-        self.ui_state.input_mode = crate::data::ui_state::InputMode::Search;
-        self.ui_state.search_input.clear();
-        self.ui_state.search_cursor = 0;
-        self.needs_render = true;
-    }
-
     /// Get the focused window name (or "main" as default)
     pub fn get_focused_window_name(&self) -> String {
         self.ui_state
             .focused_window
             .clone()
             .unwrap_or_else(|| "main".to_string())
-    }
-
-    /// Clear search mode
-    pub fn clear_search_mode(&mut self) {
-        // Exit search mode
-        if self.ui_state.input_mode == crate::data::ui_state::InputMode::Search {
-            self.ui_state.input_mode = crate::data::ui_state::InputMode::Normal;
-        }
-
-        self.ui_state.search_input.clear();
-        self.ui_state.search_cursor = 0;
-        self.needs_render = true;
     }
 }
 

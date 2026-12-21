@@ -205,9 +205,8 @@ pub fn read_pack_bytes(zip_bytes: &[u8]) -> Result<SkinPack, String> {
             .read_to_end(&mut bytes)
             .map_err(|e| format!("reading '{raw}': {e}"))?;
         if rel == "skin.toml" {
-            manifest_text = Some(
-                String::from_utf8(bytes).map_err(|_| "skin.toml is not UTF-8".to_string())?,
-            );
+            manifest_text =
+                Some(String::from_utf8(bytes).map_err(|_| "skin.toml is not UTF-8".to_string())?);
         } else {
             files.insert(rel, bytes);
         }
@@ -234,9 +233,11 @@ fn parse_manifest(text: &str) -> Result<SkinPackManifest, String> {
     let manifest: SkinPackManifest =
         toml::from_str(text).map_err(|e| format!("skin.toml does not parse: {e}"))?;
     if manifest.format == 0 {
-        return Err("skin.toml has no `format` key — this is a legacy skin, not a pack \
+        return Err(
+            "skin.toml has no `format` key — this is a legacy skin, not a pack \
                     (use `vellum-fe migrate-skin` to convert it)"
-            .to_string());
+                .to_string(),
+        );
     }
     if manifest.format > FORMAT_VERSION {
         return Err(format!(
@@ -264,8 +265,8 @@ fn collect_dir_files(
                 .map(|c| c.as_os_str().to_string_lossy())
                 .collect::<Vec<_>>()
                 .join("/");
-            let bytes = std::fs::read(&path)
-                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            let bytes =
+                std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
             out.insert(key, bytes);
         }
     }
@@ -347,9 +348,9 @@ pub fn validate(pack: &SkinPack) -> Findings {
                 .iter()
                 .any(|ext| pack.files.contains_key(&format!("{stem}.{ext}")));
             if !has_image {
-                findings
-                    .warnings
-                    .push(format!("'{path}': sidecar with no matching image in the pack"));
+                findings.warnings.push(format!(
+                    "'{path}': sidecar with no matching image in the pack"
+                ));
             }
             match std::str::from_utf8(bytes) {
                 Ok(text) => {
@@ -357,7 +358,9 @@ pub fn validate(pack: &SkinPack) -> Findings {
                         findings.errors.push(format!("'{path}': {err}"));
                     }
                 }
-                Err(_) => findings.errors.push(format!("'{path}': sidecar is not UTF-8")),
+                Err(_) => findings
+                    .errors
+                    .push(format!("'{path}': sidecar is not UTF-8")),
             }
         }
     }
@@ -381,11 +384,12 @@ pub fn validate(pack: &SkinPack) -> Findings {
         .default_frame
         .iter()
         .map(|stem| ("assignments.default_frame".to_string(), stem.clone()))
-        .chain(
-            a.control_frames
-                .iter()
-                .map(|(control, stem)| (format!("assignments.control_frames.{control}"), stem.clone())),
-        )
+        .chain(a.control_frames.iter().map(|(control, stem)| {
+            (
+                format!("assignments.control_frames.{control}"),
+                stem.clone(),
+            )
+        }))
         .collect();
     for (label, stem) in frame_stems {
         if is_none_sentinel(&stem) {
@@ -397,15 +401,25 @@ pub fn validate(pack: &SkinPack) -> Findings {
                 .any(|key| key.eq_ignore_ascii_case(&format!("frames/{stem}.{ext}")))
         });
         if !found {
-            findings
-                .errors
-                .push(format!("{label} = '{stem}' has no frames/{stem}.* in the pack"));
+            findings.errors.push(format!(
+                "{label} = '{stem}' has no frames/{stem}.* in the pack"
+            ));
         }
     }
     for (label, category, set, required_role) in [
-        ("assignments.compass_set", "compass", &a.compass_set, Some("rose")),
+        (
+            "assignments.compass_set",
+            "compass",
+            &a.compass_set,
+            Some("rose"),
+        ),
         ("assignments.edge_set", "edges", &a.edge_set, None),
-        ("assignments.status_icon_set", "statusicons", &a.status_icon_set, None),
+        (
+            "assignments.status_icon_set",
+            "statusicons",
+            &a.status_icon_set,
+            None,
+        ),
     ] {
         let Some(set) = set else { continue };
         if is_none_sentinel(set) {
@@ -418,9 +432,9 @@ pub fn validate(pack: &SkinPack) -> Findings {
             .filter(|key| key.to_ascii_lowercase().starts_with(&prefix))
             .collect();
         if members.is_empty() {
-            findings
-                .errors
-                .push(format!("{label} = '{set}' has no {category}/{set}/ folder in the pack"));
+            findings.errors.push(format!(
+                "{label} = '{set}' has no {category}/{set}/ folder in the pack"
+            ));
             continue;
         }
         if let Some(role) = required_role {
@@ -504,7 +518,10 @@ pub struct InstallReport {
 pub fn install_files(pack: &SkinPack) -> anyhow::Result<InstallReport> {
     let findings = validate(pack);
     if !findings.ok() {
-        anyhow::bail!("pack failed validation:\n  {}", findings.errors.join("\n  "));
+        anyhow::bail!(
+            "pack failed validation:\n  {}",
+            findings.errors.join("\n  ")
+        );
     }
     let pool_root = Config::global_images_dir()?;
     let mut report = InstallReport {
@@ -573,7 +590,9 @@ pub fn install_files(pack: &SkinPack) -> anyhow::Result<InstallReport> {
         if dest_rel == pack_path {
             report.installed.push(dest_rel.to_string());
         } else {
-            report.renamed.push((pack_path.to_string(), dest_rel.to_string()));
+            report
+                .renamed
+                .push((pack_path.to_string(), dest_rel.to_string()));
         }
         // Extract embedded metadata to a sidecar when the pack shipped
         // none — the pool working-copy convention (read_sidecar would do
@@ -595,7 +614,10 @@ pub fn install_files(pack: &SkinPack) -> anyhow::Result<InstallReport> {
     for (unit, paths) in &units {
         // Does any file in this unit collide with different existing art?
         let collision = paths.iter().any(|path| {
-            differs(&pool_root.join(path.replace('/', std::path::MAIN_SEPARATOR_STR)), &pack.files[path])
+            differs(
+                &pool_root.join(path.replace('/', std::path::MAIN_SEPARATOR_STR)),
+                &pack.files[path],
+            )
         });
         match unit {
             Unit::Convention => {
@@ -656,21 +678,6 @@ pub fn install_files(pack: &SkinPack) -> anyhow::Result<InstallReport> {
     Ok(report)
 }
 
-/// Persist install-time assignments into the appearance store: the
-/// character file plus the characterless base copy (the same pair the GUI
-/// funnel writes, so headless installs and the web doll stay in step).
-pub fn apply_assignments(assignments: &Assignments, character: Option<&str>) -> anyhow::Result<()> {
-    let mut appearance = AppearanceSettings::load_or_migrate(character);
-    assignments.apply_to(&mut appearance);
-    appearance.save(character)?;
-    if character.is_some() {
-        if let Err(err) = appearance.save(None) {
-            tracing::warn!("base appearance.toml not updated: {err:#}");
-        }
-    }
-    Ok(())
-}
-
 /// First `stem`, `stem-2`, `stem-3`, … with no existing file of any image
 /// extension (or sidecar) in the category folder.
 fn fresh_flat_stem(pool_root: &Path, category: &str, stem: &str) -> String {
@@ -711,7 +718,10 @@ fn replace_stem(file: &str, stem: &str, fresh: &str) -> String {
 fn rewrite_flat_assignment(a: &mut Assignments, category: &str, stem: &str, fresh: &str) {
     match category {
         "frames" => {
-            if a.default_frame.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(stem)) {
+            if a.default_frame
+                .as_deref()
+                .is_some_and(|f| f.eq_ignore_ascii_case(stem))
+            {
                 a.default_frame = Some(fresh.to_string());
             }
             for value in a.control_frames.values_mut() {
@@ -761,8 +771,8 @@ fn rewrite_set_assignment(a: &mut Assignments, category: &str, set: &str, fresh:
 /// re-applies the assignments any time; `.skins` lists it alongside legacy
 /// skins (same dir convention, distinguished by the `format` key).
 pub fn write_preset(name: &str, manifest: &SkinPackManifest) -> anyhow::Result<()> {
-    let name = sanitize_pack_name(name)
-        .ok_or_else(|| anyhow::anyhow!("invalid preset name '{name}'"))?;
+    let name =
+        sanitize_pack_name(name).ok_or_else(|| anyhow::anyhow!("invalid preset name '{name}'"))?;
     let dir = Config::skins_dir()?.join(&name);
     std::fs::create_dir_all(&dir)?;
     let text = toml::to_string_pretty(manifest)
@@ -770,22 +780,6 @@ pub fn write_preset(name: &str, manifest: &SkinPackManifest) -> anyhow::Result<(
     super::write_atomic(&dir.join("skin.toml"), text)
         .map_err(|e| anyhow::anyhow!("cannot write preset '{name}': {e}"))?;
     Ok(())
-}
-
-/// Load `global/skins/<name>/skin.toml` as a preset. `None` when the skin
-/// doesn't exist or is a LEGACY live-manifest skin (no `format` key) — the
-/// caller falls through to the legacy path.
-pub fn load_preset(name: &str) -> Option<SkinPackManifest> {
-    let path = Config::skins_dir().ok()?.join(name).join("skin.toml");
-    let text = std::fs::read_to_string(path).ok()?;
-    if toml::from_str::<toml::Value>(&text)
-        .ok()?
-        .get("format")
-        .is_none()
-    {
-        return None;
-    }
-    parse_manifest(&text).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -799,10 +793,7 @@ pub fn load_preset(name: &str) -> Option<SkinPackManifest> {
 /// metadata, includes the sidecar files too, validates, and zips.
 /// Legacy `<set>_<role>.png` prefix art is re-homed to the foldered form
 /// so packs are always foldered.
-pub fn export(
-    appearance: &AppearanceSettings,
-    name: &str,
-) -> anyhow::Result<(PathBuf, Findings)> {
+pub fn export(appearance: &AppearanceSettings, name: &str) -> anyhow::Result<(PathBuf, Findings)> {
     let name = sanitize_pack_name(name)
         .ok_or_else(|| anyhow::anyhow!("invalid pack name '{name}' (letters, digits, - _ only)"))?;
     let assignments = Assignments::from_appearance(appearance);
@@ -818,14 +809,19 @@ pub fn export(
             .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", abs.display()))?;
         let sidecar = abs.with_extension("toml");
         let sidecar_text = std::fs::read_to_string(&sidecar).ok();
-        let bytes = match (&sidecar_text, rel_dest.to_ascii_lowercase().ends_with(".png")) {
+        let bytes = match (
+            &sidecar_text,
+            rel_dest.to_ascii_lowercase().ends_with(".png"),
+        ) {
             (Some(meta), true) => {
                 super::png_meta::write_embedded_bytes(&bytes, meta).unwrap_or(bytes)
             }
             _ => bytes,
         };
         if let Some(meta) = sidecar_text {
-            let stem = rel_dest.rsplit_once('.').map_or(rel_dest.as_str(), |(s, _)| s);
+            let stem = rel_dest
+                .rsplit_once('.')
+                .map_or(rel_dest.as_str(), |(s, _)| s);
             files.insert(format!("{stem}.toml"), meta.into_bytes());
         }
         files.insert(rel_dest, bytes);
@@ -860,9 +856,10 @@ pub fn export(
         }
     }
     for stem in &frame_stems {
-        let found = files
-            .keys()
-            .any(|key| key.to_ascii_lowercase().starts_with(&format!("frames/{stem}.")));
+        let found = files.keys().any(|key| {
+            key.to_ascii_lowercase()
+                .starts_with(&format!("frames/{stem}."))
+        });
         if !found {
             anyhow::bail!("assigned frame '{stem}' is not in the pool — cannot export");
         }
@@ -1014,7 +1011,9 @@ pub fn migrate_legacy(skin_name: &str) -> anyhow::Result<(SkinPack, Vec<String>)
         doc.insert("kind", toml_edit::value(DollSidecar::KIND));
         doc.insert(
             "anchors",
-            toml_edit::Item::Table(super::pool::anchors_toml_table(&manifest.injury_doll.anchors)),
+            toml_edit::Item::Table(super::pool::anchors_toml_table(
+                &manifest.injury_doll.anchors,
+            )),
         );
         doc.insert(
             "dots",
@@ -1172,7 +1171,10 @@ pub fn migrate_legacy(skin_name: &str) -> anyhow::Result<(SkinPack, Vec<String>)
     // "button.hover", ...); the dot is not filename-safe, so the stem
     // swaps it for a dash.
     for (control, spec) in &manifest.controls {
-        let stem = format!("{set_name}-{}", control.to_ascii_lowercase().replace('.', "-"));
+        let stem = format!(
+            "{set_name}-{}",
+            control.to_ascii_lowercase().replace('.', "-")
+        );
         add(
             &mut files,
             format!("frames/{stem}.{}", ext_of(&spec.image)),
@@ -1226,9 +1228,10 @@ pub fn migrate_legacy(skin_name: &str) -> anyhow::Result<(SkinPack, Vec<String>)
                 warnings.push(note);
             }
             if let Some(doll) = value.get("injury_doll").and_then(|d| d.as_table()) {
-                if doll.keys().any(|k| {
-                    !matches!(k.as_str(), "base" | "anchors" | "dots")
-                }) {
+                if doll
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "base" | "anchors" | "dots"))
+                {
                     warnings.push(
                         "doll part overlays / variants / sets are authored art with no pack \
                          equivalent — only the base + calibration migrated"
@@ -1387,8 +1390,7 @@ mod tests {
         let mut pack = basic_pack();
         pack.files.remove("dolls/elf.png");
         pack.files.remove("frames/ornate.png");
-        pack.files
-            .retain(|key, _| !key.starts_with("compass/"));
+        pack.files.retain(|key, _| !key.starts_with("compass/"));
         let findings = validate(&pack);
         assert_eq!(findings.errors.len(), 3, "{:?}", findings.errors);
 
@@ -1424,10 +1426,8 @@ mod tests {
             "backgrounds/mesh.png".into(),
             png_with_meta(9, "kind = \"background\"\nfit = \"tile\"\nscale = 2.0\n"),
         );
-        pack.files.insert(
-            "backgrounds/paper.png".into(),
-            tiny_png(8),
-        );
+        pack.files
+            .insert("backgrounds/paper.png".into(), tiny_png(8));
         pack.files.insert(
             "backgrounds/paper.toml".into(),
             b"kind = \"background\"\nfit = \"center\"\n".to_vec(),
@@ -1463,43 +1463,6 @@ mod tests {
             w.finish().unwrap();
         }
         assert!(read_pack_bytes(&buf).unwrap_err().contains("unsafe"));
-    }
-
-    #[test]
-    fn install_writes_pool_extracts_sidecars_and_applies() {
-        let dir = tempfile::tempdir().unwrap();
-        let _guard = env_guard(dir.path());
-
-        let pack = basic_pack();
-        let report = install_files(&pack).unwrap();
-        assert_eq!(report.installed.len(), 4);
-        assert!(report.renamed.is_empty());
-
-        let pool = Config::global_images_dir().unwrap();
-        assert!(pool.join("dolls/elf.png").is_file());
-        // Sidecar extracted from the embedded chunk.
-        let sidecar = std::fs::read_to_string(pool.join("dolls/elf.toml")).unwrap();
-        assert!(sidecar.contains("head"));
-        assert!(pool.join("compass/parchment/rose.png").is_file());
-
-        apply_assignments(&report.assignments, Some("Ultz")).unwrap();
-        let appearance = AppearanceSettings::load_or_migrate(Some("Ultz"));
-        assert_eq!(appearance.doll_image.as_deref(), Some("dolls/elf.png"));
-        assert_eq!(appearance.default_frame.as_deref(), Some("ornate"));
-        assert_eq!(appearance.compass_set.as_deref(), Some("parchment"));
-        assert_eq!(appearance.active_skin, None, "presets clear the live skin");
-        // Base copy written too (web doll follows).
-        assert_eq!(
-            AppearanceSettings::load_or_migrate(None).doll_image.as_deref(),
-            Some("dolls/elf.png")
-        );
-
-        // Re-install: everything identical, nothing rewritten.
-        let again = install_files(&pack).unwrap();
-        assert!(again.installed.is_empty());
-        assert_eq!(again.identical.len(), 4);
-
-        std::env::remove_var("VELLUM_FE_DIR");
     }
 
     #[test]
@@ -1620,7 +1583,10 @@ accent = "#ff0000"
         assert_eq!(a.compass_set.as_deref(), Some("oldskin"));
         // The default border reuses the named frame it shares art with.
         assert_eq!(a.default_frame.as_deref(), Some("ornate"));
-        assert_eq!(a.default_background.as_deref(), Some("backgrounds/paper.png"));
+        assert_eq!(
+            a.default_background.as_deref(),
+            Some("backgrounds/paper.png")
+        );
         assert_eq!(a.status_icon_set.as_deref(), Some("oldskin"));
         assert_eq!(a.edge_set.as_deref(), Some("oldskin"));
         assert_eq!(
@@ -1659,8 +1625,11 @@ accent = "#ff0000"
         .unwrap();
         std::fs::create_dir_all(pool.join("frames")).unwrap();
         std::fs::write(pool.join("frames/ornate.png"), tiny_png(2)).unwrap();
-        std::fs::write(pool.join("frames/ornate.toml"), "kind = \"frame\"\nslice = 12.0\n")
-            .unwrap();
+        std::fs::write(
+            pool.join("frames/ornate.toml"),
+            "kind = \"frame\"\nslice = 12.0\n",
+        )
+        .unwrap();
         // Legacy prefix compass art re-homes to foldered form on export.
         std::fs::create_dir_all(pool.join("compass")).unwrap();
         std::fs::write(pool.join("compass/parchment_rose.png"), tiny_png(3)).unwrap();
@@ -1674,7 +1643,9 @@ accent = "#ff0000"
         };
         let (path, findings) = export(&appearance, "mylook").unwrap();
         assert!(findings.ok());
-        assert!(path.ends_with("exports/mylook-skin.zip") || path.ends_with("exports\\mylook-skin.zip"));
+        assert!(
+            path.ends_with("exports/mylook-skin.zip") || path.ends_with("exports\\mylook-skin.zip")
+        );
 
         let pack = read_pack_bytes(&std::fs::read(&path).unwrap()).unwrap();
         assert!(pack.files.contains_key("dolls/elf.png"));

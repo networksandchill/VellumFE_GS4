@@ -70,8 +70,6 @@ impl PartialEq for SessionConnectionIdentity {
     }
 }
 
-impl Eq for SessionConnectionIdentity {}
-
 #[derive(PartialEq, Eq)]
 struct CanonicalDirectConnection {
     game: String,
@@ -167,18 +165,6 @@ pub fn control_url(host: &str, port: u16, path: &str) -> String {
         host
     };
     format!("http://{authority_host}:{port}{path}")
-}
-
-impl SessionEntry {
-    /// Authenticated local-control URL, backward compatible with registry
-    /// entries created before the control host was published.
-    pub fn control_url(&self, path: &str) -> String {
-        control_url(
-            self.control_host.as_deref().unwrap_or("127.0.0.1"),
-            self.port,
-            path,
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -697,42 +683,6 @@ fn file_is_stale(path: &std::path::Path, now: u64, ttl: u64) -> bool {
         .is_some_and(|modified| now.saturating_sub(modified.as_secs()) >= ttl)
 }
 
-const CLAIM_TTL_SECS: u64 = 120;
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ClaimRecord {
-    profile: String,
-    character: String,
-    created_at: u64,
-}
-
-pub struct LaunchClaim {
-    path: PathBuf,
-    remove_on_drop: bool,
-}
-
-impl LaunchClaim {
-    /// Leave the claim for the child to clear when its authoritative registry
-    /// entry is published.  If the child never starts, the TTL makes it
-    /// recoverable without killing or probing any game process.
-    pub fn persist_until_registration(mut self) {
-        self.remove_on_drop = false;
-    }
-}
-
-impl Drop for LaunchClaim {
-    fn drop(&mut self) {
-        if self.remove_on_drop {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
-
-pub enum LaunchClaimResult {
-    Acquired(LaunchClaim),
-    Existing { profile: String, character: String },
-}
-
 fn claim_resource(identity: &SessionLaunchIdentity) -> String {
     match &identity.connection {
         SessionConnectionIdentity::Lich { host, port } => format!("lich:{host}:{port}"),
@@ -752,79 +702,6 @@ fn claim_path_in(dir: &std::path::Path, identity: &SessionLaunchIdentity) -> Pat
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(claim_resource(identity).as_bytes());
     dir.join("launch-claims").join(format!("{digest:x}.json"))
-}
-
-fn claim_lock_path(claim_path: &std::path::Path) -> PathBuf {
-    sidecar_path(claim_path, ".lock")
-}
-
-pub fn acquire_launch_claim(identity: &SessionLaunchIdentity) -> anyhow::Result<LaunchClaimResult> {
-    let dir = dir().ok_or_else(|| anyhow::anyhow!("Could not resolve Vellum runtime directory"))?;
-    acquire_launch_claim_in(&dir, identity, unix_now())
-}
-
-fn acquire_launch_claim_in(
-    dir: &std::path::Path,
-    identity: &SessionLaunchIdentity,
-    now: u64,
-) -> anyhow::Result<LaunchClaimResult> {
-    let path = claim_path_in(dir, identity);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    // Serialize claim inspection and replacement on a stable inode. The lock
-    // file deliberately remains: unlinking it could let two contenders lock
-    // different inodes. The JSON record still owns the TTL and user-facing
-    // identity; this lock covers only the short acquisition transaction.
-    let claim_lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(claim_lock_path(&path))?;
-    claim_lock.lock()?;
-    let record = ClaimRecord {
-        profile: identity.profile.clone(),
-        character: identity.character.clone(),
-        created_at: now,
-    };
-    let body = serde_json::to_vec(&record)?;
-
-    for _ in 0..2 {
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(&body)?;
-                file.sync_all()?;
-                return Ok(LaunchClaimResult::Acquired(LaunchClaim {
-                    path,
-                    remove_on_drop: true,
-                }));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let existing = fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<ClaimRecord>(&bytes).ok());
-                let stale = existing.as_ref().map_or_else(
-                    || file_is_stale(&path, now, CLAIM_TTL_SECS),
-                    |claim| now.saturating_sub(claim.created_at) >= CLAIM_TTL_SECS,
-                );
-                if stale {
-                    let _ = fs::remove_file(&path);
-                    continue;
-                }
-                if let Some(existing) = existing {
-                    return Ok(LaunchClaimResult::Existing {
-                        profile: existing.profile,
-                        character: existing.character,
-                    });
-                }
-                anyhow::bail!(
-                    "A launch reservation is being created or is not old enough to recover"
-                );
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-    anyhow::bail!("Could not acquire launch reservation")
 }
 
 fn unix_now() -> u64 {
@@ -935,7 +812,6 @@ fn endpoint_owner_is_live(owner: &EndpointLeaseRecord) -> bool {
 mod tests {
     use super::*;
     use sha1::Digest as _;
-    use std::io::Seek;
 
     fn identity(character: &str, port: u16) -> SessionLaunchIdentity {
         SessionLaunchIdentity {
@@ -1256,22 +1132,6 @@ mod tests {
     }
 
     #[test]
-    fn old_registry_json_remains_readable() {
-        let old = r#"{"character":"Aster","port":8040,"pid":42,"started_at":"then"}"#;
-        let parsed: SessionEntry = serde_json::from_str(old).unwrap();
-        assert_eq!(parsed.launch, None);
-        assert_eq!(parsed.data_root, None);
-        assert_eq!(parsed.instance_id, None);
-        assert_eq!(parsed.process_started_at, None);
-        assert_eq!(parsed.control_host, None);
-        assert_eq!(
-            parsed.control_url("/despana"),
-            "http://127.0.0.1:8040/despana"
-        );
-        assert_eq!(parsed.lifecycle, SessionLifecycleState::Unknown);
-    }
-
-    #[test]
     fn control_urls_use_reachable_hosts_and_bracket_ipv6() {
         assert_eq!(control_host_for_bind("0.0.0.0"), "127.0.0.1");
         assert_eq!(control_host_for_bind("::"), "::1");
@@ -1340,155 +1200,6 @@ mod tests {
                     if game == &wire_code.to_ascii_lowercase()
             ));
         }
-    }
-
-    #[test]
-    fn old_direct_game_alias_cannot_bypass_launch_claim() {
-        let old_named_world: SessionLaunchIdentity = serde_json::from_str(
-            r#"{"profile":"Aster","character":"Aster","connection":{"kind":"direct","game":"prime","account":" ACCOUNT "}}"#,
-        )
-        .unwrap();
-        let coded_world = direct_identity("GS3");
-        assert_eq!(old_named_world, coded_world);
-
-        let root = tempfile::tempdir().unwrap();
-        let first = acquire_launch_claim_in(root.path(), &old_named_world, 100).unwrap();
-        let LaunchClaimResult::Acquired(first) = first else {
-            panic!("first claim must acquire")
-        };
-        first.persist_until_registration();
-
-        assert!(matches!(
-            acquire_launch_claim_in(root.path(), &coded_world, 101).unwrap(),
-            LaunchClaimResult::Existing { character, .. } if character == "Aster"
-        ));
-    }
-
-    #[test]
-    fn endpoint_claim_is_atomic_and_recovers_after_ttl() {
-        let root = tempfile::tempdir().unwrap();
-        let first = acquire_launch_claim_in(root.path(), &identity("Aster", 8000), 100).unwrap();
-        let LaunchClaimResult::Acquired(first) = first else {
-            panic!("first claim must acquire")
-        };
-        first.persist_until_registration();
-
-        assert!(matches!(
-            acquire_launch_claim_in(root.path(), &identity("Briar", 8000), 101).unwrap(),
-            LaunchClaimResult::Existing { character, .. } if character == "Aster"
-        ));
-        assert!(matches!(
-            acquire_launch_claim_in(root.path(), &identity("Briar", 8000), 220).unwrap(),
-            LaunchClaimResult::Acquired(_)
-        ));
-    }
-
-    #[test]
-    fn fresh_partial_claim_is_not_stolen_by_a_contender() {
-        let root = tempfile::tempdir().unwrap();
-        let current = identity("Aster", 8000);
-        let contender = identity("Briar", 8000);
-        let path = claim_path_in(root.path(), &current);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-
-        // Model the interval after create_new succeeds but before the first
-        // launcher has finished writing its record.
-        let mut creator = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .unwrap();
-        creator.write_all(b"{").unwrap();
-        creator.sync_all().unwrap();
-
-        let error = acquire_launch_claim_in(root.path(), &contender, unix_now())
-            .err()
-            .expect("a fresh partial claim must remain owned");
-        assert!(error.to_string().contains("being created"));
-        assert_eq!(fs::read(&path).unwrap(), b"{");
-
-        let record = ClaimRecord {
-            profile: current.profile.clone(),
-            character: current.character.clone(),
-            created_at: unix_now(),
-        };
-        creator.set_len(0).unwrap();
-        creator.rewind().unwrap();
-        creator
-            .write_all(&serde_json::to_vec(&record).unwrap())
-            .unwrap();
-        creator.sync_all().unwrap();
-        drop(creator);
-
-        assert!(matches!(
-            acquire_launch_claim_in(root.path(), &contender, unix_now()).unwrap(),
-            LaunchClaimResult::Existing { character, .. } if character == "Aster"
-        ));
-    }
-
-    #[test]
-    fn crashed_partial_claim_recovers_after_ttl() {
-        let root = tempfile::tempdir().unwrap();
-        let current = identity("Aster", 8000);
-        let contender = identity("Briar", 8000);
-        let path = claim_path_in(root.path(), &current);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, b"{").unwrap();
-
-        let now = 1_000;
-        let modified = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now - CLAIM_TTL_SECS);
-        fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(modified))
-            .unwrap();
-
-        assert!(matches!(
-            acquire_launch_claim_in(root.path(), &contender, now).unwrap(),
-            LaunchClaimResult::Acquired(_)
-        ));
-    }
-
-    #[test]
-    fn stale_claim_replacement_has_exactly_one_winner() {
-        let root = tempfile::tempdir().unwrap();
-        let stale = acquire_launch_claim_in(root.path(), &identity("Aster", 8000), 100).unwrap();
-        let LaunchClaimResult::Acquired(stale) = stale else {
-            panic!("initial claim must acquire")
-        };
-        stale.persist_until_registration();
-
-        let root = std::sync::Arc::new(root);
-        let start = std::sync::Arc::new(std::sync::Barrier::new(3));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut workers = Vec::new();
-        for character in ["Briar", "Cedar"] {
-            let root = std::sync::Arc::clone(&root);
-            let start = std::sync::Arc::clone(&start);
-            let tx = tx.clone();
-            workers.push(std::thread::spawn(move || {
-                start.wait();
-                let result =
-                    acquire_launch_claim_in(root.path(), &identity(character, 8000), 220).unwrap();
-                match result {
-                    LaunchClaimResult::Acquired(claim) => {
-                        tx.send(true).unwrap();
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                        drop(claim);
-                    }
-                    LaunchClaimResult::Existing { .. } => tx.send(false).unwrap(),
-                }
-            }));
-        }
-        start.wait();
-        drop(tx);
-
-        let results: Vec<bool> = rx.iter().collect();
-        for worker in workers {
-            worker.join().unwrap();
-        }
-        assert_eq!(results.iter().filter(|won| **won).count(), 1, "{results:?}");
     }
 
     #[test]
@@ -1644,3 +1355,5 @@ mod tests {
         assert_eq!(results.iter().filter(|won| **won).count(), 1, "{results:?}");
     }
 }
+
+impl Eq for SessionConnectionIdentity {}

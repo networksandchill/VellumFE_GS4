@@ -26,8 +26,6 @@ const EFFECT_LIST_XML: &str = include_str!("../../defaults/globals/effect-list.x
 pub struct SpellInfo {
     pub number: u16,
     pub name: String,
-    /// Functional category ("attack", "defense", "utility", ...).
-    pub spell_type: Option<String>,
     pub mana: Option<u16>,
     pub stamina: Option<u16>,
     pub spirit: Option<u16>,
@@ -92,11 +90,6 @@ fn tables() -> Arc<Tables> {
     let parsed = Arc::new(parse_effect_list(&resolve_xml()));
     *TABLE.write().unwrap() = Some(Arc::clone(&parsed));
     parsed
-}
-
-/// The spell reference table.
-pub fn table() -> Arc<Tables> {
-    tables()
 }
 
 impl std::ops::Deref for Tables {
@@ -171,7 +164,6 @@ fn parse_effect_list(xml: &str) -> Tables {
                         current = number.map(|number| SpellInfo {
                             number,
                             name: attr("name").unwrap_or_default(),
-                            spell_type: attr("type"),
                             ..Default::default()
                         });
                     }
@@ -292,35 +284,6 @@ fn parse_effect_list(xml: &str) -> Tables {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn table_parses_the_bundled_database() {
-        // The reload test swaps the process-global table to a 1-spell fixture
-        // mid-run; serialize on the same lock and force bundled state so this
-        // test reads the real database regardless of thread ordering.
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let cfg = tempfile::tempdir().unwrap();
-        std::env::set_var("VELLUM_FE_DIR", cfg.path());
-        reload();
-        std::env::remove_var("VELLUM_FE_DIR");
-        let table = table();
-        // 511 numbered spells in the current data; allow drift on refresh.
-        assert!(table.len() > 450, "got {} spells", table.len());
-
-        // Spirit Warding I: static mana cost, messages, Ruby duration skipped.
-        let sw1 = spell(101).expect("spell 101");
-        assert_eq!(sw1.name, "Spirit Warding I");
-        assert_eq!(sw1.spell_type.as_deref(), Some("defense"));
-        assert_eq!(sw1.mana, Some(1));
-        assert!(!sw1.dynamic_cost);
-        assert!(sw1
-            .start_messages
-            .iter()
-            .any(|m| m.contains("light blue glow")));
-        assert!(!sw1.end_messages.is_empty());
-    }
 
     #[test]
     fn formula_costs_mark_dynamic_and_fail_closed_data() {

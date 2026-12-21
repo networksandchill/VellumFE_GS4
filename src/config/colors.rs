@@ -34,17 +34,6 @@ impl PaletteColor {
             slot: None,
         }
     }
-
-    /// Create a palette color with a specific terminal slot assignment
-    pub fn with_slot(name: &str, color: &str, category: &str, slot: u8) -> Self {
-        Self {
-            name: name.to_string(),
-            color: color.to_string(),
-            category: category.to_string(),
-            favorite: false,
-            slot: Some(slot),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -690,7 +679,7 @@ impl ColorConfig {
         // Character preset keys override global per-key: give literal-hex
         // (or empty) overrides the generated hex. Name-valued overrides
         // resolve through the palette, which the updates above already cover.
-        let mut override_role = |chara: &mut Self, role: &str, hex: &str, is_bg: bool| {
+        let override_role = |chara: &mut Self, role: &str, hex: &str, is_bg: bool| {
             if let Some(preset) = chara.presets.get_mut(role) {
                 let value = if is_bg {
                     &mut preset.bg
@@ -1097,7 +1086,7 @@ mod sparse_character_save_tests {
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("VELLUM_FE_DIR", dir.path());
 
-        let mut global = ColorConfig {
+        let global = ColorConfig {
             presets: HashMap::new(),
             prompt_colors: Vec::new(),
             ui: UiColors::default(),

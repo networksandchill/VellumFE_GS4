@@ -56,16 +56,4 @@ pub trait Frontend {
     /// - `Err(...)` - If cleanup failed
     fn cleanup(&mut self) -> Result<()>;
 
-    /// Get current terminal/window size
-    ///
-    /// Returns the current dimensions of the rendering area.
-    /// For TUI: terminal size in characters
-    /// For GUI: window size in pixels (may be converted to logical units)
-    ///
-    /// # Returns
-    /// - `(width, height)` tuple
-    fn size(&self) -> (u16, u16);
-
-    /// Downcast to concrete type (for accessing frontend-specific methods)
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }

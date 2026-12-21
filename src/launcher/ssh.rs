@@ -227,7 +227,6 @@ where
     F: FnMut(HostKeyStatus) -> HostKeyDecision + Send + 'static,
 {
     session: Handle<LauncherHandler<F>>,
-    policy: HostKeyPolicy,
 }
 
 /// Parameters for opening a launcher SSH session.
@@ -324,12 +323,7 @@ where
             );
         }
 
-        Ok(Self { session, policy })
-    }
-
-    /// The host-key policy in use (so callers can inspect the known-hosts path).
-    pub fn policy(&self) -> &HostKeyPolicy {
-        &self.policy
+        Ok(Self { session})
     }
 
     /// Run one command *detached* and return immediately once it's been

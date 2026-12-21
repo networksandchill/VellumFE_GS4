@@ -200,12 +200,6 @@ impl IndicatorTemplateEditor {
         EditorAction::None
     }
 
-    pub fn handle_paste(&mut self, text: &str) {
-        if matches!(self.mode, EditorMode::Form) {
-            self.current_field().insert_str(text.to_string());
-        }
-    }
-
     fn start_add(&mut self) {
         self.mode = EditorMode::Form;
         self.field = FormField::Id;

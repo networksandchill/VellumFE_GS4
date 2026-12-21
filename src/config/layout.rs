@@ -6,7 +6,6 @@
 //! current terminal is done at display time by `core::app_core::resolve`.
 
 use super::*;
-use std::collections::HashSet;
 
 // CommandInputConfig removed - command_input is now a regular window in the windows array
 
@@ -115,75 +114,6 @@ fn default_windows() -> Vec<WindowDef> {
 }
 
 impl Layout {
-    /// Union a freshly-loaded layout (`loaded`, e.g. from `.loadlayout` or a
-    /// GUI checkpoint) into `self`, the current catalog, WITHOUT ever
-    /// shrinking it. This is what makes the window catalog shared across
-    /// frontends safe to load into from either one:
-    ///
-    /// - A window named in `loaded` replaces the existing def of the same
-    ///   name entirely (the loaded file is authoritative for a window it
-    ///   defines — streams, buffer size, binding, AND placement all come
-    ///   from the loaded def, not just its placement). New names are
-    ///   appended.
-    /// - A window in `self` but NOT in `loaded` is kept, but hidden (its
-    ///   `placement.visibility` is forced to `Hidden`) — the loading
-    ///   frontend didn't ask for it, so it drops out of view without being
-    ///   destroyed. A window already `Ephemeral` (session-only, never
-    ///   persisted) is left untouched: it isn't a catalog entry to union.
-    /// - `deleted_windows` unions the same way (loaded entries win by name,
-    ///   anything else already stashed is kept) so an explicit delete made
-    ///   in one frontend survives a load from the other.
-    /// - `terminal_width`/`terminal_height`/`base_layout`/`theme` come from
-    ///   `loaded` — those are properties of the loaded file, not per-window
-    ///   catalog state.
-    pub fn merge_loaded(&mut self, loaded: Layout) {
-        let mut merged: Vec<WindowDef> =
-            Vec::with_capacity(self.windows.len() + loaded.windows.len());
-        let loaded_names: HashSet<String> = loaded
-            .windows
-            .iter()
-            .map(|w| w.name().to_string())
-            .collect();
-
-        // Existing windows not present in the loaded file: keep, but hide
-        // (unless Ephemeral, which is session-only and not a catalog entry).
-        for existing in self.windows.drain(..) {
-            if loaded_names.contains(existing.name()) {
-                continue; // superseded below by the loaded def
-            }
-            let mut existing = existing;
-            if existing.base().placement.visibility != WindowVisibility::Ephemeral {
-                existing.base_mut().placement.visibility = WindowVisibility::Hidden;
-            }
-            merged.push(existing);
-        }
-
-        // Loaded windows: the loaded def wins entirely for any name it defines.
-        merged.extend(loaded.windows);
-
-        self.windows = merged;
-
-        // Union deleted_windows the same way: loaded entries win by name.
-        let loaded_deleted_names: HashSet<String> = loaded
-            .deleted_windows
-            .iter()
-            .map(|w| w.name().to_string())
-            .collect();
-        self.deleted_windows
-            .retain(|w| !loaded_deleted_names.contains(w.name()));
-        self.deleted_windows.extend(loaded.deleted_windows);
-
-        self.terminal_width = loaded.terminal_width;
-        self.terminal_height = loaded.terminal_height;
-        self.base_layout = loaded.base_layout;
-        self.theme = loaded.theme;
-        // unknown_windows: keep whatever the loaded file carried forward;
-        // this build still can't deserialize them, so there's nothing to
-        // union at the def level — replace wholesale like the other
-        // loaded-file properties.
-        self.unknown_windows = loaded.unknown_windows;
-    }
-
     /// Load layout from file using new profile-based structure
     /// Priority: character auto-save → saved "default" checkpoint → default profile auto-save → embedded
     pub fn load(character: Option<&str>) -> Result<Self> {
@@ -567,7 +497,11 @@ impl Layout {
                     tracing::warn!(
                         "Duplicate layout window '{}' - dropping the {} entry",
                         name,
-                        if drop == idx { "later" } else { "earlier hidden" }
+                        if drop == idx {
+                            "later"
+                        } else {
+                            "earlier hidden"
+                        }
                     );
                     drop_indexes.push(drop);
                 }
@@ -966,16 +900,6 @@ impl Layout {
             .any(|w| w.base().binding.as_ref().is_some_and(|b| b.id() == id))
     }
 
-    /// Names of all layout windows bound to `id` (1-to-many: several
-    /// windows may share one game feed).
-    pub fn windows_bound_to(&self, id: &str) -> Vec<String> {
-        self.windows
-            .iter()
-            .filter(|w| w.base().binding.as_ref().is_some_and(|b| b.id() == id))
-            .map(|w| w.name().to_string())
-            .collect()
-    }
-
     /// Register a window the game just announced (dialog/stream/container)
     /// as a persistent, HIDDEN, bound layout entry — so it's known forever
     /// and appears in the Windows list, but doesn't render or auto-spawn
@@ -1074,175 +998,6 @@ impl Layout {
 mod tests {
     use super::*;
 
-    fn window_toml(name: &str, extra: &str) -> String {
-        format!(
-            r#"
-[[windows]]
-widget_type = "text"
-name = "{name}"
-row = 0
-col = 0
-rows = 10
-cols = 20
-{extra}
-"#
-        )
-    }
-
-    fn layout_of(defs: &[&str]) -> Layout {
-        let toml = defs.join("\n");
-        Layout::parse_tolerant(&toml, "test").unwrap()
-    }
-
-    #[test]
-    fn merge_loaded_unions_and_hides_unmentioned() {
-        // (1) load A={x,y} then B={y,z} -> windows {x:Hidden, y:B's def, z:Shown}
-        let x = window_toml("x", "");
-        let y_a = window_toml("y", "");
-        let mut a = layout_of(&[&x, &y_a]);
-
-        let y_b = window_toml("y", "streams = [\"thoughts\"]");
-        let z = window_toml("z", "");
-        let b = layout_of(&[&y_b, &z]);
-
-        a.merge_loaded(b);
-
-        let names: Vec<&str> = a.windows.iter().map(|w| w.name()).collect();
-        assert!(names.contains(&"x"));
-        assert!(names.contains(&"y"));
-        assert!(names.contains(&"z"));
-
-        let get = |l: &Layout, n: &str| l.windows.iter().find(|w| w.name() == n).unwrap().clone();
-        assert_eq!(
-            get(&a, "x").base().placement.visibility,
-            WindowVisibility::Hidden,
-            "x dropped from the loaded file must be hidden, not removed"
-        );
-        assert_eq!(
-            get(&a, "y").base().placement.visibility,
-            WindowVisibility::Shown,
-            "y named in B keeps B's (Shown) def"
-        );
-        if let WindowDef::Text { data, .. } = get(&a, "y") {
-            assert_eq!(
-                data.streams,
-                vec!["thoughts".to_string()],
-                "B's def wins entirely, not just placement"
-            );
-        } else {
-            panic!("y should be a Text def");
-        }
-        assert_eq!(
-            get(&a, "z").base().placement.visibility,
-            WindowVisibility::Shown,
-            "z is new, appended as Shown"
-        );
-    }
-
-    #[test]
-    fn merge_loaded_reload_of_a_restores_x_and_rehides_z() {
-        // (2) then load A again -> x Shown at A's placement, z Hidden
-        let x = window_toml("x", "");
-        let y_a = window_toml("y", "");
-        let a = layout_of(&[&x, &y_a]);
-
-        let y_b = window_toml("y", "");
-        let z = window_toml("z", "");
-        let b = layout_of(&[&y_b, &z]);
-
-        let mut merged = a.clone();
-        merged.merge_loaded(b);
-        // Now reload A.
-        merged.merge_loaded(a);
-
-        let get = |l: &Layout, n: &str| l.windows.iter().find(|w| w.name() == n).unwrap().clone();
-        assert_eq!(
-            get(&merged, "x").base().placement.visibility,
-            WindowVisibility::Shown,
-            "x comes back Shown at A's placement"
-        );
-        assert_eq!(
-            get(&merged, "z").base().placement.visibility,
-            WindowVisibility::Hidden,
-            "z, absent from A, is hidden rather than destroyed"
-        );
-    }
-
-    #[test]
-    fn merge_loaded_never_touches_ephemeral_windows() {
-        // (3) Ephemeral untouched
-        let mut existing = layout_of(&[&window_toml("panel_1", "")]);
-        existing.windows[0].base_mut().placement.visibility = WindowVisibility::Ephemeral;
-
-        let loaded = layout_of(&[&window_toml("other", "")]);
-        existing.merge_loaded(loaded);
-
-        let panel = existing
-            .windows
-            .iter()
-            .find(|w| w.name() == "panel_1")
-            .unwrap();
-        assert_eq!(
-            panel.base().placement.visibility,
-            WindowVisibility::Ephemeral,
-            "an Ephemeral window is session-only and must not be forced Hidden"
-        );
-    }
-
-    #[test]
-    fn merge_loaded_def_replaces_streams_and_buffer_not_just_placement() {
-        // (4) loaded def replaces streams/buffer_size, not just placement
-        let mut existing = layout_of(&[&window_toml(
-            "thoughts",
-            "streams = [\"thoughts\"]\nbuffer_size = 500",
-        )]);
-        // buffer_size isn't part of the base TOML fixture helper; set directly.
-        if let WindowDef::Text { data, .. } = &mut existing.windows[0] {
-            data.buffer_size = 500;
-        }
-
-        let loaded = layout_of(&[&window_toml(
-            "thoughts",
-            "streams = [\"thoughts\", \"voln\"]\nbuffer_size = 2000",
-        )]);
-
-        existing.merge_loaded(loaded);
-
-        let merged = existing
-            .windows
-            .iter()
-            .find(|w| w.name() == "thoughts")
-            .unwrap();
-        if let WindowDef::Text { data, .. } = merged {
-            assert_eq!(
-                data.streams,
-                vec!["thoughts".to_string(), "voln".to_string()]
-            );
-            assert_eq!(data.buffer_size, 2000);
-        } else {
-            panic!("thoughts should be a Text def");
-        }
-    }
-
-    #[test]
-    fn merge_loaded_unions_deleted_windows_by_name() {
-        let mut existing = layout_of(&[&window_toml("a", "")]);
-        existing
-            .deleted_windows
-            .push(layout_of(&[&window_toml("gone1", "")]).windows.remove(0));
-
-        let mut loaded = layout_of(&[&window_toml("b", "")]);
-        loaded
-            .deleted_windows
-            .push(layout_of(&[&window_toml("gone2", "")]).windows.remove(0));
-
-        existing.merge_loaded(loaded);
-
-        let deleted_names: Vec<&str> = existing.deleted_windows.iter().map(|w| w.name()).collect();
-        assert!(deleted_names.contains(&"gone1"));
-        assert!(deleted_names.contains(&"gone2"));
-    }
-
     const MIXED_LAYOUT: &str = r#"
 terminal_width = 120
 terminal_height = 40
@@ -1301,10 +1056,18 @@ visibility = "hidden"
         std::fs::write(&path, corrupt).expect("write layout");
 
         let layout = Layout::load_from_file(&path).expect("load layout");
-        let rooms: Vec<_> = layout.windows.iter().filter(|w| w.name() == "room").collect();
+        let rooms: Vec<_> = layout
+            .windows
+            .iter()
+            .filter(|w| w.name() == "room")
+            .collect();
         assert_eq!(rooms.len(), 1, "duplicate dropped");
         assert_eq!(rooms[0].widget_type(), "room", "kept the shown room widget");
-        assert_eq!(rooms[0].base().placement.col.get(), 25, "kept its saved position");
+        assert_eq!(
+            rooms[0].base().placement.col.get(),
+            25,
+            "kept its saved position"
+        );
         assert_eq!(rooms[0].base().placement.row.get(), 1);
 
         std::fs::remove_file(&path).ok();
@@ -1685,10 +1448,6 @@ border_color = "#807f80"
         Layout::heal_spells_text_windows(&mut layout);
         assert_eq!(layout.windows, before, "second heal pass must be a no-op");
     }
-
-
-
-
 
     // ==================== Redesign Phase 2: binding backfill ====================
 

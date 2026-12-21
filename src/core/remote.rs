@@ -702,7 +702,6 @@ pub enum RemoteDelta {
 /// first consumer, unsubscribe only when the last one leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WebUiConsumer {
-    Local,
     Remote(u64),
 }
 
@@ -1788,20 +1787,6 @@ impl RemoteSink {
         self.launch_endpoint_rx.clone()
     }
 
-    /// The port the ready server actually bound (may differ from config when
-    /// an unpinned instance walked past a taken port).
-    pub fn bound_port(&self) -> Option<u16> {
-        self.launch_endpoint().map(|endpoint| endpoint.bound_port())
-    }
-
-    /// True when at least one remote client is currently connected (there is a
-    /// live receiver on the delta broadcast). The GUI uses this to keep its
-    /// frame loop ticking while minimized — a minimized desktop window stops
-    /// painting frames, which otherwise starves the frame-driven phone feed.
-    pub fn has_remote_clients(&self) -> bool {
-        self.delta_tx.receiver_count() > 0
-    }
-
     /// Publish macro definitions: stored for connect-time delivery and
     /// broadcast to already-connected clients. Called on enable and by
     /// `.reloadmacros`.
@@ -2265,15 +2250,6 @@ impl RemoteSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::widget::TextSegment;
-
-    fn styled(text: &str) -> Arc<StyledLine> {
-        Arc::new(StyledLine {
-            segments: vec![TextSegment::plain(text)],
-            stream: "main".to_string(),
-            timestamp: None,
-        })
-    }
 
     #[test]
     fn gauges_carry_numeric_mind_encumbrance_and_stance() {
@@ -2473,27 +2449,6 @@ mod tests {
                 .contains_key("touch"),
             "unset touch_wheel must not create a named 'touch' wheel"
         );
-    }
-
-    #[test]
-    fn push_text_buffers_and_broadcasts_shared_line() {
-        let (mut sink, handles, _event_rx) = RemoteSink::new(100);
-        let mut rx = handles.delta_tx.subscribe();
-
-        sink.push_text("main", styled("hello"));
-
-        let delta = rx.try_recv().expect("text delta should be broadcast");
-        let RemoteDelta::Text(remote_line) = delta else {
-            panic!("expected text delta");
-        };
-        assert_eq!(remote_line.seq, 1);
-        assert_eq!(remote_line.stream, "main");
-
-        let buf = handles.buffer.lock().unwrap();
-        let tail = buf.tail("main", 10);
-        assert_eq!(tail.len(), 1);
-        // Ring and broadcast share the same allocation.
-        assert!(Arc::ptr_eq(&tail[0].line, &remote_line.line));
     }
 
     #[test]

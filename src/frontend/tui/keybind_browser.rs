@@ -22,8 +22,6 @@ pub enum KeybindBrowserMouseAction {
     Edit,
     /// User clicked Delete button
     Delete,
-    /// User clicked Add button
-    Add,
     /// User wants to close the browser
     Close,
 }
@@ -101,24 +99,6 @@ impl KeybindBrowser {
         Self::from_entries(entries)
     }
 
-    /// Legacy constructor - treats all keybinds as character-specific
-    pub fn new(keybinds: &HashMap<String, crate::config::KeyBindAction>) -> Self {
-        let entries: Vec<KeybindEntry> = keybinds
-            .iter()
-            .map(|(key_combo, action)| {
-                let (action_type, action_value) = Self::format_action(action);
-                KeybindEntry {
-                    key_combo: key_combo.clone(),
-                    action_type,
-                    action_value,
-                    is_global: false, // Legacy: assume character-specific
-                }
-            })
-            .collect();
-
-        Self::from_entries(entries)
-    }
-
     fn format_action(action: &crate::config::KeyBindAction) -> (String, String) {
         match action {
             crate::config::KeyBindAction::Action(a) => ("Action".to_string(), a.clone()),
@@ -170,24 +150,6 @@ impl KeybindBrowser {
         }
     }
 
-    pub fn page_up(&mut self) {
-        if self.selected_index >= 10 {
-            self.selected_index -= 10;
-        } else {
-            self.selected_index = 0;
-        }
-        self.adjust_scroll();
-    }
-
-    pub fn page_down(&mut self) {
-        if self.selected_index + 10 < self.entries.len() {
-            self.selected_index += 10;
-        } else if !self.entries.is_empty() {
-            self.selected_index = self.entries.len() - 1;
-        }
-        self.adjust_scroll();
-    }
-
     fn adjust_scroll(&mut self) {
         // Track display rows (including section headers)
         let mut total_display_rows = 0;
@@ -217,12 +179,6 @@ impl KeybindBrowser {
         } else if selected_display_row >= self.scroll_offset + visible_rows {
             self.scroll_offset = selected_display_row.saturating_sub(visible_rows - 1);
         }
-    }
-
-    pub fn get_selected(&self) -> Option<String> {
-        self.entries
-            .get(self.selected_index)
-            .map(|e| e.key_combo.clone())
     }
 
     /// Get the selected entry (full data)
@@ -679,16 +635,6 @@ impl KeybindBrowser {
             .set_style(border_style);
     }
 
-    /// Move to next page (alias for page_down)
-    pub fn next_page(&mut self) {
-        self.page_down();
-    }
-
-    /// Move to previous page (alias for page_up)
-    pub fn previous_page(&mut self) {
-        self.page_up();
-    }
-
     /// Cycle the scope filter: all -> global-only -> character-only
     pub fn toggle_filter(&mut self) {
         self.scope_filter = match self.scope_filter {
@@ -774,7 +720,7 @@ impl KeybindBrowser {
 }
 
 // Trait implementations for KeybindBrowser
-use super::widget_traits::{Navigable, Selectable};
+use super::widget_traits::Navigable;
 
 impl Navigable for KeybindBrowser {
     fn navigate_up(&mut self) {
@@ -783,31 +729,5 @@ impl Navigable for KeybindBrowser {
 
     fn navigate_down(&mut self) {
         self.navigate_down();
-    }
-
-    fn page_up(&mut self) {
-        self.page_up();
-    }
-
-    fn page_down(&mut self) {
-        self.page_down();
-    }
-}
-
-impl Selectable for KeybindBrowser {
-    fn get_selected(&self) -> Option<String> {
-        self.entries
-            .get(self.selected_index)
-            .map(|e| e.key_combo.clone())
-    }
-
-    fn delete_selected(&mut self) -> Option<String> {
-        let combo = self.get_selected()?;
-        self.entries.retain(|e| e.key_combo != combo);
-        if self.selected_index >= self.entries.len() && self.selected_index > 0 {
-            self.selected_index = self.entries.len() - 1;
-        }
-        self.adjust_scroll();
-        Some(combo)
     }
 }

@@ -22,17 +22,6 @@ use ratatui::{
 const POPUP_WIDTH: u16 = 56;
 const POPUP_HEIGHT: u16 = 24;
 
-/// Result surfaced to input.rs after handling a key.
-#[derive(Debug, Clone, PartialEq)]
-pub enum MenuKeybindEditorResult {
-    /// Persist `working` to the chosen scope and close.
-    Save,
-    /// Close without saving.
-    Cancel,
-    /// Stay open (redraw).
-    None,
-}
-
 pub struct MenuKeybindEditor {
     /// Working copy, committed on Save.
     pub working: MenuKeybinds,

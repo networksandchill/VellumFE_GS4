@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 
-use super::config::{LauncherConfig, DEFAULT_KEY_ID};
+use super::config::DEFAULT_KEY_ID;
 use super::ssh::{
     detach_wrap, probe_port, wait_for_port, HostKeyDecision, HostKeyStatus, SshLauncher, SshTarget,
 };
@@ -49,8 +49,6 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// status (a phone toast, a TUI line, a GUI spinner label).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchProgress {
-    /// Resolved the character; about to check whether Lich is already up.
-    Resolving { character: String },
     /// A Lich is already listening — skipping spawn, attaching directly.
     AlreadyRunning { host: String, port: u16 },
     /// Opening the SSH connection to the home PC.
@@ -93,8 +91,6 @@ pub enum HostKeyTrust {
     /// headless/remote launch over an already-private WireGuard/Tailscale
     /// tunnel where there's no human to eyeball a fingerprint.
     AutoPinFirstUse,
-    /// Ask via the closure, passing the SHA256 fingerprint; true = pin.
-    Ask(Box<dyn FnMut(&str) -> bool + Send>),
 }
 
 /// A fully-specified launch, independent of where it came from (the desktop
@@ -217,55 +213,6 @@ impl LaunchSpec {
             local,
         }
     }
-}
-
-/// Run the full launch flow for one character resolved from a [`LauncherConfig`]
-/// (the desktop / `.launch <character>` path).
-///
-/// `progress` is invoked on every transition (best-effort; a frontend that
-/// doesn't care can pass a no-op). Returns the attach target on success.
-pub async fn launch<P>(
-    config: &LauncherConfig,
-    character: &str,
-    trust: HostKeyTrust,
-    mut progress: P,
-) -> Result<LaunchTarget>
-where
-    P: FnMut(LaunchProgress) + Send,
-{
-    progress(LaunchProgress::Resolving {
-        character: character.to_string(),
-    });
-    let spec = match config.resolve(character) {
-        Ok(resolved) => LaunchSpec {
-            ssh_host: config.ssh.host.clone(),
-            ssh_port: config.ssh.port,
-            ssh_user: config.ssh.user.clone(),
-            remote_os: config.ssh.remote_os.into(),
-            program: resolved.program,
-            args: resolved.args,
-            local: is_local_host(&resolved.attach_host),
-            attach_host: resolved.attach_host,
-            attach_port: resolved.attach_port,
-            character: character.to_string(),
-        },
-        Err(e) => {
-            progress(LaunchProgress::Failed {
-                reason: format!("{e:#}"),
-            });
-            return Err(e);
-        }
-    };
-    let result = run_spec(&spec, trust, &mut progress).await;
-    if let Err(e) = &result {
-        // Log every failure: a launch that dies between phases used to leave
-        // nothing in the log at all, so "it just hangs" was undiagnosable.
-        tracing::warn!(target: "launch_timing", error = %format!("{e:#}"), "launch failed");
-        progress(LaunchProgress::Failed {
-            reason: format!("{e:#}"),
-        });
-    }
-    result
 }
 
 /// Run the full launch flow from a fully-built [`LaunchSpec`] (the mobile
@@ -503,30 +450,14 @@ fn build_decider(
                 HostKeyStatus::Known => HostKeyDecision::AcceptOnce,
             }
         }),
-        HostKeyTrust::Ask(mut ask) => Box::new(move |status: HostKeyStatus| {
-            if let Ok(mut l) = log.lock() {
-                l.push(status.clone());
-            }
-            match &status {
-                HostKeyStatus::Unknown { fingerprint } => {
-                    if ask(fingerprint) {
-                        HostKeyDecision::TrustAndPin
-                    } else {
-                        HostKeyDecision::Reject
-                    }
-                }
-                HostKeyStatus::Changed { .. } => HostKeyDecision::Reject,
-                HostKeyStatus::Known => HostKeyDecision::AcceptOnce,
-            }
-        }),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::config::{CharacterLaunch, RemoteOs, SshConfig};
-    use std::collections::BTreeMap;
+    use crate::launcher::config::{RemoteOs, SshConfig};
+    
 
     #[test]
     fn loopback_hosts_are_recognized_as_local() {
@@ -633,111 +564,6 @@ mod tests {
         }
 
         panic!("finished local launch child remained unreaped at {proc_path:?}");
-    }
-
-    fn cfg_with_port(port: u16) -> LauncherConfig {
-        let mut characters = BTreeMap::new();
-        characters.insert(
-            "Nisugi".to_string(),
-            CharacterLaunch {
-                game: "gemstone".to_string(),
-                port,
-            },
-        );
-        LauncherConfig {
-            ssh: SshConfig {
-                host: "127.0.0.1".to_string(),
-                user: "u".to_string(),
-                port: 22,
-                remote_os: RemoteOs::Windows,
-                lich_command:
-                    "ruby lich.rb --login {character} --{game} --detachable-client={port}"
-                        .to_string(),
-                attach_host: "127.0.0.1".to_string(),
-                key_saved: false,
-            },
-            characters,
-        }
-    }
-
-    /// When something is already listening on the attach port, the flow must
-    /// short-circuit to Ready without needing SSH or a key. We bind a throwaway
-    /// listener to a real free port and point the config at it.
-    #[tokio::test]
-    async fn already_running_short_circuits() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let cfg = cfg_with_port(port);
-
-        let mut events = Vec::new();
-        let target = launch(&cfg, "Nisugi", HostKeyTrust::AutoPinFirstUse, |p| {
-            events.push(p)
-        })
-        .await
-        .expect("should short-circuit to Ready");
-
-        assert_eq!(target.port, port);
-        assert_eq!(target.host, "127.0.0.1");
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, LaunchProgress::AlreadyRunning { .. })));
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, LaunchProgress::Ready { .. })));
-        // Must NOT have tried to connect over SSH.
-        assert!(!events
-            .iter()
-            .any(|e| matches!(e, LaunchProgress::Connecting { .. })));
-    }
-
-    /// Unknown character resolves to a Failed progress event and an Err.
-    #[tokio::test]
-    async fn unknown_character_fails() {
-        let cfg = cfg_with_port(59999);
-        let mut events = Vec::new();
-        let res = launch(&cfg, "Nobody", HostKeyTrust::AutoPinFirstUse, |p| {
-            events.push(p)
-        })
-        .await;
-        assert!(res.is_err());
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, LaunchProgress::Failed { .. })));
-    }
-
-    /// With the attach port closed, the flow advances past resolve + preflight
-    /// probe into the SSH step and fails there (no key in the store, or the
-    /// SSH host unreachable). Either way it must surface an Err AND a Failed
-    /// progress event — and crucially must NOT report Ready. We avoid asserting
-    /// a specific error string so the test is robust whether or not a
-    /// "default" launcher key happens to exist in the dev keyring.
-    #[tokio::test]
-    async fn closed_port_advances_to_ssh_and_fails() {
-        // Point the SSH host at a closed loopback port so connect() fails fast
-        // even if a "default" key exists. 127.0.0.1:2 is not listening.
-        let mut cfg = cfg_with_port(2);
-        cfg.ssh.host = "127.0.0.1".to_string();
-        cfg.ssh.port = 2;
-
-        let mut events = Vec::new();
-        let res = launch(&cfg, "Nisugi", HostKeyTrust::AutoPinFirstUse, |p| {
-            events.push(p)
-        })
-        .await;
-
-        assert!(res.is_err(), "closed port + no reachable SSH must fail");
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, LaunchProgress::Failed { .. })),
-            "must emit a Failed progress event"
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, LaunchProgress::Ready { .. })),
-            "must not report Ready on failure"
-        );
     }
 
     fn ssh_settings() -> SshConfig {

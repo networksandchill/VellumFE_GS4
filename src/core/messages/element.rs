@@ -59,15 +59,17 @@ impl MessageProcessor {
                         .iter()
                         .map(|segment| segment.text.as_str())
                         .collect();
-                    (!segments.is_empty() && !super::room_description_is_disabled(&text)).then(|| {
-                        let mut segments = segments.clone();
-                        super::flush_line::style_player_title_prefixes(&mut segments);
-                        crate::data::widget::StyledLine {
-                            segments,
-                            stream: "main".to_string(),
-                            timestamp: None,
-                        }
-                    })
+                    (!segments.is_empty() && !super::room_description_is_disabled(&text)).then(
+                        || {
+                            let mut segments = segments.clone();
+                            super::flush_line::style_player_title_prefixes(&mut segments);
+                            crate::data::widget::StyledLine {
+                                segments,
+                                stream: "main".to_string(),
+                                timestamp: None,
+                            }
+                        },
+                    )
                 }));
             }
         }
@@ -318,7 +320,6 @@ impl MessageProcessor {
                         id: id.clone(),
                         title: title.clone().unwrap_or_else(|| id.clone()),
                         kind: crate::data::WindowDiscoveryKind::Stream,
-                        save: false,
                     });
                 self.handle_stream_window(
                     id,
@@ -1738,7 +1739,7 @@ impl MessageProcessor {
                 }
                 self.sync_shown_dialog(ui_state, id, show);
             }
-            ParsedElement::DialogPanelOpen { id, title, save } => {
+            ParsedElement::DialogPanelOpen { id, title } => {
                 self.chunk_has_silent_updates = true;
                 // Resident dialogs claimed by a dedicated view
                 // (Buffs/Debuffs/Cooldowns/injuries/encum/expr/stance/...)
@@ -1759,7 +1760,6 @@ impl MessageProcessor {
                         id: id.clone(),
                         title: title.clone().unwrap_or_else(|| id.clone()),
                         kind: crate::data::WindowDiscoveryKind::DialogPanel,
-                        save: *save,
                     });
                 let dialog = ui_state.dialog_slot_mut(id);
                 if dialog.title.is_none() {
@@ -2443,8 +2443,6 @@ impl MessageProcessor {
             ParsedElement::InventoryManager {
                 token,
                 room,
-                root: _,
-                after: _,
                 state,
                 items,
                 continuations,

@@ -50,8 +50,6 @@ impl std::fmt::Display for AuthFailed {
     }
 }
 
-impl std::error::Error for AuthFailed {}
-
 /// Runtime configuration for direct (non-Lich) connections.
 #[derive(Clone)]
 pub struct DirectConnectConfig {
@@ -209,7 +207,7 @@ fn flush_log_buffer(
 
 impl DirectConnectConfig {
     /// Convert game name to game code
-    pub(crate) fn game_name_to_code(name: &str) -> &'static str {
+    pub fn game_name_to_code(name: &str) -> &'static str {
         match name.trim().to_ascii_lowercase().as_str() {
             // GemStone IV
             "prime" | "gs3" => "GS3",
@@ -336,21 +334,6 @@ pub fn normalize_lich_host(raw: &str) -> Result<String, String> {
         }
     }
     Ok(host.to_string())
-}
-
-/// Read the port out of the character's Lich session file, if one exists.
-///
-/// Lich, started with `--detachable-client`, writes
-/// `<tmpdir>/simutronics/sessions/<Character>.session` holding the host and
-/// port it actually bound (`{"name":..,"host":..,"port":..}`) and deletes it
-/// on exit. With an OS-picked port (`--detachable-client=0`) that number is
-/// different for every Lich instance, so the port this frontend was launched
-/// with dies with the Lich that owned it — the session file is the only way
-/// `.reconnect` can find where the current one is listening.
-///
-/// The filename Lich builds is Ruby's `name.downcase.capitalize`, matched here.
-pub fn lich_session_port(character: &str) -> Option<u16> {
-    session_port_in(&std::env::temp_dir(), character)
 }
 
 /// [`lich_session_port`] against an explicit temp directory, so the file
@@ -579,12 +562,11 @@ fn decode_wire_line(bytes: Vec<u8>) -> String {
 /// undefined bytes pass through as their C1 control codepoints).
 fn decode_cp1252(bytes: &[u8]) -> String {
     const CP1252_80_9F: [char; 32] = [
-        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}',
-        '\u{2020}', '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}',
-        '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}',
-        '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
-        '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}',
-        '\u{017E}', '\u{0178}',
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
     ];
     bytes
         .iter()
@@ -1502,7 +1484,10 @@ mod tests {
 
     #[test]
     fn test_decode_wire_line_ascii_passthrough() {
-        assert_eq!(decode_wire_line(b"You swing a broadsword!".to_vec()), "You swing a broadsword!");
+        assert_eq!(
+            decode_wire_line(b"You swing a broadsword!".to_vec()),
+            "You swing a broadsword!"
+        );
     }
 
     #[test]
@@ -1603,15 +1588,28 @@ mod tests {
 
     #[test]
     fn test_normalize_host_cleans_contamination() {
-        assert_eq!(normalize_lich_host("  192.168.1.50 ").unwrap(), "192.168.1.50");
-        assert_eq!(normalize_lich_host("http://192.168.1.50").unwrap(), "192.168.1.50");
-        assert_eq!(normalize_lich_host("HTTPS://192.168.1.50/").unwrap(), "192.168.1.50");
+        assert_eq!(
+            normalize_lich_host("  192.168.1.50 ").unwrap(),
+            "192.168.1.50"
+        );
+        assert_eq!(
+            normalize_lich_host("http://192.168.1.50").unwrap(),
+            "192.168.1.50"
+        );
+        assert_eq!(
+            normalize_lich_host("HTTPS://192.168.1.50/").unwrap(),
+            "192.168.1.50"
+        );
     }
 
     #[test]
     fn test_normalize_host_rejects_listen_addresses() {
-        assert!(normalize_lich_host("0.0.0.0").unwrap_err().contains("listen address"));
-        assert!(normalize_lich_host("::").unwrap_err().contains("listen address"));
+        assert!(normalize_lich_host("0.0.0.0")
+            .unwrap_err()
+            .contains("listen address"));
+        assert!(normalize_lich_host("::")
+            .unwrap_err()
+            .contains("listen address"));
         assert!(normalize_lich_host("http://0.0.0.0/").is_err());
     }
 
@@ -1670,3 +1668,5 @@ mod tests {
         assert!(debug_str.contains("data"));
     }
 }
+
+impl std::error::Error for AuthFailed {}

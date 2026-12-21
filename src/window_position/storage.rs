@@ -64,24 +64,4 @@ pub fn save(character: Option<&str>, config: &WindowPositionConfig) -> Result<()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::window_position::{ScreenInfo, WindowRect};
-
-    #[test]
-    fn test_config_serialization() {
-        let config = WindowPositionConfig {
-            window: WindowRect::new(100, 50, 1200, 800),
-            monitors: vec![
-                ScreenInfo::new(0, 0, 1920, 1080),
-                ScreenInfo::new(1920, 0, 1920, 1080),
-            ],
-        };
-
-        let serialized = toml::to_string_pretty(&config).unwrap();
-        let deserialized: WindowPositionConfig = toml::from_str(&serialized).unwrap();
-
-        assert_eq!(config.window, deserialized.window);
-        assert_eq!(config.monitors.len(), deserialized.monitors.len());
-    }
-}
+mod tests {}

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{generate_layout, Layout};
+use super::Layout;
 use crate::core::mapdb::Room;
 
 /// Bump when the algorithms change so stale cached layouts regenerate.
@@ -262,13 +262,6 @@ fn slug(location: &str) -> String {
         out.push_str("location");
     }
     out
-}
-
-/// Hash of the raw layout-relevant fields, exposed for callers that track
-/// mapdb identity themselves (e.g. to skip re-hashing between rooms of the
-/// same location).
-pub fn location_cache_key(rooms: &[Room]) -> String {
-    format!("{:016x}", rooms_content_hash(rooms))
 }
 
 #[cfg(test)]

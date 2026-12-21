@@ -2593,12 +2593,6 @@ fn unquote(raw: &str) -> String {
     t.to_string()
 }
 
-/// Cheap admission check for the pathfinder: can this scripted edge be
-/// walked? (Same patterns as `transpile`, minus the allocation.)
-pub fn transpilable(source: &str) -> bool {
-    transpile(source).is_some()
-}
-
 /// db-aware transpile: like `transpile`, but resolves a
 /// `Map[N].wayto['M'].call` delegation by looking up that edge's wayto
 /// command and transpiling it. Falls back to plain `transpile` for

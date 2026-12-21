@@ -801,7 +801,6 @@ pub fn sparkline_string(values: &[f32], width: usize) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PerfFrontend {
     Tui,
-    Gui,
     /// Headless core (web/phone server): TUI-equivalent scope minus
     /// draw/render metrics.
     Headless,
@@ -811,7 +810,6 @@ impl PerfFrontend {
     pub fn name(self) -> &'static str {
         match self {
             PerfFrontend::Tui => "TUI",
-            PerfFrontend::Gui => "GUI",
             PerfFrontend::Headless => "headless",
         }
     }
@@ -824,7 +822,6 @@ pub struct PerfMetric {
     pub id: &'static str,
     pub label: &'static str,
     pub tui: bool,
-    pub gui: bool,
     /// Whether the headless runtime records this (for dump reports).
     pub headless: bool,
     /// May return multiple lines separated by '\n'.
@@ -839,7 +836,6 @@ impl PerfMetric {
     pub fn in_scope(&self, frontend: PerfFrontend) -> bool {
         match frontend {
             PerfFrontend::Tui => self.tui,
-            PerfFrontend::Gui => self.gui,
             PerfFrontend::Headless => self.headless,
         }
     }
@@ -871,7 +867,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "fps",
         label: "Draws/s",
         tui: true,
-        gui: true,
         headless: false,
         format: |s| format!("{:.1}", s.draws_per_sec()),
         severity: None,
@@ -881,7 +876,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "render_times",
         label: "Render",
         tui: true,
-        gui: true,
         headless: false,
         format: |s| {
             format!(
@@ -907,7 +901,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "ui_times",
         label: "Draw",
         tui: true,
-        gui: false,
         headless: false,
         format: |s| {
             format!(
@@ -923,7 +916,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "wrap_times",
         label: "Wrap",
         tui: true,
-        gui: false,
         headless: false,
         format: |s| format!("{:.0} µs", s.avg_text_wrap_time_us()),
         severity: None,
@@ -933,7 +925,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "net",
         label: "Net",
         tui: true,
-        gui: true,
         headless: true,
         format: |s| {
             format!(
@@ -949,7 +940,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "parse",
         label: "Parse",
         tui: true,
-        gui: true,
         headless: true,
         format: |s| {
             format!(
@@ -967,7 +957,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "events",
         label: "Events",
         tui: true,
-        gui: true,
         headless: false,
         format: |s| {
             format!(
@@ -994,7 +983,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "cpu",
         label: "CPU",
         tui: true,
-        gui: true,
         headless: true,
         format: |s| {
             format!(
@@ -1019,7 +1007,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "memory",
         label: "Memory",
         tui: true,
-        gui: true,
         headless: true,
         format: |s| {
             format!(
@@ -1044,7 +1031,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "lines",
         label: "Buffers",
         tui: true,
-        gui: true,
         headless: false,
         format: |s| {
             format!(
@@ -1060,7 +1046,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "uptime",
         label: "Uptime",
         tui: true,
-        gui: true,
         headless: true,
         format: |s| s.uptime_formatted(),
         severity: None,
@@ -1070,7 +1055,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "per_window",
         label: "Windows",
         tui: true,
-        gui: true,
         headless: false,
         format: |s| {
             let costs = s.top_window_costs(3);
@@ -1091,7 +1075,6 @@ pub const PERF_METRICS: &[PerfMetric] = &[
         id: "spike_log",
         label: "Spikes",
         tui: true,
-        gui: true,
         headless: true,
         format: |s| {
             let lines: Vec<String> = s.spike_log().map(|spike| spike.format_line()).collect();
@@ -1333,28 +1316,6 @@ mod tests {
         assert!(dump.contains("== Window render costs =="));
         assert!(dump.contains("main"));
         assert!(dump.contains("render"));
-    }
-
-    #[test]
-    fn test_dump_scope_excludes_foreign_metrics() {
-        let stats = PerformanceStats::new();
-        let dump = stats.dump_text(PerfFrontend::Gui);
-        // Wrap and Draw are TUI-only; the GUI dump must not list them.
-        assert!(!dump.contains("Wrap"));
-        assert!(!dump.lines().any(|l| l.starts_with("Draw ")));
-    }
-
-    #[test]
-    fn test_metric_ids_unique_and_scoped() {
-        let mut seen = std::collections::HashSet::new();
-        for metric in PERF_METRICS {
-            assert!(seen.insert(metric.id), "duplicate metric id {}", metric.id);
-            assert!(
-                metric.tui || metric.gui,
-                "metric {} belongs to no frontend",
-                metric.id
-            );
-        }
     }
 
     #[test]

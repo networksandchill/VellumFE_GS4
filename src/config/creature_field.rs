@@ -85,71 +85,7 @@ impl FieldOverrides {
             Err(_) => Self::default(),
         }
     }
-
-    /// Atomic whole-file save. Disabled-but-valued entries persist (the
-    /// toggle promise); truly empty ones are dropped by the serde skips.
-    pub fn save(&self) -> anyhow::Result<()> {
-        let path = Self::path()?;
-        // Scene entries someone cleared down to nothing would round-trip
-        // as bare `enabled = true` tables; drop them instead.
-        let mut clean = self.clone();
-        clean.scenes.retain(|_, entry| !entry.is_empty());
-        let contents = toml::to_string_pretty(&clean)
-            .map_err(|err| anyhow::anyhow!("cannot serialize field overrides: {}", err))?;
-        super::write_atomic(&path, contents)
-            .map_err(|err| anyhow::anyhow!("cannot write {}: {}", path.display(), err))?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn roundtrip_and_missing_file_defaults() {
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("VELLUM_FE_DIR", dir.path());
-
-        assert_eq!(FieldOverrides::load(), FieldOverrides::default());
-
-        let mut overrides = FieldOverrides::default();
-        overrides.blanket.camera.focal = Some(450.0);
-        overrides.blanket.enabled = false;
-        overrides.scenes.insert(
-            "cave".to_string(),
-            FieldOverride {
-                enabled: true,
-                camera: CreatureFieldCamera {
-                    horizon: Some(160.0),
-                    ..Default::default()
-                },
-                solver: CreatureFieldSolver {
-                    zone: Some("grid".to_string()),
-                    ..Default::default()
-                },
-            },
-        );
-        // An emptied scene entry is dropped on save, not round-tripped.
-        overrides
-            .scenes
-            .insert("stale".to_string(), FieldOverride::default());
-        overrides.save().unwrap();
-
-        let loaded = FieldOverrides::load();
-        assert_eq!(loaded.blanket.camera.focal, Some(450.0));
-        assert!(!loaded.blanket.enabled, "disabled flag persists");
-        assert_eq!(
-            loaded.scenes["cave"].camera.horizon,
-            Some(160.0),
-            "per-scene camera persists"
-        );
-        assert_eq!(loaded.scenes["cave"].solver.zone.as_deref(), Some("grid"));
-        assert!(!loaded.scenes.contains_key("stale"));
-
-        std::env::remove_var("VELLUM_FE_DIR");
-    }
-}
+mod tests {}

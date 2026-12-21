@@ -542,7 +542,7 @@ impl super::TuiFrontend {
             .get_window(window_name)
             .map(|w| &w.content)
         {
-            Some(crate::data::WindowContent::Map(_)) => true,
+            Some(crate::data::WindowContent::Map) => true,
             Some(crate::data::WindowContent::TabbedText(_)) => self
                 .widget_manager
                 .tabbed_text_windows
@@ -660,12 +660,8 @@ impl super::TuiFrontend {
             );
 
             match action {
-                crate::core::menu_actions::MenuAction::NextItem
-                | crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
-                crate::core::menu_actions::MenuAction::PreviousItem
-                | crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
-                crate::core::menu_actions::MenuAction::NextPage => browser.next_page(),
-                crate::core::menu_actions::MenuAction::PreviousPage => browser.previous_page(),
+                crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
+                crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
                 crate::core::menu_actions::MenuAction::Save => {
                     // Ctrl+S: persist highlights, refresh caches, close browser
                     if let Err(e) = app_core
@@ -702,8 +698,7 @@ impl super::TuiFrontend {
                         }
                     }
                 }
-                crate::core::menu_actions::MenuAction::New
-                | crate::core::menu_actions::MenuAction::Add => {
+                crate::core::menu_actions::MenuAction::Add => {
                     let mut form = crate::frontend::tui::highlight_form::HighlightFormWidget::new();
                     form.set_rumble_options(app_core.config.controller_rumble.pattern_names());
                     self.highlight_form = Some(form);
@@ -768,12 +763,8 @@ impl super::TuiFrontend {
             );
 
             match action {
-                crate::core::menu_actions::MenuAction::NextItem
-                | crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
-                crate::core::menu_actions::MenuAction::PreviousItem
-                | crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
-                crate::core::menu_actions::MenuAction::NextPage => browser.next_page(),
-                crate::core::menu_actions::MenuAction::PreviousPage => browser.previous_page(),
+                crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
+                crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
                 crate::core::menu_actions::MenuAction::ToggleFilter => browser.toggle_filter(),
                 crate::core::menu_actions::MenuAction::Select
                 | crate::core::menu_actions::MenuAction::Edit => {
@@ -795,8 +786,7 @@ impl super::TuiFrontend {
                         app_core.ui_state.input_mode = InputMode::KeybindForm;
                     }
                 }
-                crate::core::menu_actions::MenuAction::New
-                | crate::core::menu_actions::MenuAction::Add => {
+                crate::core::menu_actions::MenuAction::Add => {
                     self.keybind_form =
                         Some(crate::frontend::tui::keybind_form::KeybindFormWidget::new());
                     app_core.ui_state.input_mode = InputMode::KeybindForm;
@@ -953,12 +943,8 @@ impl super::TuiFrontend {
             );
 
             match action {
-                crate::core::menu_actions::MenuAction::NextItem
-                | crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
-                crate::core::menu_actions::MenuAction::PreviousItem
-                | crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
-                crate::core::menu_actions::MenuAction::NextPage => browser.next_page(),
-                crate::core::menu_actions::MenuAction::PreviousPage => browser.previous_page(),
+                crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
+                crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
                 crate::core::menu_actions::MenuAction::Select
                 | crate::core::menu_actions::MenuAction::Edit => {
                     if let Some(color) = browser.get_selected_color() {
@@ -971,8 +957,7 @@ impl super::TuiFrontend {
                         app_core.ui_state.input_mode = InputMode::ColorForm;
                     }
                 }
-                crate::core::menu_actions::MenuAction::New
-                | crate::core::menu_actions::MenuAction::Add => {
+                crate::core::menu_actions::MenuAction::Add => {
                     self.color_form =
                         Some(crate::frontend::tui::color_form::ColorForm::new_create());
                     app_core.ui_state.input_mode = InputMode::ColorForm;
@@ -1071,12 +1056,8 @@ impl super::TuiFrontend {
             );
 
             match action {
-                crate::core::menu_actions::MenuAction::NextItem
-                | crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
-                crate::core::menu_actions::MenuAction::PreviousItem
-                | crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
-                crate::core::menu_actions::MenuAction::NextPage => browser.next_page(),
-                crate::core::menu_actions::MenuAction::PreviousPage => browser.previous_page(),
+                crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
+                crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
                 crate::core::menu_actions::MenuAction::Select
                 | crate::core::menu_actions::MenuAction::Edit => {
                     let textarea_bg = app_core.config.colors.ui.textarea_background.clone();
@@ -1110,12 +1091,8 @@ impl super::TuiFrontend {
             );
 
             match action {
-                crate::core::menu_actions::MenuAction::NextItem
-                | crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
-                crate::core::menu_actions::MenuAction::PreviousItem
-                | crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
-                crate::core::menu_actions::MenuAction::NextPage => browser.next_page(),
-                crate::core::menu_actions::MenuAction::PreviousPage => browser.previous_page(),
+                crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
+                crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
                 crate::core::menu_actions::MenuAction::Select
                 | crate::core::menu_actions::MenuAction::Edit => {
                     if let Some(index) = browser.get_selected() {
@@ -1130,8 +1107,7 @@ impl super::TuiFrontend {
                         }
                     }
                 }
-                crate::core::menu_actions::MenuAction::New
-                | crate::core::menu_actions::MenuAction::Add => {
+                crate::core::menu_actions::MenuAction::Add => {
                     self.spell_color_form =
                         Some(crate::frontend::tui::spell_color_form::SpellColorFormWidget::new());
                     app_core.ui_state.input_mode = InputMode::SpellColorForm;
@@ -1174,12 +1150,8 @@ impl super::TuiFrontend {
             );
 
             match action {
-                crate::core::menu_actions::MenuAction::NextItem
-                | crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
-                crate::core::menu_actions::MenuAction::PreviousItem
-                | crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
-                crate::core::menu_actions::MenuAction::NextPage => browser.next_page(),
-                crate::core::menu_actions::MenuAction::PreviousPage => browser.previous_page(),
+                crate::core::menu_actions::MenuAction::NavigateDown => browser.navigate_down(),
+                crate::core::menu_actions::MenuAction::NavigateUp => browser.navigate_up(),
                 crate::core::menu_actions::MenuAction::Select => {
                     if let Some(theme_name) = browser.get_selected() {
                         app_core.config.active_theme = theme_name.clone();
@@ -1199,8 +1171,7 @@ impl super::TuiFrontend {
                         app_core.ui_state.input_mode = InputMode::ThemeEditor;
                     }
                 }
-                crate::core::menu_actions::MenuAction::New
-                | crate::core::menu_actions::MenuAction::Add => {
+                crate::core::menu_actions::MenuAction::Add => {
                     self.theme_editor =
                         Some(crate::frontend::tui::theme_editor::ThemeEditor::new_create());
                     self.theme_browser = None;
@@ -1347,7 +1318,7 @@ impl super::TuiFrontend {
         use crate::data::input::KeyCode;
         use crate::data::ui_state::InputMode;
         if let Some(ref mut form) = self.highlight_form {
-            use crate::frontend::tui::widget_traits::{FieldNavigable, TextEditable, Toggleable};
+            use crate::frontend::tui::widget_traits::{FieldNavigable, Toggleable};
 
             // Fast-path Ctrl+S even if keybinds are overridden/misparsed
             if modifiers.ctrl && matches!(code, KeyCode::Char(c) if c == 's' || c == 'S') {
@@ -1427,16 +1398,6 @@ impl super::TuiFrontend {
             match action {
                 crate::core::menu_actions::MenuAction::NextField => form.next_field(),
                 crate::core::menu_actions::MenuAction::PreviousField => form.previous_field(),
-                crate::core::menu_actions::MenuAction::SelectAll => form.select_all(),
-                crate::core::menu_actions::MenuAction::Copy => {
-                    let _ = form.copy_to_clipboard();
-                }
-                crate::core::menu_actions::MenuAction::Cut => {
-                    let _ = form.cut_to_clipboard();
-                }
-                crate::core::menu_actions::MenuAction::Paste => {
-                    let _ = form.paste_from_clipboard();
-                }
                 crate::core::menu_actions::MenuAction::Toggle => {
                     form.toggle_focused();
                 }
@@ -1517,54 +1478,6 @@ impl super::TuiFrontend {
                                     InputMode::Normal
                                 };
                             }
-                            crate::frontend::tui::highlight_form::FormResult::Delete {
-                                name,
-                                ..
-                            } => {
-                                // Both scopes: deleting only one copy of a
-                                // shadowed name uncovers the other on reload.
-                                if let Err(e) = crate::config::Config::delete_highlight_everywhere(
-                                    &name,
-                                    app_core.config.character.as_deref(),
-                                ) {
-                                    app_core.add_system_message(&format!(
-                                        "Failed to delete highlight: {}",
-                                        e
-                                    ));
-                                } else {
-                                    app_core.add_system_message(&format!(
-                                        "Highlight '{}' deleted.",
-                                        name
-                                    ));
-                                    // Update in-memory config
-                                    app_core.config.highlights.remove(&name);
-                                    crate::config::Config::compile_highlight_patterns(
-                                        &mut app_core.config.highlights,
-                                    );
-                                    app_core
-                                        .message_processor
-                                        .apply_config(app_core.config.clone());
-                                    // Refresh browser with source tracking
-                                    if let Some(ref mut browser) = self.highlight_browser {
-                                        let global =
-                                            crate::config::Config::load_common_highlights()
-                                                .unwrap_or_default();
-                                        let character =
-                                            crate::config::Config::load_character_highlights_only(
-                                                app_core.config.character.as_deref(),
-                                            )
-                                            .unwrap_or_default();
-                                        browser.update_items_with_source(&global, &character);
-                                    }
-                                }
-                                tracing::info!("Deleted highlight '{}' from both scopes", name);
-                                self.highlight_form = None;
-                                app_core.ui_state.input_mode = if self.highlight_browser.is_some() {
-                                    InputMode::HighlightBrowser
-                                } else {
-                                    InputMode::Normal
-                                };
-                            }
                             crate::frontend::tui::highlight_form::FormResult::Cancel => {
                                 self.highlight_form = None;
                                 app_core.ui_state.input_mode = if self.highlight_browser.is_some() {
@@ -1642,54 +1555,6 @@ impl super::TuiFrontend {
                                     InputMode::Normal
                                 };
                             }
-                            crate::frontend::tui::highlight_form::FormResult::Delete {
-                                name,
-                                ..
-                            } => {
-                                // Both scopes: deleting only one copy of a
-                                // shadowed name uncovers the other on reload.
-                                if let Err(e) = crate::config::Config::delete_highlight_everywhere(
-                                    &name,
-                                    app_core.config.character.as_deref(),
-                                ) {
-                                    app_core.add_system_message(&format!(
-                                        "Failed to delete highlight: {}",
-                                        e
-                                    ));
-                                } else {
-                                    app_core.add_system_message(&format!(
-                                        "Highlight '{}' deleted.",
-                                        name
-                                    ));
-                                    // Update in-memory config
-                                    app_core.config.highlights.remove(&name);
-                                    crate::config::Config::compile_highlight_patterns(
-                                        &mut app_core.config.highlights,
-                                    );
-                                    app_core
-                                        .message_processor
-                                        .apply_config(app_core.config.clone());
-                                    // Refresh browser with source tracking
-                                    if let Some(ref mut browser) = self.highlight_browser {
-                                        let global =
-                                            crate::config::Config::load_common_highlights()
-                                                .unwrap_or_default();
-                                        let character =
-                                            crate::config::Config::load_character_highlights_only(
-                                                app_core.config.character.as_deref(),
-                                            )
-                                            .unwrap_or_default();
-                                        browser.update_items_with_source(&global, &character);
-                                    }
-                                }
-                                tracing::info!("Deleted highlight '{}' from both scopes", name);
-                                self.highlight_form = None;
-                                app_core.ui_state.input_mode = if self.highlight_browser.is_some() {
-                                    InputMode::HighlightBrowser
-                                } else {
-                                    InputMode::Normal
-                                };
-                            }
                             crate::frontend::tui::highlight_form::FormResult::Cancel => {
                                 self.highlight_form = None;
                                 app_core.ui_state.input_mode = if self.highlight_browser.is_some() {
@@ -1719,7 +1584,7 @@ impl super::TuiFrontend {
         use crate::data::ui_state::InputMode;
         if let Some(ref mut form) = self.keybind_form {
             use crate::frontend::tui::keybind_form::ActionSection;
-            use crate::frontend::tui::widget_traits::{FieldNavigable, TextEditable, Toggleable};
+            use crate::frontend::tui::widget_traits::{FieldNavigable, Toggleable};
 
             let ctrl_only = matches!(
                 modifiers,
@@ -1794,16 +1659,6 @@ impl super::TuiFrontend {
             match action {
                 crate::core::menu_actions::MenuAction::NextField => form.next_field(),
                 crate::core::menu_actions::MenuAction::PreviousField => form.previous_field(),
-                crate::core::menu_actions::MenuAction::SelectAll => form.select_all(),
-                crate::core::menu_actions::MenuAction::Copy => {
-                    let _ = form.copy_to_clipboard();
-                }
-                crate::core::menu_actions::MenuAction::Cut => {
-                    let _ = form.cut_to_clipboard();
-                }
-                crate::core::menu_actions::MenuAction::Paste => {
-                    let _ = form.paste_from_clipboard();
-                }
                 crate::core::menu_actions::MenuAction::Toggle => {
                     form.toggle_focused();
                 }
@@ -1881,10 +1736,6 @@ impl super::TuiFrontend {
                                     is_global
                                 );
                             }
-                            crate::frontend::tui::keybind_form::KeybindFormResult::Cancel => {
-                                self.keybind_form = None;
-                                app_core.ui_state.input_mode = InputMode::Normal;
-                            }
                         }
                     }
                 }
@@ -1955,10 +1806,6 @@ impl super::TuiFrontend {
                                     is_global
                                 );
                             }
-                            crate::frontend::tui::keybind_form::KeybindFormResult::Cancel => {
-                                self.keybind_form = None;
-                                app_core.ui_state.input_mode = InputMode::Normal;
-                            }
                         }
                     }
                 }
@@ -1977,7 +1824,7 @@ impl super::TuiFrontend {
         use crate::core::input_router;
         use crate::data::ui_state::InputMode;
         if let Some(ref mut form) = self.color_form {
-            use crate::frontend::tui::widget_traits::{FieldNavigable, TextEditable, Toggleable};
+            use crate::frontend::tui::widget_traits::{FieldNavigable, Toggleable};
             let key_event = crate::data::input::KeyEvent { code, modifiers };
             let action = input_router::route_input(
                 &key_event,
@@ -1988,16 +1835,6 @@ impl super::TuiFrontend {
             match action {
                 crate::core::menu_actions::MenuAction::NextField => form.next_field(),
                 crate::core::menu_actions::MenuAction::PreviousField => form.previous_field(),
-                crate::core::menu_actions::MenuAction::SelectAll => form.select_all(),
-                crate::core::menu_actions::MenuAction::Copy => {
-                    let _ = form.copy_to_clipboard();
-                }
-                crate::core::menu_actions::MenuAction::Cut => {
-                    let _ = form.cut_to_clipboard();
-                }
-                crate::core::menu_actions::MenuAction::Paste => {
-                    let _ = form.paste_from_clipboard();
-                }
                 crate::core::menu_actions::MenuAction::Toggle => {
                     form.toggle_focused();
                 }
@@ -2072,15 +1909,7 @@ impl super::TuiFrontend {
                                     if is_global { "global" } else { "character" }
                                 );
                             }
-                            crate::frontend::tui::color_form::FormAction::Delete => {
-                                self.color_form = None;
-                                app_core.ui_state.input_mode = InputMode::Normal;
-                            }
-                            crate::frontend::tui::color_form::FormAction::Cancel => {
-                                self.color_form = None;
-                                app_core.ui_state.input_mode = InputMode::Normal;
-                            }
-                            crate::frontend::tui::color_form::FormAction::Error(_) => {}
+                            crate::frontend::tui::color_form::FormAction::Error => {}
                         }
                     }
                 }
@@ -2153,15 +1982,7 @@ impl super::TuiFrontend {
                                     if is_global { "global" } else { "character" }
                                 );
                             }
-                            crate::frontend::tui::color_form::FormAction::Delete => {
-                                self.color_form = None;
-                                app_core.ui_state.input_mode = InputMode::Normal;
-                            }
-                            crate::frontend::tui::color_form::FormAction::Cancel => {
-                                self.color_form = None;
-                                app_core.ui_state.input_mode = InputMode::Normal;
-                            }
-                            crate::frontend::tui::color_form::FormAction::Error(_) => {}
+                            crate::frontend::tui::color_form::FormAction::Error => {}
                         }
                     }
                 }
@@ -2180,7 +2001,7 @@ impl super::TuiFrontend {
         use crate::core::input_router;
         use crate::data::ui_state::InputMode;
         if let Some(ref mut form) = self.spell_color_form {
-            use crate::frontend::tui::widget_traits::{FieldNavigable, TextEditable};
+            use crate::frontend::tui::widget_traits::{FieldNavigable};
             let key_event = crate::data::input::KeyEvent { code, modifiers };
             let action = input_router::route_input(
                 &key_event,
@@ -2191,16 +2012,6 @@ impl super::TuiFrontend {
             match action {
                 crate::core::menu_actions::MenuAction::NextField => form.next_field(),
                 crate::core::menu_actions::MenuAction::PreviousField => form.previous_field(),
-                crate::core::menu_actions::MenuAction::SelectAll => form.select_all(),
-                crate::core::menu_actions::MenuAction::Copy => {
-                    let _ = form.copy_to_clipboard();
-                }
-                crate::core::menu_actions::MenuAction::Cut => {
-                    let _ = form.cut_to_clipboard();
-                }
-                crate::core::menu_actions::MenuAction::Paste => {
-                    let _ = form.paste_from_clipboard();
-                }
                 crate::core::menu_actions::MenuAction::Cancel => {
                     self.spell_color_form = None;
                     app_core.ui_state.input_mode = InputMode::Normal;
@@ -2258,9 +2069,9 @@ impl super::TuiFrontend {
             );
             match action {
                 crate::core::menu_actions::MenuAction::NavigateUp
-                | crate::core::menu_actions::MenuAction::PreviousItem => editor.navigate_up(),
+                 => editor.navigate_up(),
                 crate::core::menu_actions::MenuAction::NavigateDown
-                | crate::core::menu_actions::MenuAction::NextItem => editor.navigate_down(),
+                 => editor.navigate_down(),
                 crate::core::menu_actions::MenuAction::Select
                 | crate::core::menu_actions::MenuAction::Edit => editor.arm_capture(),
                 crate::core::menu_actions::MenuAction::Cancel => {
@@ -2447,10 +2258,6 @@ impl super::TuiFrontend {
                                         ));
                                     }
                                 }
-                                self.theme_editor = None;
-                                app_core.ui_state.input_mode = InputMode::Normal;
-                            }
-                            crate::frontend::tui::theme_editor::ThemeEditorResult::Cancel => {
                                 self.theme_editor = None;
                                 app_core.ui_state.input_mode = InputMode::Normal;
                             }

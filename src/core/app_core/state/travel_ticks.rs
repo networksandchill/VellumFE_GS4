@@ -333,8 +333,6 @@ impl AppCore {
             kneeling: self.game_state.status.kneeling(),
             hidden: self.game_state.status.hidden() || self.game_state.status.invisible(),
             citizenship: self.game_state.character.citizenship.as_deref(),
-            profession: self.game_state.character.profession.as_deref(),
-            society: self.game_state.character.society.as_deref(),
             active_spells: &active_spells,
             rt_remaining: self.game_state.roundtime_remaining() as f64,
             now_ms: self.travel.now_ms(),

@@ -9,7 +9,6 @@ mod navigation;
 mod render;
 mod sync;
 
-use crate::config::Config;
 use crate::config::{DashboardIndicatorDef, TabbedTextTab, WindowDef};
 use crate::data::input::{KeyCode, KeyEvent as TfKeyEvent};
 use crate::frontend::tui::crossterm_bridge;
@@ -1525,8 +1524,6 @@ pub struct WindowEditor {
     /// Stores (y_position, field_ref) for click-to-select
     field_click_areas: Vec<(u16, u16, FieldRef)>, // (y, x_start, field)
 }
-
-impl WindowEditor {}
 
 #[cfg(test)]
 mod tests;

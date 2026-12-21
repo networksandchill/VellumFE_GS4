@@ -115,7 +115,6 @@ fn position() -> WindowPosition {
 
 fn add_progress_window(ui_state: &mut UiState, name: &str, progress_id: &str) {
     let window = WindowState {
-        name: name.to_string(),
         widget_type: WidgetType::Progress,
         content: WindowContent::Progress(ProgressData {
             value: 0,
@@ -123,43 +122,31 @@ fn add_progress_window(ui_state: &mut UiState, name: &str, progress_id: &str) {
             label: String::new(),
             color: None,
             progress_id: progress_id.to_string(),
-            numbers_only: false,
-            current_only: false,
         }),
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window(name.to_string(), window);
 }
 
 fn add_countdown_window(ui_state: &mut UiState, name: &str, countdown_id: &str) {
     let window = WindowState {
-        name: name.to_string(),
         widget_type: WidgetType::Countdown,
         content: WindowContent::Countdown(CountdownData {
             end_time: 0,
             cast_end_time: 0,
-            label: name.to_string(),
             countdown_id: countdown_id.to_string(),
-            color: None,
-            show_when_zero: false,
-            count_past_zero: false,
         }),
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window(name.to_string(), window);
 }
 
 fn add_indicator_window(ui_state: &mut UiState, name: &str, indicator_id: &str) {
     let window = WindowState {
-        name: name.to_string(),
         widget_type: WidgetType::Indicator,
         content: WindowContent::Indicator(IndicatorData {
             indicator_id: indicator_id.to_string(),
@@ -169,57 +156,23 @@ fn add_indicator_window(ui_state: &mut UiState, name: &str, indicator_id: &str) 
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window(name.to_string(), window);
-}
-
-fn add_targets_window(ui_state: &mut UiState) {
-    let window = WindowState {
-        name: "targets".to_string(),
-        widget_type: WidgetType::Targets,
-        content: WindowContent::Targets,
-        position: position(),
-        visible: true,
-        focused: false,
-        content_align: None,
-        ephemeral: false,
-    };
-    ui_state.set_window("targets".to_string(), window);
 }
 
 fn add_players_window(ui_state: &mut UiState) {
     let window = WindowState {
-        name: "players".to_string(),
         widget_type: WidgetType::Players,
         content: WindowContent::Players,
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window("players".to_string(), window);
 }
 
-fn add_players_window_with_id(ui_state: &mut UiState, name: &str, _entity_id: &str) {
-    let window = WindowState {
-        name: name.to_string(),
-        widget_type: WidgetType::Players,
-        content: WindowContent::Players,
-        position: position(),
-        visible: true,
-        focused: false,
-        content_align: None,
-        ephemeral: false,
-    };
-    ui_state.set_window(name.to_string(), window);
-}
-
 fn add_hand_window(ui_state: &mut UiState, name: &str) {
     let window = WindowState {
-        name: name.to_string(),
         widget_type: WidgetType::Hand,
         content: WindowContent::Hand {
             item: None,
@@ -228,22 +181,17 @@ fn add_hand_window(ui_state: &mut UiState, name: &str) {
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window(name.to_string(), window);
 }
 
 fn add_compass_window(ui_state: &mut UiState) {
     let window = WindowState {
-        name: "compass".to_string(),
         widget_type: WidgetType::Compass,
         content: WindowContent::Compass(CompassData { directions: vec![] }),
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window("compass".to_string(), window);
 }
@@ -278,21 +226,17 @@ fn test_quickbar_state_updates() {
 
 fn add_dashboard_window(ui_state: &mut UiState, name: &str, indicators: Vec<(String, u8)>) {
     let window = WindowState {
-        name: name.to_string(),
         widget_type: WidgetType::Dashboard,
         content: WindowContent::Dashboard { indicators },
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window(name.to_string(), window);
 }
 
 fn add_active_effects_window(ui_state: &mut UiState, name: &str, category: &str) {
     let window = WindowState {
-        name: name.to_string(),
         widget_type: WidgetType::ActiveEffects,
         content: WindowContent::ActiveEffects(ActiveEffectsContent {
             category: category.to_string(),
@@ -302,22 +246,17 @@ fn add_active_effects_window(ui_state: &mut UiState, name: &str, category: &str)
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window(name.to_string(), window);
 }
 
 fn add_injury_window(ui_state: &mut UiState) {
     let window = WindowState {
-        name: "injuries".to_string(),
         widget_type: WidgetType::InjuryDoll,
         content: WindowContent::InjuryDoll(vellum_fe::data::widget::InjuryDollData::new()),
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window("injuries".to_string(), window);
 }
@@ -342,7 +281,6 @@ fn add_tabbed_window(
         })
         .collect();
     let window = WindowState {
-        name: name.to_string(),
         widget_type: WidgetType::TabbedText,
         content: WindowContent::TabbedText(vellum_fe::data::widget::TabbedTextContent::new(
             tabs_with_timestamp,
@@ -351,8 +289,6 @@ fn add_tabbed_window(
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window(name.to_string(), window);
 }
@@ -362,28 +298,22 @@ fn add_text_window(ui_state: &mut UiState, name: &str, max_lines: usize) {
     // Set streams to match window name (for routing)
     text_content.streams = vec![name.to_string()];
     let window = WindowState {
-        name: name.to_string(),
         widget_type: WidgetType::Text,
         content: WindowContent::Text(text_content),
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window(name.to_string(), window);
 }
 
 fn add_inventory_window(ui_state: &mut UiState) {
     let window = WindowState {
-        name: "inventory".to_string(),
         widget_type: WidgetType::Inventory,
         content: WindowContent::Inventory(TextContent::new("inventory", 100)),
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window("inventory".to_string(), window);
 }
@@ -392,14 +322,11 @@ fn add_spells_window(ui_state: &mut UiState) {
     let mut content = TextContent::new("spells", 200);
     content.streams = vec!["Spells".to_string()];
     let window = WindowState {
-        name: "spells".to_string(),
         widget_type: WidgetType::Spells,
         content: WindowContent::Spells(content),
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window("spells".to_string(), window);
 }
@@ -807,7 +734,6 @@ fn spells_stream_buffers_without_window() {
     ui_state.set_window(
         "spells".to_string(),
         vellum_fe::data::WindowState {
-            name: "spells".to_string(),
             widget_type: vellum_fe::data::WidgetType::Spells,
             content: vellum_fe::data::WindowContent::Spells(content),
             position: vellum_fe::data::WindowPosition {
@@ -817,9 +743,7 @@ fn spells_stream_buffers_without_window() {
                 height: vellum_fe::data::geometry::Height::new(10),
             },
             visible: true,
-            content_align: None,
             focused: false,
-            ephemeral: false,
         },
     );
 
@@ -941,8 +865,8 @@ fn ui_updates_mindstate_progress() {
 
     let mind = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Progress) && w.name == "mind")
+        .get("mind")
+        .filter(|w| matches!(w.widget_type, WidgetType::Progress))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))
@@ -973,8 +897,8 @@ fn ui_updates_custom_progress_ids() {
 
     let encum = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Progress) && w.name == "encum")
+        .get("encum")
+        .filter(|w| matches!(w.widget_type, WidgetType::Progress))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))
@@ -1007,8 +931,8 @@ fn countdown_does_not_update_wrong_id() {
 
     let ct = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Countdown) && w.name == "casttime")
+        .get("casttime")
+        .filter(|w| matches!(w.widget_type, WidgetType::Countdown))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Countdown(c) = &w.content {
                 Some(c.end_time)
@@ -1041,8 +965,8 @@ fn countdown_updates_when_name_matches_even_if_id_differs() {
 
     let rt = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Countdown) && w.name == "roundtime")
+        .get("roundtime")
+        .filter(|w| matches!(w.widget_type, WidgetType::Countdown))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Countdown(c) = &w.content {
                 Some(c.end_time)
@@ -1513,8 +1437,7 @@ fn progress_does_not_update_when_id_mismatch() {
 
     let health = ui_state
         .windows
-        .values()
-        .find(|w| w.name == "health")
+        .get("health")
         .and_then(|w| {
             if let WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max))
@@ -1547,8 +1470,7 @@ fn progress_ids_are_case_sensitive() {
 
     let health = ui_state
         .windows
-        .values()
-        .find(|w| w.name == "health")
+        .get("health")
         .and_then(|w| {
             if let WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))
@@ -1943,8 +1865,8 @@ fn ui_updates_progress_vitals_from_dialogdata() {
     // health window should exist and have updated ProgressData
     let health = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Progress) && w.name == "health")
+        .get("health")
+        .filter(|w| matches!(w.widget_type, WidgetType::Progress))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))
@@ -1982,8 +1904,8 @@ fn ui_updates_roundtime_countdown() {
     // roundtime countdown window default name/id "roundtime"
     let rt = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Countdown) && w.name == "roundtime")
+        .get("roundtime")
+        .filter(|w| matches!(w.widget_type, WidgetType::Countdown))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Countdown(c) = &w.content {
                 Some(c.end_time)
@@ -2013,8 +1935,8 @@ fn ui_updates_cast_and_roundtime_countdowns() {
 
     let rt = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Countdown) && w.name == "roundtime")
+        .get("roundtime")
+        .filter(|w| matches!(w.widget_type, WidgetType::Countdown))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Countdown(c) = &w.content {
                 Some(c.end_time)
@@ -2026,8 +1948,8 @@ fn ui_updates_cast_and_roundtime_countdowns() {
 
     let ct = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Countdown) && w.name == "casttime")
+        .get("casttime")
+        .filter(|w| matches!(w.widget_type, WidgetType::Countdown))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Countdown(c) = &w.content {
                 Some(c.end_time)
@@ -2062,8 +1984,7 @@ fn ui_sets_indicator_status_from_icon() {
 
     let stunned_active = ui_state
         .windows
-        .values()
-        .find(|w| w.name == "stunned")
+        .get("stunned")
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Indicator(ind) = &w.content {
                 Some(ind.active)
@@ -2093,8 +2014,7 @@ fn ui_updates_multiple_indicators() {
 
     let hidden_active = ui_state
         .windows
-        .values()
-        .find(|w| w.name == "hidden")
+        .get("hidden")
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Indicator(ind) = &w.content {
                 Some(ind.active)
@@ -2105,8 +2025,7 @@ fn ui_updates_multiple_indicators() {
         .unwrap_or(false);
     let stunned_active = ui_state
         .windows
-        .values()
-        .find(|w| w.name == "stunned")
+        .get("stunned")
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Indicator(ind) = &w.content {
                 Some(ind.active)
@@ -2191,8 +2110,8 @@ fn ui_sets_hands_and_compass() {
     // Left hand content
     let left = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Hand) && w.name == "left")
+        .get("left")
+        .filter(|w| matches!(w.widget_type, WidgetType::Hand))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Hand { item, .. } = &w.content {
                 item.clone()
@@ -2226,7 +2145,6 @@ fn ui_updates_room_subtitle_and_compass() {
     add_compass_window(&mut ui_state);
     // Add room window to retain components/subtitle
     let room_window = WindowState {
-        name: "room".to_string(),
         widget_type: WidgetType::Room,
         content: WindowContent::Room(RoomContent {
             name: String::new(),
@@ -2238,8 +2156,6 @@ fn ui_updates_room_subtitle_and_compass() {
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window("room".to_string(), room_window);
 
@@ -2271,7 +2187,6 @@ fn ui_stores_room_components_when_room_window_present() {
     const XML: &str = include_str!("fixtures/room_components.xml");
     let (mut ui_state, mut processor, mut game_state, mut parser) = init_state();
     let room_window = WindowState {
-        name: "room".to_string(),
         widget_type: WidgetType::Room,
         content: WindowContent::Room(RoomContent {
             name: String::new(),
@@ -2283,8 +2198,6 @@ fn ui_stores_room_components_when_room_window_present() {
         position: position(),
         visible: true,
         focused: false,
-        content_align: None,
-        ephemeral: false,
     };
     ui_state.set_window("room".to_string(), room_window);
 
@@ -2378,8 +2291,8 @@ fn ui_updates_stance_progress() {
 
     let stance = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Progress) && w.name == "stance")
+        .get("stance")
+        .filter(|w| matches!(w.widget_type, WidgetType::Progress))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))
@@ -2413,8 +2326,8 @@ fn ui_updates_buffs_progress_bars() {
 
     let buff = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Progress) && w.name == "buff")
+        .get("buff")
+        .filter(|w| matches!(w.widget_type, WidgetType::Progress))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.label.clone()))
@@ -2447,8 +2360,8 @@ fn ui_updates_lblbps_progress_label_only() {
 
     let bp = ui_state
         .windows
-        .values()
-        .find(|w| matches!(w.widget_type, WidgetType::Progress) && w.name == "bp")
+        .get("bp")
+        .filter(|w| matches!(w.widget_type, WidgetType::Progress))
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))
@@ -2481,8 +2394,7 @@ fn ui_updates_multiple_progress_variants() {
 
     let stance = ui_state
         .windows
-        .values()
-        .find(|w| w.name == "stance")
+        .get("stance")
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))
@@ -2496,8 +2408,7 @@ fn ui_updates_multiple_progress_variants() {
 
     let health = ui_state
         .windows
-        .values()
-        .find(|w| w.name == "health")
+        .get("health")
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))
@@ -2511,8 +2422,7 @@ fn ui_updates_multiple_progress_variants() {
 
     let foo = ui_state
         .windows
-        .values()
-        .find(|w| w.name == "foo")
+        .get("foo")
         .and_then(|w| {
             if let vellum_fe::data::WindowContent::Progress(p) = &w.content {
                 Some((p.value, p.max, p.label.clone()))

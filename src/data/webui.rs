@@ -335,21 +335,10 @@ pub enum WebUiClientMessage {
 /// Live state of one WebUI panel window (WindowContent::WebUi).
 #[derive(Clone, Debug, Default)]
 pub struct WebUiPanelContent {
-    /// Page id this panel is bound to ("creaturebar/main")
-    pub page_id: String,
     /// Display title (descriptor title, falls back to page id)
     pub title: String,
-    /// Author embedding hint from the page descriptor, remembered here
-    /// because the descriptor is gone from the registry by the time the
-    /// page closes. `Some("panel")` = persistent (keep the window on page
-    /// end, it auto-resumes); anything else = transient (auto-close).
-    pub kind: Option<String>,
     /// Latest component tree; None until the first render arrives
     pub tree: Option<WebUiNode>,
-    /// Last applied render sequence (stale/out-of-order renders are dropped)
-    pub seq: u64,
-    /// Bumped on every applied render so renderers can cache by generation
-    pub generation: u64,
     /// True while the bridge WebSocket is up
     pub connected: bool,
     /// Set when the page ended (script killed); panel shows a notice and
@@ -358,9 +347,8 @@ pub struct WebUiPanelContent {
 }
 
 impl WebUiPanelContent {
-    pub fn new(page_id: impl Into<String>, title: impl Into<String>) -> Self {
+    pub fn new(title: impl Into<String>) -> Self {
         Self {
-            page_id: page_id.into(),
             title: title.into(),
             ..Default::default()
         }

@@ -52,19 +52,9 @@ pub struct Satellite {
 #[derive(Debug, Clone, Default)]
 pub struct SatelliteIndex {
     pub satellites: BTreeMap<String, Satellite>,
-    map_of_room: HashMap<u32, String>,
 }
 
 impl SatelliteIndex {
-    /// Satellite key containing this mappable room, if any.
-    pub fn satellite_of_room(&self, id: u32) -> Option<&str> {
-        self.map_of_room.get(&id).map(String::as_str)
-    }
-
-    pub fn get(&self, key: &str) -> Option<&Satellite> {
-        self.satellites.get(key)
-    }
-
     /// Decompose the un-curated remainder of the mappable world.
     pub fn build(db: &MapDb, curated: &CuratedMaps, min_rooms: usize) -> Self {
         let uid_index = curated.uid_index();
@@ -165,10 +155,7 @@ impl SatelliteIndex {
             );
         }
 
-        Self {
-            satellites,
-            map_of_room,
-        }
+        Self { satellites }
     }
 }
 
@@ -224,97 +211,6 @@ fn satellite_name(db: &MapDb, members: &[u32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::curated_maps::CuratedMaps;
-
-    /// A street of two covered rooms (uids 100, 101); a two-room well off
-    /// the street (200, 201); a one-room closet (300); and an entire
-    /// uncovered location (400, 401) not touching anything covered.
-    const WORLD: &str = r#"[
-        {"id": 1, "uid": [100], "location": "Town",
-         "title": ["[Town, Square]"],
-         "wayto": {"2": "east", "10": "go well", "20": "go closet"},
-         "timeto": {"2": 0.2, "10": 0.2, "20": 0.2}, "paths": ""},
-        {"id": 2, "uid": [101], "location": "Town",
-         "title": ["[Town, East]"], "wayto": {"1": "west"},
-         "timeto": {"1": 0.2}, "paths": ""},
-        {"id": 10, "uid": [200], "location": "Town",
-         "title": ["[Town, Well Top]"], "wayto": {"1": "out", "11": "down"},
-         "timeto": {"1": 0.2, "11": 0.2}, "paths": ""},
-        {"id": 11, "uid": [201], "location": "Town",
-         "title": ["[Town, Well Bottom]"], "wayto": {"10": "up"},
-         "timeto": {"10": 0.2}, "paths": ""},
-        {"id": 20, "uid": [300], "location": "Town",
-         "title": ["[Town, Closet]"], "wayto": {"1": "out"},
-         "timeto": {"1": 0.2}, "paths": ""},
-        {"id": 30, "uid": [400], "location": "Wilds",
-         "title": ["[Wilds, Edge]"], "wayto": {"31": "north"},
-         "timeto": {"31": 0.2}, "paths": ""},
-        {"id": 31, "uid": [401], "location": "Wilds",
-         "title": ["[Wilds, Deep]"], "wayto": {"30": "south"},
-         "timeto": {"30": 0.2}, "paths": ""}
-    ]"#;
-
-    fn curated() -> CuratedMaps {
-        CuratedMaps::from_saga_layouts_json(
-            r#"{"layoutVersion": 1, "layouts":
-                {"town||i:1": {"pos": [[100, 0, 0], [101, 1, 0]]}}}"#,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn decomposes_remainder_into_components() {
-        let db = MapDb::from_json(WORLD).unwrap();
-        let index = SatelliteIndex::build(&db, &curated(), DEFAULT_MIN_ROOMS);
-        assert_eq!(index.satellites.len(), 3, "well, closet, wilds");
-
-        let well = index.get("sat-200").expect("well satellite");
-        assert_eq!(well.room_ids, vec![10, 11]);
-        assert!(!well.tiny);
-        assert_eq!(well.name, "Town: Town, Well Top");
-        assert_eq!(
-            well.portals,
-            vec![Portal {
-                inside: 10,
-                outside: 1,
-                base_map: Some("town".into())
-            }]
-        );
-
-        let closet = index.get("sat-300").expect("closet satellite");
-        assert!(closet.tiny, "one room is below the threshold");
-
-        // The whole uncovered location keeps its own name and has no portals
-        // (nothing connects it to a covered room).
-        let wilds = index.get("sat-400").expect("wilds satellite");
-        assert_eq!(wilds.name, "Wilds");
-        assert!(wilds.portals.is_empty());
-    }
-
-    #[test]
-    fn room_lookup_and_one_way_edges() {
-        // Reverse the well entrance to one-way (only street -> well): the
-        // well must still form a component, discovered via the undirected
-        // adjacency.
-        let world = WORLD.replace(
-            r#""wayto": {"1": "out", "11": "down"}"#,
-            r#""wayto": {"11": "down"}"#,
-        );
-        let db = MapDb::from_json(&world).unwrap();
-        let index = SatelliteIndex::build(&db, &curated(), DEFAULT_MIN_ROOMS);
-        assert_eq!(index.satellite_of_room(11), Some("sat-200"));
-        assert_eq!(
-            index.satellite_of_room(1),
-            None,
-            "covered rooms belong to base maps"
-        );
-        let well = index.get("sat-200").unwrap();
-        assert_eq!(
-            well.portals.len(),
-            1,
-            "inbound-only edge still yields a portal"
-        );
-    }
 
     /// Real-world decomposition report. Ignored by default; run with
     /// `VELLUM_MAPDB=<map-*.json> SAGA_RESOURCES_DIR=<dir> cargo test
@@ -379,24 +275,5 @@ mod tests {
             );
             last = cap;
         }
-    }
-
-    #[test]
-    fn coverage_growth_shrinks_satellites_but_keeps_keys_stable() {
-        let db = MapDb::from_json(WORLD).unwrap();
-        // Simu bakes the well top (uid 200) into town: the satellite shrinks
-        // to the bottom room but keeps... a NEW key (min uid moved). This
-        // documents the acceptable churn: keys only change when the old
-        // min-uid room itself gets baked.
-        let grown = CuratedMaps::from_saga_layouts_json(
-            r#"{"layoutVersion": 2, "layouts":
-                {"town||i:1": {"pos": [[100,0,0],[101,1,0],[200,2,0]]}}}"#,
-        )
-        .unwrap();
-        let index = SatelliteIndex::build(&db, &grown, DEFAULT_MIN_ROOMS);
-        let bottom = index.get("sat-201").expect("shrunken well");
-        assert_eq!(bottom.room_ids, vec![11]);
-        assert!(bottom.tiny);
-        assert_eq!(bottom.portals[0].base_map.as_deref(), Some("town"));
     }
 }

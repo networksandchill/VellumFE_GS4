@@ -49,6 +49,7 @@ const KEYRING_SERVICE: &str = "vellum-fe";
 
 /// Prefix applied to the keyring account name for launcher private keys, so a
 /// profile named "home" stores under "ssh-launcher-key:home".
+#[cfg(feature = "desktop")]
 const KEY_ACCOUNT_PREFIX: &str = "ssh-launcher-key:";
 
 fn default_ssh_port() -> u16 {
@@ -275,16 +276,6 @@ pub fn load_private_key(key_id: &str) -> Option<String> {
         Err(err) => {
             tracing::debug!(key_id, "No saved launcher key: {err:#}");
             None
-        }
-    }
-}
-
-/// Best-effort delete of a stored launcher key.
-#[cfg(feature = "desktop")]
-pub fn delete_private_key(key_id: &str) {
-    if let Ok(entry) = keyring_entry(key_id) {
-        if let Err(err) = entry.delete_credential() {
-            tracing::debug!(key_id, "Launcher key delete skipped: {err:#}");
         }
     }
 }
@@ -519,63 +510,4 @@ mod tests {
         assert_eq!(cfg.resolve("Nisugi").unwrap().attach_host, "10.0.0.9");
     }
 
-    /// Touches the real OS credential store — run with
-    /// `cargo test launcher::config::tests::key_round_trip -- --ignored`.
-    #[cfg(feature = "desktop")]
-    #[test]
-    #[ignore]
-    fn key_round_trip() {
-        let id = "vellum-launcher-selftest";
-        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\ntest\n-----END OPENSSH PRIVATE KEY-----";
-        save_private_key(id, pem).expect("save");
-        assert_eq!(load_private_key(id).as_deref(), Some(pem));
-        delete_private_key(id);
-        assert_eq!(load_private_key(id), None);
-    }
-
-    /// The mobile (non-desktop) key store: seals the private key into a file
-    /// under the base dir, keyed by id, and reads it back. Exercises the path
-    /// that replaces the OS keyring on iOS/Android. Uses a temp base dir under
-    /// the shared VELLUM_FE_DIR lock so it doesn't touch the real store.
-    #[cfg(not(feature = "desktop"))]
-    #[test]
-    fn mobile_key_round_trip() {
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("VELLUM_FE_DIR", dir.path());
-
-        let id = "default";
-        let pem =
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nmobilekeydata\n-----END OPENSSH PRIVATE KEY-----";
-        assert!(load_private_key(id).is_none(), "empty store starts empty");
-
-        // Without the encryption key the store fails closed: nothing saved.
-        std::env::remove_var("VELLUM_PASSWORD_KEY");
-        std::env::remove_var("VELLUM_ALLOW_PLAINTEXT_SECRETS");
-        assert!(
-            save_private_key(id, pem).is_err(),
-            "key-less save must fail, never write plaintext"
-        );
-        assert!(load_private_key(id).is_none());
-
-        std::env::set_var(
-            "VELLUM_PASSWORD_KEY",
-            "0404040404040404040404040404040404040404040404040404040404040404",
-        );
-        save_private_key(id, pem).expect("save to mobile store");
-        assert_eq!(load_private_key(id).as_deref(), Some(pem));
-        // The at-rest bytes are sealed, not plaintext key material.
-        let stored =
-            std::fs::read_to_string(dir.path().join("ssh-launcher-keys.toml")).unwrap();
-        assert!(!stored.contains("mobilekeydata"), "plaintext key on disk");
-        // A different id must not collide.
-        assert!(load_private_key("other").is_none());
-        delete_private_key(id);
-        assert_eq!(load_private_key(id), None);
-
-        std::env::remove_var("VELLUM_PASSWORD_KEY");
-        std::env::remove_var("VELLUM_FE_DIR");
-    }
 }

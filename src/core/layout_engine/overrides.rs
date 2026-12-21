@@ -102,15 +102,6 @@ pub struct WaytoEdit {
     pub seconds: f64,
 }
 
-impl RoomDataEdit {
-    pub fn is_empty(&self) -> bool {
-        self.add_tags.is_empty()
-            && self.remove_tags.is_empty()
-            && self.wayto.is_empty()
-            && self.description.is_none()
-    }
-}
-
 /// Merged room edits (community under personal, whole-entry per uid).
 pub fn merged_room_edits(
     community: &MapOverrides,
@@ -297,11 +288,6 @@ pub fn room_key_index(lookup: &RoomTable) -> HashMap<i64, u32> {
         .iter()
         .map(|r| (r.uid.first().copied().unwrap_or(r.id as i64), r.id))
         .collect()
-}
-
-/// Canonical edge-override key order.
-pub fn edge_pair(k1: i64, k2: i64) -> (i64, i64) {
-    (k1.min(k2), k1.max(k2))
 }
 
 /// The stable identity of a group across mapdb builds: its lowest room uid,

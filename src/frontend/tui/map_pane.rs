@@ -139,10 +139,6 @@ impl MapPane {
         self.drag.take().map(|(_, _, _, moved)| moved > 1)
     }
 
-    pub fn dragging(&self) -> bool {
-        self.drag.is_some()
-    }
-
     /// Room under the given absolute buffer position from the last render.
     pub fn room_at(&self, x: u16, y: u16) -> Option<u32> {
         self.hits
@@ -315,7 +311,7 @@ impl MapPane {
             6..=7 => (5, 2),
             _ => (7, 3),
         };
-        let mut put = |buf: &mut Buffer, sx: i32, sy: i32, c: char, style: Style| {
+        let put = |buf: &mut Buffer, sx: i32, sy: i32, c: char, style: Style| {
             if in_area(sx, sy) {
                 buf[(sx as u16, sy as u16)].set_char(c).set_style(style);
             }

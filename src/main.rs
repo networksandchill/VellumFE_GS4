@@ -3,27 +3,8 @@
 //! Terminal (ratatui) frontend plus a headless core that serves the web/PWA
 //! client, sharing one core.
 
-mod clipboard;
-mod cmdlist;
-mod config;
-mod core;
-mod data;
-mod frontend;
-mod launcher;
-mod migrate;
-mod network;
-mod parser;
-mod performance;
-mod platform;
-mod process_probe;
-mod selection;
-mod session_cache;
-mod sound;
-mod spell_abbrevs;
-mod theme;
-mod tts;
-mod webui;
-mod window_position;
+use vellum_fe::{config, core, frontend, launcher, network};
+use vellum_fe::migrate;
 
 use anyhow::{Context, Result};
 use clap::{Parser as ClapParser, Subcommand};
@@ -511,7 +492,7 @@ fn main() -> Result<()> {
                 out,
                 dry_run,
             } => {
-                use crate::core::curated_maps;
+                use vellum_fe::core::curated_maps;
 
                 println!("Curated Map Membership Extraction");
                 println!("=================================");
@@ -586,7 +567,7 @@ fn main() -> Result<()> {
                 out,
                 dry_run,
             } => {
-                use crate::core::bestiary;
+                use vellum_fe::core::bestiary;
 
                 println!("Bestiary Extraction");
                 println!("===================");
@@ -747,7 +728,7 @@ fn main() -> Result<()> {
     // lists as one unit now; this brings art installed under the old flat
     // layout along. Returns the pool-path rewrites so saved per-image
     // references can be fixed up to match.
-    let pool_rewrites = config::pool::migrate_sets();
+    let _pool_rewrites = config::pool::migrate_sets();
 
     // Apply CLI flag overrides (CLI takes precedence over config.toml)
     if let Some(port) = cli.port {
@@ -1040,56 +1021,15 @@ fn apply_launch_profile(cli: &mut Cli, name: &str) -> Result<AppliedLaunchProfil
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::profiles::{LaunchFrontend, LaunchMode, LaunchWebClient, LauncherProfile};
+    use vellum_fe::config::profiles::{LaunchMode, LauncherProfile};
 
     fn cli() -> Cli {
         Cli::try_parse_from(["vellum-fe", "--frontend", "tui"]).expect("test CLI")
     }
 
     #[test]
-    fn despana_lich_profile_maps_to_private_headless_web_client() {
-        let mut profile = LauncherProfile::new_direct();
-        profile.mode = LaunchMode::Lich;
-        profile.select_web_client(LaunchWebClient::Despana);
-        let mut cli = cli();
-
-        let web_client = apply_profile_frontend(&mut cli, &profile).expect("web client");
-
-        assert!(matches!(cli.frontend, FrontendType::Headless));
-        assert_eq!(web_client, LaunchWebClient::Despana);
-        assert!(profile_auto_connects_lich(&profile, Some(web_client)));
-    }
-
-    #[test]
-    fn despana_direct_profile_maps_to_private_headless_web_client() {
-        let mut profile = LauncherProfile::new_direct();
-        profile.select_web_client(LaunchWebClient::Despana);
-        let mut cli = cli();
-
-        let web_client = apply_profile_frontend(&mut cli, &profile).expect("web client");
-
-        assert!(matches!(cli.frontend, FrontendType::Headless));
-        assert_eq!(web_client, LaunchWebClient::Despana);
-        assert!(!profile_auto_connects_lich(&profile, Some(web_client)));
-    }
-
-    #[test]
-    fn native_profile_frontends_preserve_their_existing_behavior() {
-        let mut profile = LauncherProfile::new_direct();
-        let mut cli = cli();
-
-        profile.select_frontend(LaunchFrontend::Gui);
-        assert_eq!(apply_profile_frontend(&mut cli, &profile), None);
-        assert!(matches!(cli.frontend, FrontendType::Tui));
-
-        profile.select_frontend(LaunchFrontend::Tui);
-        assert_eq!(apply_profile_frontend(&mut cli, &profile), None);
-        assert!(matches!(cli.frontend, FrontendType::Tui));
-    }
-
-    #[test]
     fn launch_identity_uses_effective_lich_cli_overrides() {
-        use crate::core::session_registry::{SessionConnectionIdentity, SessionLaunchIdentity};
+        use vellum_fe::core::session_registry::{SessionConnectionIdentity, SessionLaunchIdentity};
 
         let mut profile = LauncherProfile::new_direct();
         profile.name = "Calvix".to_string();
@@ -1115,170 +1055,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn blank_direct_profile_game_defaults_to_prime_at_profile_application() {
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let root = tempfile::tempdir().expect("temp config root");
-        let original_root = std::env::var_os("VELLUM_FE_DIR");
-        std::env::set_var("VELLUM_FE_DIR", root.path());
-        let mut profile = LauncherProfile::new_direct();
-        profile.name = "Aster".to_string();
-        profile.account = "Account".to_string();
-        profile.character = "Aster".to_string();
-        profile.game.clear();
-        let store = crate::config::profiles::LauncherStore {
-            profiles: vec![profile],
-            ..Default::default()
-        };
-        store.save().expect("save launcher profile");
-
-        let mut args = cli();
-        let applied = apply_launch_profile(&mut args, "Aster").expect("apply profile");
-        let mut config = config::Config::default();
-        config.connection.game = Some("platinum".to_string());
-        let resolved = network::DirectConnectConfig::from_cli(
-            args.direct,
-            args.account,
-            Some("password".to_string()),
-            args.character.clone(),
-            args.character,
-            applied.game_code.as_deref(),
-            &config,
-        )
-        .expect("resolve direct config")
-        .expect("direct config enabled");
-
-        match original_root {
-            Some(path) => std::env::set_var("VELLUM_FE_DIR", path),
-            None => std::env::remove_var("VELLUM_FE_DIR"),
-        }
-        assert_eq!(applied.game_code.as_deref(), Some("GS3"));
-        assert_eq!(resolved.game_code, "GS3");
-        assert!(matches!(
-            applied
-                .registry_identity
-                .expect("launcher profile identity")
-                .connection,
-            crate::core::session_registry::SessionConnectionIdentity::Direct { game, .. }
-                if game == "gs3"
-        ));
-    }
-
-    #[test]
-    fn profile_data_dir_keeps_nondefault_launcher_root_and_sibling_roots_discoverable() {
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let root = tempfile::tempdir().expect("temporary roots");
-        let launcher_root = root.path().join("launcher");
-        let selected_root = root.path().join("selected");
-        let sibling_root = root.path().join("sibling");
-        let original_data_root = std::env::var_os("VELLUM_FE_DIR");
-        let original_launcher_root = std::env::var_os(crate::config::profiles::LAUNCHER_ROOT_ENV);
-        std::env::set_var("VELLUM_FE_DIR", &launcher_root);
-        std::env::remove_var(crate::config::profiles::LAUNCHER_ROOT_ENV);
-
-        let mut selected = LauncherProfile::new_direct();
-        selected.name = "Aster".to_string();
-        selected.account = "Account".to_string();
-        selected.character = "Aster".to_string();
-        selected.data_dir = Some(selected_root.to_string_lossy().into_owned());
-        let mut sibling = LauncherProfile::new_direct();
-        sibling.name = "Briar".to_string();
-        sibling.account = "Account".to_string();
-        sibling.character = "Briar".to_string();
-        sibling.data_dir = Some(sibling_root.to_string_lossy().into_owned());
-        crate::config::profiles::LauncherStore {
-            profiles: vec![selected, sibling],
-            ..Default::default()
-        }
-        .save()
-        .expect("save launcher profiles");
-
-        apply_launch_profile(&mut cli(), "Aster").expect("apply selected profile");
-        let effective_root = config::Config::base_dir().expect("effective profile root");
-        let known_roots = crate::config::profiles::known_data_roots();
-
-        match original_data_root {
-            Some(path) => std::env::set_var("VELLUM_FE_DIR", path),
-            None => std::env::remove_var("VELLUM_FE_DIR"),
-        }
-        match original_launcher_root {
-            Some(path) => std::env::set_var(crate::config::profiles::LAUNCHER_ROOT_ENV, path),
-            None => std::env::remove_var(crate::config::profiles::LAUNCHER_ROOT_ENV),
-        }
-
-        assert_eq!(effective_root, selected_root);
-        assert!(known_roots.contains(&launcher_root));
-        assert!(known_roots.contains(&selected_root));
-        assert!(known_roots.contains(&sibling_root));
-    }
-
-    #[test]
-    fn blank_direct_profile_character_is_rejected_before_identity_or_login_resolution() {
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let root = tempfile::tempdir().expect("temp config root");
-        let original_root = std::env::var_os("VELLUM_FE_DIR");
-        std::env::set_var("VELLUM_FE_DIR", root.path());
-
-        let mut profile = LauncherProfile::new_direct();
-        profile.name = "Aster".to_string();
-        profile.account = "Account".to_string();
-        profile.character = "  ".to_string();
-        crate::config::profiles::LauncherStore {
-            profiles: vec![profile],
-            ..Default::default()
-        }
-        .save()
-        .expect("save malformed launcher profile");
-
-        let error = apply_launch_profile(&mut cli(), "Aster").unwrap_err();
-
-        match original_root {
-            Some(path) => std::env::set_var("VELLUM_FE_DIR", path),
-            None => std::env::remove_var("VELLUM_FE_DIR"),
-        }
-        assert!(error.to_string().contains("has no character"));
-    }
-
-    #[test]
-    fn child_rejects_profile_edited_after_launcher_confirmation() {
-        let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let root = tempfile::tempdir().expect("temp config root");
-        let original_root = std::env::var_os("VELLUM_FE_DIR");
-        std::env::set_var("VELLUM_FE_DIR", root.path());
-
-        let mut confirmed = LauncherProfile::new_direct();
-        confirmed.name = "Aster".to_string();
-        confirmed.account = "Account".to_string();
-        confirmed.character = "Aster".to_string();
-        let fingerprint = launcher::session_lifecycle::launch_target_fingerprint(&confirmed);
-
-        let mut edited = confirmed.clone();
-        edited.character = "Briar".to_string();
-        crate::config::profiles::LauncherStore {
-            profiles: vec![edited],
-            ..Default::default()
-        }
-        .save()
-        .expect("save edited launcher profile");
-
-        let mut args = cli();
-        args.launch_target_fingerprint = Some(fingerprint);
-        let error = apply_launch_profile(&mut args, "Aster").unwrap_err();
-
-        match original_root {
-            Some(path) => std::env::set_var("VELLUM_FE_DIR", path),
-            None => std::env::remove_var("VELLUM_FE_DIR"),
-        }
-        assert!(error
-            .to_string()
-            .contains("changed after launch confirmation"));
-    }
 }

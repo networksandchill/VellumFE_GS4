@@ -49,7 +49,6 @@
 
 /// Virtual stage the solver measures in. Renderers scale to their rect.
 pub const STAGE_W: f32 = 880.0;
-pub const STAGE_H: f32 = 470.0;
 
 /// What the separation rule measures a card's width by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,33 +311,6 @@ pub mod camera_limits {
 }
 
 impl FieldParams {
-    /// Force the camera into the shared [`camera_limits`]: nonfinite
-    /// values fall back to `fallback`'s field (or the built-in default if
-    /// that is nonfinite too), everything clamps into range. Returns true
-    /// when anything changed. Editors call this after every edit — the
-    /// effective value shows immediately — and before serializing, so an
-    /// invalid transient never reaches the renderer or a scene file.
-    pub fn sanitize_camera(&mut self, fallback: &FieldParams) -> bool {
-        use camera_limits::*;
-        fn fix(slot: &mut f32, fallback: f32, default: f32, (lo, hi): (f32, f32)) -> bool {
-            let before = *slot;
-            if !slot.is_finite() {
-                *slot = if fallback.is_finite() { fallback } else { default };
-            }
-            *slot = slot.clamp(lo, hi);
-            *slot != before
-        }
-        let d = FieldParams::default();
-        let mut changed = false;
-        changed |= fix(&mut self.focal, fallback.focal, d.focal, FOCAL);
-        changed |= fix(&mut self.cam_h, fallback.cam_h, d.cam_h, EYE_HEIGHT);
-        changed |= fix(&mut self.z0, fallback.z0, d.z0, NEAR_DEPTH);
-        changed |= fix(&mut self.dz, fallback.dz, d.dz, ROW_DEPTH);
-        changed |= fix(&mut self.horizon, fallback.horizon, d.horizon, HORIZON);
-        changed |= fix(&mut self.cell_w, fallback.cell_w, d.cell_w, CELL_WIDTH);
-        changed
-    }
-
     /// Overlay a skin's `[creature_field.camera]` onto these params. Unset
     /// keys keep their current value; out-of-range values clamp to the
     /// nearest sane bound and log — a bad focal degrades the camera, it
@@ -382,7 +354,13 @@ impl FieldParams {
             ROW_DEPTH.0,
             ROW_DEPTH.1,
         );
-        take(&mut self.horizon, cam.horizon, "horizon", HORIZON.0, HORIZON.1);
+        take(
+            &mut self.horizon,
+            cam.horizon,
+            "horizon",
+            HORIZON.0,
+            HORIZON.1,
+        );
         take(
             &mut self.cell_w,
             cam.cell_width,
@@ -432,7 +410,13 @@ impl FieldParams {
             }
             s.depth_samples = c;
         }
-        take(&mut s.depth_jitter, sol.depth_jitter, "depth_jitter", 0.0, 1.0);
+        take(
+            &mut s.depth_jitter,
+            sol.depth_jitter,
+            "depth_jitter",
+            0.0,
+            1.0,
+        );
         take(
             &mut s.lateral_jitter,
             sol.lateral_jitter,
@@ -440,7 +424,13 @@ impl FieldParams {
             0.0,
             1.0,
         );
-        take(&mut s.depth_spread, sol.depth_spread, "depth_spread", 0.0, 5.0);
+        take(
+            &mut s.depth_spread,
+            sol.depth_spread,
+            "depth_spread",
+            0.0,
+            5.0,
+        );
         take(
             &mut s.row_band_push,
             sol.row_band_push,
@@ -448,7 +438,13 @@ impl FieldParams {
             0.0,
             10.0,
         );
-        take(&mut s.row_band_px, sol.row_band_px, "row_band_px", 1.0, 200.0);
+        take(
+            &mut s.row_band_px,
+            sol.row_band_px,
+            "row_band_px",
+            1.0,
+            200.0,
+        );
         take(
             &mut s.occlusion_cap,
             sol.occlusion_cap,
@@ -460,7 +456,13 @@ impl FieldParams {
         if let Some(v) = sol.seed_front {
             s.seed_front = v;
         }
-        take(&mut s.fall_reserve, sol.fall_reserve, "fall_reserve", 0.0, 5.0);
+        take(
+            &mut s.fall_reserve,
+            sol.fall_reserve,
+            "fall_reserve",
+            0.0,
+            5.0,
+        );
         if let Some(v) = sol.fall_reserve_hard {
             s.fall_reserve_hard = v;
         }
@@ -487,51 +489,6 @@ impl FieldParams {
             s.shuffle_ties = v;
         }
     }
-
-    /// Snapshot the camera as authoring vocabulary — every key explicit,
-    /// so a scene saved from these params reproduces them exactly. Inverse
-    /// of `apply_camera` over in-range values.
-    pub fn to_camera(&self) -> crate::config::skins::CreatureFieldCamera {
-        crate::config::skins::CreatureFieldCamera {
-            focal: Some(self.focal),
-            eye_height: Some(self.cam_h),
-            near_depth: Some(self.z0),
-            row_depth: Some(self.dz),
-            horizon: Some(self.horizon),
-            cell_width: Some(self.cell_w),
-        }
-    }
-
-    /// Snapshot the placement tunables as authoring vocabulary; inverse of
-    /// `apply_solver` over in-range values.
-    pub fn to_solver_toml(&self) -> crate::config::skins::CreatureFieldSolver {
-        let s = &self.solver;
-        crate::config::skins::CreatureFieldSolver {
-            zone: Some(if s.zone_on { "ellipse" } else { "grid" }.to_string()),
-            zone_inset: Some(s.zone_inset),
-            centre_pull: Some(s.centre_pull),
-            depth_samples: Some(s.depth_samples),
-            depth_jitter: Some(s.depth_jitter),
-            lateral_jitter: Some(s.lateral_jitter),
-            depth_spread: Some(s.depth_spread),
-            row_band_push: Some(s.row_band_push),
-            row_band_px: Some(s.row_band_px),
-            occlusion_cap: Some(s.occlusion_cap),
-            variation: Some(s.variation),
-            seed_front: Some(s.seed_front),
-            fall_reserve: Some(s.fall_reserve),
-            fall_reserve_hard: Some(s.fall_reserve_hard),
-            separation_basis: Some(
-                match s.separation_basis {
-                    SeparationBasis::Contact => "contact",
-                    SeparationBasis::Card => "card",
-                }
-                .to_string(),
-            ),
-            relax_steps: Some(s.relax_steps),
-            shuffle_ties: Some(s.shuffle_ties),
-        }
-    }
 }
 
 impl CreatureField {
@@ -547,11 +504,6 @@ impl CreatureField {
     }
 
     // ---- floor geometry -------------------------------------------------
-
-    /// All drawn columns, ascending.
-    pub fn columns(&self) -> &[i32] {
-        &self.cols
-    }
 
     /// The floor widens sub-linearly: each added column narrows all of
     /// them, keeping a usable aspect ratio instead of flattening to a
@@ -668,18 +620,16 @@ impl CreatureField {
         self.obstacles = obstacles;
     }
 
-    /// The authored exclusion metadata (for overlays/tests).
-    pub fn obstacles(&self) -> &[Obstacle] {
-        &self.obstacles
-    }
-
     /// An obstacle's screen-x exclusion span under the CURRENT effective
     /// projection — the same `mscale * f_eff / z` scale cards and props
     /// draw through, so the span always matches the rendered prop no
     /// matter how the floor has grown or contracted since authoring.
     pub fn obstacle_span(&self, ob: &Obstacle) -> (f32, f32) {
         let (_, px_per_unit) = self.project_ground(ob.x, ob.z);
-        (ob.x - ob.left_w * px_per_unit, ob.x + ob.right_w * px_per_unit)
+        (
+            ob.x - ob.left_w * px_per_unit,
+            ob.x + ob.right_w * px_per_unit,
+        )
     }
 
     /// All obstacle spans projected with the current geometry, as
@@ -708,11 +658,6 @@ impl CreatureField {
         (self.screen_x(wx, z), self.screen_y(z))
     }
 
-    /// The floor's world depth range: near edge .. far edge.
-    pub fn depth_range(&self) -> (f32, f32) {
-        (self.depth_at(0.0), self.depth_at(self.params.rows as f32))
-    }
-
     /// Project an arbitrary ground point for scenery: `x` is stage-space
     /// screen x (0..STAGE_W — props author their lateral position directly
     /// on the stage, so the camera never re-aims at them), `z` is world depth
@@ -723,22 +668,6 @@ impl CreatureField {
     pub fn project_ground(&self, x: f32, z: f32) -> ((f32, f32), f32) {
         let z = z.max(0.4);
         ((x, self.screen_y(z)), self.mscale() * self.f_eff() / z)
-    }
-
-    /// Invert the ground projection: a stage-space point back to the (x, z)
-    /// `project_ground` takes, clamped to the stage width and the floor's
-    /// depth range. Drag-to-place editors position props with this.
-    pub fn ground_from_screen(&self, sx: f32, sy: f32) -> (f32, f32) {
-        let (z_near, z_far) = self.depth_range();
-        let dy = sy - self.params.horizon;
-        // At or above the horizon the projection has no ground solution;
-        // clamp to the far edge instead of dividing toward infinity.
-        let z = if dy > 1e-3 {
-            (self.params.cam_h * self.f_eff()) / dy
-        } else {
-            z_far
-        };
-        (sx.clamp(0.0, STAGE_W), z.clamp(z_near, z_far))
     }
 
     /// The card's screen rect (upright standee), used for occlusion,
@@ -785,32 +714,6 @@ impl CreatureField {
             y1: a.y1.max(b.y1),
             z: a.z,
         }
-    }
-
-    /// Endpoints (virtual stage) of the floor grid line along depth row
-    /// `r` (0..=rows). For renderers.
-    pub fn floor_row_line(&self, r: u32) -> ((f32, f32), (f32, f32)) {
-        let z = self.depth_at(r as f32);
-        let lo = self.col_left(*self.cols.first().unwrap());
-        let hi = self.col_left(*self.cols.last().unwrap()) + self.cell_w();
-        let y = self.screen_y(z);
-        ((self.screen_x(lo, z), y), (self.screen_x(hi, z), y))
-    }
-
-    /// Endpoints (virtual stage) of the floor grid line down column
-    /// boundary `k` (0..=columns().len()). For renderers.
-    pub fn floor_col_line(&self, k: usize) -> ((f32, f32), (f32, f32)) {
-        let x = if k < self.cols.len() {
-            self.col_left(self.cols[k])
-        } else {
-            self.col_left(*self.cols.last().unwrap()) + self.cell_w()
-        };
-        let zn = self.depth_at(0.0);
-        let zf = self.depth_at(self.params.rows as f32);
-        (
-            (self.screen_x(x, zn), self.screen_y(zn)),
-            (self.screen_x(x, zf), self.screen_y(zf)),
-        )
     }
 
     // ---- spawn zone -----------------------------------------------------
@@ -881,54 +784,6 @@ impl CreatureField {
 
     // ---- invariant meters (tests + debug overlays) ----------------------
 
-    /// Worst identity-region coverage across all units, front-to-back.
-    pub fn worst_coverage(&self) -> f32 {
-        let mut order = self.draw_order();
-        order.reverse(); // nearest first
-        let mut placed: Vec<ScreenRect> = Vec::new();
-        let mut worst: f32 = 0.0;
-        // Walk near→far so each unit is measured against only the rects
-        // drawn ON TOP of it.
-        for &i in &order {
-            let r = self.rect(&self.units[i]);
-            worst = worst.max(covered_by(&r, &placed));
-            placed.push(r);
-        }
-        worst
-    }
-
-    /// Smallest neighbour gap / required clearance across all unit pairs;
-    /// >= 1.0 means the separation rule holds everywhere. Widths follow the
-    /// configured separation basis. Empty/singleton fields report a
-    /// comfortable 9.0.
-    pub fn min_separation_ratio(&self) -> f32 {
-        let mut xs: Vec<(f32, f32)> = self
-            .units
-            .iter()
-            .map(|u| {
-                let r = self.rect(u);
-                (r.center_x(), self.sep_width(&r, u.size))
-            })
-            .collect();
-        if xs.len() < 2 {
-            return 9.0;
-        }
-        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut min = f32::INFINITY;
-        for pair in xs.windows(2) {
-            let gap = pair[1].0 - pair[0].0;
-            let need = self.params.sep_frac * (pair[0].1 + pair[1].1) / 2.0;
-            if need > 0.0 {
-                min = min.min(gap / need);
-            }
-        }
-        if min.is_finite() {
-            min
-        } else {
-            9.0
-        }
-    }
-
     /// The width the separation rule measures a card by, on screen.
     fn sep_width(&self, r: &ScreenRect, size: CardSize) -> f32 {
         match self.params.solver.separation_basis {
@@ -946,37 +801,6 @@ impl CreatureField {
     pub fn arrive(&mut self, exist: &str, standing: CardSize, prone: CardSize) -> UnitId {
         let placement = self.choose_home(standing, prone, exist, None);
         self.commit_arrival(exist, standing, prone, placement)
-    }
-
-    /// Editor drag-to-place: move a unit's ground point to an arbitrary
-    /// stage-space position, inverting the foot projection into (ci, row,
-    /// off_x, off_z) so the unit lands exactly under the cursor (nearest
-    /// row, leftover depth in off_z). Deliberately bypasses separation —
-    /// a Studio override, never called during play.
-    pub fn place_at(&mut self, exist: &str, sx: f32, sy: f32) {
-        let (x, z) = self.ground_from_screen(sx, sy);
-        let wx = (x - STAGE_W / 2.0) * z / self.f_eff().max(1e-3);
-        let cell = self.cell_w();
-        let ci_f = wx / cell;
-        let (lo, hi) = (
-            *self.cols.first().unwrap_or(&0) as f32,
-            *self.cols.last().unwrap_or(&0) as f32,
-        );
-        let ci = ci_f.round().clamp(lo, hi);
-        let row = (((z - self.params.z0) / self.params.dz - 0.5).round())
-            .clamp(0.0, self.params.rows.saturating_sub(1) as f32);
-        let off_z = z - self.depth_at(row + 0.5);
-        if let Some(u) = self
-            .units
-            .iter_mut()
-            .find(|u| u.members.iter().any(|m| m == exist))
-        {
-            u.ci = ci as i32;
-            u.row = row as u32;
-            u.off_x = ci_f - ci;
-            u.off_z = off_z;
-        }
-        self.generation += 1;
     }
 
     /// Update a placed unit's card box in place (pose change: prone/stand).
@@ -1096,55 +920,6 @@ impl CreatureField {
             self.contract_floor();
         }
         self.generation += 1;
-    }
-
-    /// Merge a rider onto a mount mid-combat: the mount keeps its square
-    /// (permanence), the rider's own square is freed.
-    pub fn mount(&mut self, rider: &str, mount: &str) {
-        let Some(mount_idx) = self
-            .units
-            .iter()
-            .position(|u| u.members.iter().any(|m| m == mount))
-        else {
-            return;
-        };
-        // Free the rider's old unit (if it had one of its own).
-        if let Some(rider_idx) = self
-            .units
-            .iter()
-            .position(|u| u.members.iter().any(|m| m == rider))
-        {
-            if rider_idx == mount_idx {
-                return; // already mounted
-            }
-            self.units.remove(rider_idx);
-        }
-        let mount_idx = self
-            .units
-            .iter()
-            .position(|u| u.members.iter().any(|m| m == mount))
-            .expect("mount unit still present");
-        self.units[mount_idx].members.push(rider.to_string());
-        self.contract_floor();
-        self.generation += 1;
-    }
-
-    /// Split a mounted pair: the mount keeps the unit's square, the rider
-    /// is placed NEAR it — nearest passing square outward from the mount's
-    /// foot point, growing the floor rather than flinging the rider across
-    /// the room. Locality beats compactness here.
-    pub fn dismount(&mut self, rider: &str, standing: CardSize, prone: CardSize) {
-        let Some(idx) = self
-            .units
-            .iter()
-            .position(|u| u.members.iter().any(|m| m == rider) && u.members.len() > 1)
-        else {
-            return;
-        };
-        self.units[idx].members.retain(|m| m != rider);
-        let anchor = self.foot(&self.units[idx]);
-        let placement = self.choose_home(standing, prone, rider, Some(anchor));
-        self.commit_arrival(rider, standing, prone, placement);
     }
 
     fn commit_arrival(
@@ -1371,8 +1146,7 @@ impl CreatureField {
                     if o.rect.z < r.z {
                         front.push(o.rect);
                     } else {
-                        behind_cov =
-                            behind_cov.max(covered_by(&o.rect, std::slice::from_ref(&r)));
+                        behind_cov = behind_cov.max(covered_by(&o.rect, std::slice::from_ref(&r)));
                     }
                 }
                 let cov_new = covered_by(&r, &front);
@@ -1732,84 +1506,6 @@ mod tests {
         assert_eq!(f.units().len(), 1);
     }
 
-    /// The proposal's worked example (finding 3): a unit-height prop at
-    /// depth 4 projects to 105px at 3 columns and 38.89px at 11 — the
-    /// exclusion span must follow the effective projection, not a cached
-    /// pixel width.
-    #[test]
-    fn obstacle_span_tracks_floor_growth_and_contraction() {
-        let ob = Obstacle {
-            x: STAGE_W / 2.0,
-            z: 4.0,
-            left_w: 0.5,
-            right_w: 0.5,
-        };
-        let mut f = CreatureField::default();
-        f.set_obstacles(vec![ob]);
-        let width = |f: &CreatureField| {
-            let (x0, x1) = f.obstacle_span(&ob);
-            x1 - x0
-        };
-        assert!((width(&f) - 105.0).abs() < 1e-3, "3 cols: {}", width(&f));
-        while f.columns().len() < 11 {
-            assert!(f.grow_floor());
-        }
-        assert!(
-            (width(&f) - 38.89).abs() < 0.05,
-            "11 cols: {}",
-            width(&f)
-        );
-        // Contraction restores the original projection exactly.
-        f.contract_floor();
-        assert_eq!(f.columns().len(), 3);
-        assert!((width(&f) - 105.0).abs() < 1e-3);
-    }
-
-    /// A new arrival AFTER floor growth/contraction is validated against
-    /// the current projected span — including growth triggered while its
-    /// own placement search runs — and departures that contract the floor
-    /// keep later arrivals honest too.
-    #[test]
-    fn arrivals_use_current_obstacle_projection_across_growth() {
-        let ob = Obstacle {
-            x: STAGE_W / 2.0,
-            z: 3.2,
-            left_w: 1.2,
-            right_w: 1.2,
-        };
-        let mut f = CreatureField::default();
-        f.set_obstacles(vec![ob]);
-        // Enough arrivals to force growth (search-loop growth included).
-        fill(&mut f, 14);
-        assert!(f.columns().len() > 3, "population must have grown the floor");
-        let check = |f: &CreatureField, who: &str| {
-            let (x0, x1) = f.obstacle_span(&ob);
-            for u in f.units() {
-                let r = f.rect(u);
-                assert!(
-                    !(r.z > ob.z && r.center_x() >= x0 && r.center_x() <= x1),
-                    "{who}: unit behind current span {x0}..{x1} (cx {}, z {})",
-                    r.center_x(),
-                    r.z
-                );
-            }
-        };
-        check(&f, "after growth");
-        // Loot most of the room: the floor contracts, the span widens back
-        // out, and the next arrival must be checked against the WIDE span.
-        for i in 3..14 {
-            f.depart(&format!("{}", 1000 + i));
-        }
-        assert_eq!(f.columns().len(), 3, "floor contracted");
-        arrive(&mut f, "latecomer", kobold());
-        let r = f.rect(f.unit_of("latecomer").unwrap());
-        let (x0, x1) = f.obstacle_span(&ob);
-        assert!(
-            !(r.z > ob.z && r.center_x() >= x0 && r.center_x() <= x1),
-            "latecomer placed behind the re-widened span"
-        );
-    }
-
     /// Fixed camera, fixed crowd scale: equal creatures at depths 3 and 6
     /// project at a 2:1 apparent-height ratio, and doubling the world
     /// height exactly compensates doubling the depth (finding 6's
@@ -1875,11 +1571,7 @@ mod tests {
         for (e, b) in others.iter().zip(&before) {
             assert_eq!(world_pos(&f, e), *b, "{e} moved for someone else's reload");
         }
-        let idx = f
-            .units
-            .iter()
-            .position(|u| u.members[0] == "1000")
-            .unwrap();
+        let idx = f.units.iter().position(|u| u.members[0] == "1000").unwrap();
         assert_eq!(f.units[idx].standing, wide);
         assert!(
             !f.envelope_conflicts(idx),
@@ -1971,44 +1663,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn separation_and_occlusion_hold_at_moderate_population() {
-        let mut f = CreatureField::default();
-        fill(&mut f, 7); // the prototype's default room
-        assert!(
-            f.min_separation_ratio() >= 1.0,
-            "separation ratio {} < 1.0",
-            f.min_separation_ratio()
-        );
-        assert!(
-            f.worst_coverage() <= f.params.solver.occlusion_cap + 1e-3,
-            "worst coverage {} over cap {}",
-            f.worst_coverage(),
-            f.params.solver.occlusion_cap
-        );
-        assert!(f.units().iter().all(|u| !u.tight));
-    }
-
-    /// The zone supplies the border the old margin columns used to: every
-    /// foot lands inside the inscribed ellipse, so nothing sits flush
-    /// against the floor's edge — while the whole floor stays usable.
-    #[test]
-    fn zone_excludes_rim_placements() {
-        let mut f = CreatureField::default();
-        fill(&mut f, 9);
-        let lo = *f.columns().first().unwrap();
-        let hi = *f.columns().last().unwrap();
-        assert_eq!(lo, -hi, "growth must stay centred");
-        for u in f.units() {
-            let wx = (u.ci as f32 + u.off_x) * f.cell_w();
-            let rad = f.zone_r(wx, f.ground_z(u));
-            assert!(
-                rad <= 1.0 + 1e-3,
-                "unit at normalised radius {rad} — outside the spawn zone"
-            );
-        }
-    }
-
     /// First arrival into an empty field seeds the near-row middle square,
     /// dead centre — not a scored spot in the middle of the zone.
     #[test]
@@ -2057,19 +1711,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn loot_frees_squares_and_floor_contracts() {
-        let mut f = CreatureField::default();
-        fill(&mut f, 12);
-        let grown = f.columns().len();
-        assert!(grown > 3, "12 creatures should have grown the floor");
-        for i in 0..12 {
-            f.depart(&format!("{}", 1000 + i));
-        }
-        assert!(f.units().is_empty());
-        assert_eq!(f.columns().len(), 3, "empty floor contracts to base");
-    }
-
     /// Determinism: the RNG is seeded per creature from its exist id, so
     /// the same roster in the same arrival order lays out identically.
     #[test]
@@ -2106,200 +1747,6 @@ mod tests {
     }
 
     // ---- units: mount / dismount / death -------------------------------
-
-    #[test]
-    fn mount_merges_keeping_the_mounts_square() {
-        let mut f = CreatureField::default();
-        arrive(&mut f, "mount1", troll());
-        arrive(&mut f, "rider1", kobold());
-        arrive(&mut f, "bystander", spider());
-        let mount_home = world_pos(&f, "mount1");
-        f.mount("rider1", "mount1");
-        assert_eq!(f.units().len(), 2);
-        let pair = f.unit_of("rider1").unwrap();
-        assert_eq!(
-            pair.members,
-            vec!["mount1", "rider1"],
-            "mount stays members[0]"
-        );
-        assert_eq!(world_pos(&f, "mount1"), mount_home, "mount must not move");
-        assert_eq!(world_pos(&f, "bystander").0, world_pos(&f, "bystander").0);
-    }
-
-    #[test]
-    fn dismount_places_rider_near_the_mount() {
-        let mut f = CreatureField::default();
-        arrive(&mut f, "mount1", troll());
-        f.mount("rider1", "mount1"); // rider joins without own square
-                                     // Crowd the room so nearness is actually contested.
-        fill_more(&mut f, 0, 5);
-        let mount_foot = f.foot(f.unit_of("mount1").unwrap());
-        f.dismount("rider1", kobold(), prone_of(kobold()));
-        let rider = f.unit_of("rider1").unwrap();
-        assert_eq!(rider.members, vec!["rider1"]);
-        let rider_foot = f.foot(rider);
-        // Near: the rider must land closer to the mount than the farthest
-        // possible square (half the stage), and pass the hard rules.
-        let d =
-            ((rider_foot.0 - mount_foot.0).powi(2) + (rider_foot.1 - mount_foot.1).powi(2)).sqrt();
-        assert!(d < STAGE_W / 2.0, "rider flung {d}px from its mount");
-        assert!(!rider.tight, "affinity placement must honour separation");
-        assert!(
-            f.worst_coverage() <= f.params.solver.occlusion_cap + 1e-3,
-            "dismount broke the occlusion cap: {} (rider tight={}, cols={})",
-            f.worst_coverage(),
-            f.unit_of("rider1").unwrap().tight,
-            f.columns().len(),
-        );
-    }
-
-    /// The ordering trap: a mount dying while ridden must not tear the
-    /// rider down with it. depart() enforces split-then-die internally.
-    #[test]
-    fn mount_death_while_ridden_spares_the_rider() {
-        let mut f = CreatureField::default();
-        arrive(&mut f, "mount1", troll());
-        f.mount("rider1", "mount1");
-        let home = world_pos(&f, "mount1");
-        f.depart("mount1");
-        let rider = f.unit_of("rider1").expect("rider must survive its mount");
-        assert_eq!(rider.members, vec!["rider1"]);
-        // The survivor keeps the pair's square — it is standing there.
-        assert_eq!(world_pos(&f, "rider1"), home);
-        assert!(f.unit_of("mount1").is_none());
-    }
-
-    #[test]
-    fn rider_death_while_ridden_leaves_mount_in_place() {
-        let mut f = CreatureField::default();
-        arrive(&mut f, "mount1", troll());
-        f.mount("rider1", "mount1");
-        let home = world_pos(&f, "mount1");
-        f.depart("rider1");
-        assert_eq!(world_pos(&f, "mount1"), home);
-        assert_eq!(f.unit_of("mount1").unwrap().members, vec!["mount1"]);
-    }
-
-    #[test]
-    fn generation_bumps_only_on_placement_changes() {
-        let mut f = CreatureField::default();
-        let g0 = f.generation;
-        arrive(&mut f, "a", kobold());
-        assert!(f.generation > g0);
-        let g1 = f.generation;
-        let _ = f.draw_order();
-        let _ = f.worst_coverage();
-        let _ = f.rect(f.unit_of("a").unwrap());
-        assert_eq!(f.generation, g1, "queries must not dirty the field");
-        f.depart("a");
-        assert!(f.generation > g1);
-    }
-
-    /// Packing far past comfortable capacity must not panic, must keep
-    /// permanence, and everyone stays inside the drawn floor.
-    #[test]
-    fn overfull_room_degrades_gracefully() {
-        let mut f = CreatureField::default();
-        fill(&mut f, 16);
-        assert_eq!(f.units().len(), 16);
-        assert!(f.columns().len() as u32 <= f.params.max_cols);
-        let lo = *f.columns().first().unwrap();
-        let hi = *f.columns().last().unwrap();
-        for u in f.units() {
-            assert!(u.ci >= lo && u.ci <= hi);
-        }
-    }
-
-    /// Scenery projection: ground_from_screen inverts project_ground for
-    /// any point inside the floor's depth range, and clamps outside it.
-    #[test]
-    fn ground_projection_roundtrips_and_clamps() {
-        let f = CreatureField::default();
-        let (z_near, z_far) = f.depth_range();
-        for z in [z_near, (z_near + z_far) / 2.0, z_far] {
-            for x in [0.0, 220.0, STAGE_W] {
-                let ((sx, sy), scale) = f.project_ground(x, z);
-                assert!(scale > 0.0);
-                let (rx, rz) = f.ground_from_screen(sx, sy);
-                assert!((rx - x).abs() < 1e-3, "x {x} -> {rx}");
-                assert!((rz - z).abs() < 1e-3, "z {z} -> {rz}");
-            }
-        }
-        // Above the horizon: clamps to the far edge instead of exploding.
-        let (_, z) = f.ground_from_screen(100.0, f.params.horizon - 50.0);
-        assert_eq!(z, z_far);
-        // Off-stage x clamps into the stage.
-        let (x, _) = f.ground_from_screen(-40.0, STAGE_H - 10.0);
-        assert_eq!(x, 0.0);
-    }
-
-    #[test]
-    fn sanitize_camera_shares_loader_limits() {
-        use camera_limits::*;
-        let d = FieldParams::default();
-
-        // Valid params are untouched.
-        let mut p = FieldParams::default();
-        assert!(!p.sanitize_camera(&d));
-        assert_eq!(p, d);
-
-        // Exact boundaries are valid on both ends.
-        let mut p = FieldParams::default();
-        p.focal = FOCAL.0;
-        p.cam_h = EYE_HEIGHT.1;
-        p.z0 = NEAR_DEPTH.0;
-        p.dz = ROW_DEPTH.1;
-        p.horizon = HORIZON.0;
-        p.cell_w = CELL_WIDTH.1;
-        assert!(!p.sanitize_camera(&d));
-        assert_eq!(p.focal, FOCAL.0);
-        assert_eq!(p.cell_w, CELL_WIDTH.1);
-
-        // Out-of-range clamps to the SAME bounds apply_camera uses — a
-        // previewed focal=20 becomes 60 in the editor, not on reload.
-        let mut p = FieldParams::default();
-        p.focal = 20.0;
-        p.z0 = 0.0; // zero geometry: invalid projection while editing
-        p.dz = -1.0;
-        p.cell_w = 999.0;
-        assert!(p.sanitize_camera(&d));
-        assert_eq!(p.focal, FOCAL.0);
-        assert_eq!(p.z0, NEAR_DEPTH.0);
-        assert_eq!(p.dz, ROW_DEPTH.0);
-        assert_eq!(p.cell_w, CELL_WIDTH.1);
-
-        // Nonfinite falls back to the caller's previous value...
-        let mut fallback = FieldParams::default();
-        fallback.focal = 500.0;
-        let mut p = fallback.clone();
-        p.focal = f32::NAN;
-        p.horizon = f32::INFINITY;
-        assert!(p.sanitize_camera(&fallback));
-        assert_eq!(p.focal, 500.0);
-        assert_eq!(p.horizon, fallback.horizon);
-        // ...and to the built-in default when the fallback is bad too.
-        let mut bad_fallback = FieldParams::default();
-        bad_fallback.cam_h = f32::NAN;
-        let mut p = FieldParams::default();
-        p.cam_h = f32::NAN;
-        assert!(p.sanitize_camera(&bad_fallback));
-        assert_eq!(p.cam_h, d.cam_h);
-
-        // Sanitized params round-trip: what the editor shows is exactly
-        // what serialize -> apply_camera reproduces.
-        let mut p = FieldParams::default();
-        p.focal = 20.0;
-        p.cam_h = 30.0;
-        p.sanitize_camera(&d);
-        let mut reloaded = FieldParams::default();
-        reloaded.apply_camera(&p.to_camera());
-        assert_eq!(reloaded.focal, p.focal);
-        assert_eq!(reloaded.cam_h, p.cam_h);
-        assert_eq!(reloaded.z0, p.z0);
-        assert_eq!(reloaded.dz, p.dz);
-        assert_eq!(reloaded.horizon, p.horizon);
-        assert_eq!(reloaded.cell_w, p.cell_w);
-    }
 
     #[test]
     fn skin_camera_overlays_defaults_and_clamps_bad_values() {

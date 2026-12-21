@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 use vellum_fe::core::mapdb::{is_proc_command, MapDb};
-use vellum_fe::core::pathing::dijkstra::{dijkstra, dijkstra_filtered, PathTarget};
+use vellum_fe::core::pathing::dijkstra::{dijkstra, dijkstra_filtered};
 use vellum_fe::core::travel::executor::classify_edge;
 
 /// Rooms reachable from `source`, with every uncrossable edge banned.

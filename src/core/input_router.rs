@@ -57,19 +57,11 @@ fn get_action_context(mode: &InputMode) -> ActionContext {
         // Normal modes - should not route through menu system
         // (Interact is handled directly by the frontend's modal keys)
         InputMode::Normal
-        | InputMode::Navigation
-        | InputMode::History
         | InputMode::Search
         | InputMode::Menu
         | InputMode::Dialog
         | InputMode::Interact => ActionContext::Browser, // Fallback (shouldn't be called)
     }
-}
-
-/// Check if a priority window (editor/browser/form) is currently open
-/// Priority windows intercept input before normal keybinds
-pub fn has_priority_window(mode: &InputMode) -> bool {
-    !matches!(mode, InputMode::Normal | InputMode::Navigation)
 }
 
 #[cfg(test)]
@@ -92,20 +84,5 @@ mod tests {
             get_action_context(&InputMode::SettingsEditor),
             ActionContext::SettingsEditor
         ));
-    }
-
-    #[test]
-    fn test_priority_window_detection() {
-        // Normal modes - no priority window
-        assert!(!has_priority_window(&InputMode::Normal));
-        assert!(!has_priority_window(&InputMode::Navigation));
-
-        // Priority windows - intercept input
-        assert!(has_priority_window(&InputMode::HighlightBrowser));
-        assert!(has_priority_window(&InputMode::WindowEditor));
-        assert!(has_priority_window(&InputMode::SettingsEditor));
-        assert!(has_priority_window(&InputMode::Search));
-        assert!(has_priority_window(&InputMode::Menu));
-        assert!(has_priority_window(&InputMode::Dialog));
     }
 }

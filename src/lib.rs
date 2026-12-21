@@ -1,4 +1,5 @@
-//! Library exports for reusing core modules in auxiliary binaries (e.g., migration tools).
+//! The VellumFE library: everything except CLI parsing, which lives in
+//! `main.rs` and uses these modules through this crate.
 
 pub mod clipboard;
 pub mod cmdlist;
@@ -7,6 +8,7 @@ pub mod core;
 pub mod data;
 pub mod frontend;
 pub mod launcher;
+pub mod migrate;
 pub mod network;
 pub mod parser;
 pub mod performance;

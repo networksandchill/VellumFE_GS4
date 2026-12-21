@@ -524,17 +524,13 @@ impl Frontend for TuiFrontend {
                             injury_doll_widget.render(area, f.buffer_mut());
                         }
                     }
-                    WindowContent::Map(_) => {
+                    WindowContent::Map => {
                         // Braille mini map: bordered block, map pane inside.
                         let block = Block::default()
                             .borders(Borders::ALL)
-                            .border_style(
-                                ratatui::style::Style::default().fg(
-                                    super::crossterm_bridge::to_ratatui_color(
-                                        theme.window_border,
-                                    ),
-                                ),
-                            )
+                            .border_style(ratatui::style::Style::default().fg(
+                                super::crossterm_bridge::to_ratatui_color(theme.window_border),
+                            ))
                             .title("Map");
                         let inner = block.inner(area);
                         ratatui::widgets::Widget::render(block, area, f.buffer_mut());
@@ -889,14 +885,5 @@ impl Frontend for TuiFrontend {
             crossterm::event::DisableMouseCapture
         )?;
         Ok(())
-    }
-
-    fn size(&self) -> (u16, u16) {
-        let rect = self.terminal.size().unwrap_or_default();
-        (rect.width, rect.height)
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
     }
 }

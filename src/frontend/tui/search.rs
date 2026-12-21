@@ -270,18 +270,4 @@ impl TuiFrontend {
         }
     }
 
-    /// Get search info from a window (current match, total matches)
-    pub fn get_search_info(&self, window_name: &str) -> Option<(usize, usize)> {
-        // Check text windows first
-        if let Some(tw) = self.widget_manager.text_windows.get(window_name) {
-            return tw.search_info();
-        }
-
-        // Check tabbed text windows
-        if let Some(tabbed) = self.widget_manager.tabbed_text_windows.get(window_name) {
-            return tabbed.search_info();
-        }
-
-        None
-    }
 }

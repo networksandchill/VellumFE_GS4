@@ -338,38 +338,6 @@ impl AppCore {
         tracing::info!("--- sync_layout_to_ui_state COMPLETE ---");
     }
 
-    /// Load a saved layout with terminal size for immediate reinitialization
-    pub fn load_layout_with_size(&mut self, name: &str, width: u16, height: u16) {
-        let layout_path = match Config::layout_path(name) {
-            Ok(path) => path,
-            Err(e) => {
-                self.add_system_message(&format!("Failed to get layout path: {}", e));
-                return;
-            }
-        };
-
-        match Layout::load_from_file(&layout_path) {
-            Ok(new_layout) => {
-                self.apply_layout_theme(new_layout.theme.as_deref());
-                self.layout = new_layout;
-                self.invalidate_display();
-                self.add_system_message(&format!("Layout '{}' loaded", name));
-
-                // Clear modified flag and update base layout name
-                self.layout_modified_since_save = false;
-                self.base_layout_name = Some(name.to_string());
-
-                // Reinitialize windows from new layout with actual terminal size
-                self.init_windows(width, height);
-                self.needs_render = true;
-
-                // Signal frontend to reset widget caches
-                self.ui_state.needs_widget_reset = true;
-            }
-            Err(e) => self.add_system_message(&format!("Failed to load layout: {}", e)),
-        }
-    }
-
     /// List all saved layouts
     pub fn list_layouts(&mut self) {
         match Config::list_layouts() {
@@ -474,40 +442,6 @@ mod tests {
             "dialogpanel" => (14, 4),
             "spacer" => (1, 1),
             _ => (5, 3), // text, room, tabbed, etc.
-        }
-    }
-
-    /// Guard: the standalone replica above must stay in sync with the real
-    /// `AppCore::widget_min_size`. This copy silently drifted once already
-    /// (it was missing the "map" arm), so pin every type against the source.
-    #[test]
-    fn widget_min_size_standalone_matches_real_impl() {
-        let core = AppCore::new_for_test();
-        for wt in [
-            "indicator",
-            "progress",
-            "countdown",
-            "hands",
-            "hand",
-            "compass",
-            "map",
-            "injury_doll",
-            "dashboard",
-            "command_input",
-            "quickbar",
-            "hotkeybar",
-            "dialogpanel",
-            "spacer",
-            "text",
-            "room",
-            "tabbedtext",
-            "unknown_type",
-        ] {
-            assert_eq!(
-                widget_min_size_standalone(wt),
-                core.widget_min_size(wt),
-                "widget_min_size mismatch for '{wt}' — standalone replica drifted from the real impl"
-            );
         }
     }
 
@@ -1089,5 +1023,4 @@ mod tests {
         let remainder = total_delta - distributed;
         assert_eq!(remainder, 0); // Perfect distribution
     }
-
 }

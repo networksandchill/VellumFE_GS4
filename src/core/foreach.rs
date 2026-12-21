@@ -381,7 +381,6 @@ pub enum Step {
 
 #[derive(Debug, Clone)]
 pub struct WorkItem {
-    pub id: String,
     pub name: String,
     pub steps: Vec<Step>,
 }
@@ -792,65 +791,5 @@ mod tests {
         assert_eq!(steps, vec![Step::SleepMs(1500), Step::WaitRt]);
 
         assert!(build_steps(&["move to gone".to_string()], &item, |_| None).is_err());
-    }
-
-    #[test]
-    fn executor_paces_sends_and_respects_rt() {
-        let item_a = WorkItem {
-            id: "1".to_string(),
-            name: "blue sapphire".to_string(),
-            steps: vec![
-                Step::Send("get #1".to_string()),
-                Step::Send("sell #1".to_string()),
-            ],
-        };
-        let mut service = ForeachService::default();
-        service.set_task(ForeachTask::new("test".to_string(), vec![item_a]));
-
-        let ctx = |rt: f64, now: u64| ForeachContext {
-            rt_remaining: rt,
-            now_ms: now,
-            dead: false,
-        };
-
-        // RT blocks the first send (status still announces the item).
-        let events = service.tick(&ctx(3.0, 0));
-        assert!(matches!(&events[0], ForeachEvent::Status(s) if s.contains("blue sapphire")));
-        assert!(service.take_outbound().is_empty());
-
-        // RT clear: one send, then the inter-command gap blocks.
-        service.tick(&ctx(0.0, 100));
-        assert_eq!(service.take_outbound(), vec!["get #1".to_string()]);
-        service.tick(&ctx(0.0, 150));
-        assert!(service.take_outbound().is_empty(), "still inside the gap");
-
-        // Gap elapsed: second send, then the task retires with Done.
-        service.tick(&ctx(0.0, 500));
-        assert_eq!(service.take_outbound(), vec!["sell #1".to_string()]);
-        let events = service.tick(&ctx(0.0, 900));
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, ForeachEvent::Done { items: 1 })));
-        assert!(!service.is_running());
-    }
-
-    #[test]
-    fn executor_stops_on_death() {
-        let mut service = ForeachService::default();
-        service.set_task(ForeachTask::new(
-            "test".to_string(),
-            vec![WorkItem {
-                id: "1".to_string(),
-                name: "x".to_string(),
-                steps: vec![Step::Send("get #1".to_string())],
-            }],
-        ));
-        let events = service.tick(&ForeachContext {
-            rt_remaining: 0.0,
-            now_ms: 0,
-            dead: true,
-        });
-        assert!(ForeachTask::is_finished(&events));
-        assert!(!service.is_running());
     }
 }

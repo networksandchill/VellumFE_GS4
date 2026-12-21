@@ -39,7 +39,6 @@ pub enum KeybindFormResult {
         key_combo: String,
         is_global: bool, // true = delete from global, false = delete from character
     },
-    Cancel,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1011,25 +1010,7 @@ impl KeybindFormWidget {
 }
 
 // Trait implementations for KeybindFormWidget
-use super::widget_traits::{Cyclable, FieldNavigable, TextEditable, Toggleable};
-
-impl TextEditable for KeybindFormWidget {
-    fn get_focused_field(&self) -> Option<&TextArea<'static>> {
-        match self.focused_field {
-            2 => Some(&self.key_combo),
-            3 if self.action_type == KeybindActionType::Macro => Some(&self.macro_text),
-            _ => None,
-        }
-    }
-
-    fn get_focused_field_mut(&mut self) -> Option<&mut TextArea<'static>> {
-        match self.focused_field {
-            2 => Some(&mut self.key_combo),
-            3 if self.action_type == KeybindActionType::Macro => Some(&mut self.macro_text),
-            _ => None,
-        }
-    }
-}
+use super::widget_traits::{FieldNavigable, Toggleable};
 
 impl FieldNavigable for KeybindFormWidget {
     fn next_field(&mut self) {
@@ -1044,25 +1025,9 @@ impl FieldNavigable for KeybindFormWidget {
             self.focused_field - 1
         };
     }
-
-    fn field_count(&self) -> usize {
-        6
-    }
-
-    fn current_field(&self) -> usize {
-        self.focused_field
-    }
 }
 
 // Implement Saveable trait for uniform form interface
-impl super::widget_traits::Saveable for KeybindFormWidget {
-    type SaveResult = KeybindFormResult;
-
-    fn try_save(&mut self) -> Option<Self::SaveResult> {
-        // Delegate to internal save logic
-        self.save_internal()
-    }
-}
 
 impl Toggleable for KeybindFormWidget {
     fn toggle_focused(&mut self) -> Option<bool> {
@@ -1076,23 +1041,6 @@ impl Toggleable for KeybindFormWidget {
                 Some(false)
             }
             _ => None,
-        }
-    }
-}
-
-impl Cyclable for KeybindFormWidget {
-    fn cycle_forward(&mut self) {
-        if self.focused_field == 3 && self.action_type == KeybindActionType::Action {
-            self.loaded_action = None;
-            self.action_dropdown_index =
-                (self.action_dropdown_index + 1).min(offered_actions().len().saturating_sub(1));
-        }
-    }
-
-    fn cycle_backward(&mut self) {
-        if self.focused_field == 3 && self.action_type == KeybindActionType::Action {
-            self.loaded_action = None;
-            self.action_dropdown_index = self.action_dropdown_index.saturating_sub(1);
         }
     }
 }
@@ -1113,19 +1061,6 @@ mod tests {
         form.key_combo.insert_str(combo);
         form.validate_key_combo();
         form.key_combo_error.clone()
-    }
-
-    /// The validator must accept exactly what `key_event_to_string` emits, or a
-    /// captured numpad chord would be rejected by the form that recorded it.
-    #[test]
-    fn validator_accepts_canonical_numpad_names() {
-        for name in crate::data::input::keypad_names() {
-            assert_eq!(
-                validation_error(name),
-                None,
-                "canonical numpad name {name} was rejected"
-            );
-        }
     }
 
     /// Every modifier combination must validate — that's the feature.

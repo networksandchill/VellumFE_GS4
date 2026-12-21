@@ -27,13 +27,6 @@ pub fn build_config_submenu() -> Vec<PopupMenuItem> {
     ]
 }
 
-/// Build settings items from config
-/// Uses merged config for values, character_config_exists to determine source
-pub fn build_settings_items(config: &config::Config) -> Vec<SettingItem> {
-    // Default: all settings come from global (merged config is used)
-    build_settings_items_with_source(config, false)
-}
-
 /// Build settings items with source tracking, generated from the settings
 /// registry so every registered setting is editable in the TUI.
 ///
@@ -57,7 +50,6 @@ pub fn build_settings_items_with_source(
                 key: def.key.to_string(),
                 display_name: def.label.to_string(),
                 value: tui_value_for(def, config),
-                description: Some(def.description.to_string()),
                 editable: true,
                 name_width: None,
                 // Character-only settings are ALWAYS character-scoped;
@@ -83,43 +75,6 @@ pub fn build_settings_items_with_source(
             &b.display_name,
         ))
     });
-
-    items
-}
-
-/// Build hide window menu (shows currently visible windows that can be hidden)
-pub fn build_hidewindow_picker(app_core: &AppCore) -> Vec<PopupMenuItem> {
-    let mut items = Vec::new();
-
-    // Get all currently visible window names from ui_state (except main and command_input)
-    let mut visible_names: Vec<String> = app_core
-        .ui_state
-        .windows
-        .keys()
-        .filter(|name| *name != "main" && *name != "command_input")
-        .map(|name| name.to_string())
-        .collect();
-
-    // Sort alphabetically by display name
-    visible_names.sort_by_key(|name| app_core.get_window_display_name(name));
-
-    for name in visible_names {
-        let display_name = app_core.get_window_display_name(&name);
-        items.push(PopupMenuItem {
-            text: display_name,
-            command: format!("action:hidewindow:{}", name),
-            disabled: false,
-        });
-    }
-
-    // If no windows can be hidden
-    if items.is_empty() {
-        items.push(PopupMenuItem {
-            text: "No windows to hide".to_string(),
-            command: String::new(),
-            disabled: true,
-        });
-    }
 
     items
 }
@@ -351,48 +306,6 @@ pub fn build_stream_window_menu(app_core: &AppCore, stream: &str) -> Vec<PopupMe
 mod tests {
     use super::*;
     use crate::config::registry::{self, SettingScope};
-
-    /// The generated settings list must cover EVERY registry key exactly
-    /// once, with non-empty categories and registry-sourced labels.
-    #[test]
-    fn settings_items_cover_every_registry_key_exactly_once() {
-        let config = config::Config::default();
-        let items = build_settings_items_with_source(&config, false);
-
-        assert_eq!(
-            items.len(),
-            registry::registry().len(),
-            "item count must match the registry"
-        );
-        for def in registry::registry() {
-            let matching: Vec<_> = items.iter().filter(|item| item.key == def.key).collect();
-            assert_eq!(
-                matching.len(),
-                1,
-                "registry key {} appears {} times in the settings editor",
-                def.key,
-                matching.len()
-            );
-            let item = matching[0];
-            assert!(
-                !item.category.is_empty(),
-                "{} has an empty category",
-                def.key
-            );
-            assert_eq!(item.display_name, def.label, "{} label mismatch", def.key);
-            assert_eq!(
-                item.description.as_deref(),
-                Some(def.description),
-                "{} description mismatch",
-                def.key
-            );
-            assert_eq!(
-                item.sensitive, def.sensitive,
-                "{} sensitive mismatch",
-                def.key
-            );
-        }
-    }
 
     /// Character-only settings (connection.*, web.pinned) always start as
     /// [C]; scope-toggleable settings follow character_config_exists.

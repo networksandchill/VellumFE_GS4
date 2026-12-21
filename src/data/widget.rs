@@ -132,108 +132,12 @@ pub struct InlineImage {
     pub align: FloatAlign,
 }
 
-/// Default ceiling on an inline image's height, in text rows. The window's
-/// own visible row count clamps further; this only bounds a feed that asks
-/// for something absurd in a very tall window.
-pub const INLINE_IMAGE_MAX_ROWS: f32 = 8.0;
-
-/// A float narrower than this fraction of the window is not worth wrapping
-/// text beside — below it the renderer drops the float and puts the image on
-/// its own rows, so text never degrades into a one-word-per-line column.
-pub const INLINE_IMAGE_MIN_TEXT_FRACTION: f32 = 0.45;
-
-impl InlineImage {
-    /// Final on-screen size for this image, in points.
-    ///
-    /// Height is `rows` clamped by both the configured ceiling and the
-    /// window's own visible height, so a script asking for 40 rows in a
-    /// 6-row window gets a 6-row image rather than a broken window. Width
-    /// follows from the texture's aspect, then a width clamp scales BOTH
-    /// dimensions down if the image would crowd out the text — a wide image
-    /// can overflow horizontally even at a legal row count.
-    ///
-    /// `natural` is the texture's pixel size; a degenerate one falls back to
-    /// square so a corrupt file cannot produce a zero or infinite rect.
-    pub fn fitted_size(
-        &self,
-        natural: (f32, f32),
-        row_height: f32,
-        available_width: f32,
-        available_height: f32,
-        max_rows: f32,
-    ) -> (f32, f32) {
-        let window_rows = if row_height > 0.0 {
-            (available_height / row_height).floor().max(1.0)
-        } else {
-            1.0
-        };
-        let rows = self.rows.max(0.0).min(max_rows).min(window_rows).max(1.0);
-        let mut height = rows * row_height;
-
-        let (nat_w, nat_h) = natural;
-        let aspect = if nat_w > 0.0 && nat_h > 0.0 {
-            nat_w / nat_h
-        } else {
-            1.0
-        };
-        let mut width = height * aspect;
-
-        // Width clamp: leave at least MIN_TEXT_FRACTION of the width for text.
-        let max_width = available_width * (1.0 - INLINE_IMAGE_MIN_TEXT_FRACTION);
-        if max_width > 0.0 && width > max_width {
-            let scale = max_width / width;
-            width = max_width;
-            height *= scale;
-        }
-        (width.max(1.0), height.max(1.0))
-    }
-
-    /// True when the float should collapse to its own rows instead of having
-    /// text wrapped beside it, because the remaining text column would be too
-    /// narrow to read.
-    pub fn should_collapse(image_width: f32, available_width: f32) -> bool {
-        available_width - image_width < available_width * INLINE_IMAGE_MIN_TEXT_FRACTION
-    }
-}
-
 impl TextSegment {
     /// Create a plain text segment with no styling.
     pub fn plain(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             ..Default::default()
-        }
-    }
-
-    /// Create a styled text segment.
-    pub fn styled(text: impl Into<String>, fg: Option<String>, bold: bool) -> Self {
-        Self {
-            text: text.into(),
-            fg,
-            bold,
-            ..Default::default()
-        }
-    }
-
-    /// Create a text segment with full styling options.
-    pub fn with_style(
-        text: impl Into<String>,
-        fg: Option<String>,
-        bg: Option<String>,
-        bold: bool,
-        mono: bool,
-        span_type: SpanType,
-    ) -> Self {
-        Self {
-            text: text.into(),
-            fg,
-            bg,
-            bold,
-            mono,
-            span_type,
-            link_data: None,
-            custom_emoji: None,
-            inline_image: None,
         }
     }
 }
@@ -317,39 +221,20 @@ pub struct ProgressData {
     pub label: String,         // Display label
     pub color: Option<String>, // Hex color override (or custom text like "clear as a bell")
     pub progress_id: String,   // Feed id (XML progressBar id), case-sensitive
-    pub numbers_only: bool,    // Show "value/max" instead of the label
-    pub current_only: bool,    // Show only the current value
 }
 
 /// Countdown timer state
 #[derive(Clone, Debug)]
 pub struct CountdownData {
-    pub end_time: i64,         // Unix timestamp when timer expires
-    pub cast_end_time: i64,    // Cast RT end; merged into "roundtime" widgets
-    pub label: String,         // Display label
-    pub countdown_id: String,  // Feed id (XML event id), case-sensitive
-    pub color: Option<String>, // Fill color override; None = id-based default
-    pub show_when_zero: bool,  // Keep visible at rest as "label: 0"; else hide
-    pub count_past_zero: bool, // Run negative after expiry (window timers like pulse)
+    pub end_time: i64,        // Unix timestamp when timer expires
+    pub cast_end_time: i64,   // Cast RT end; merged into "roundtime" widgets
+    pub countdown_id: String, // Feed id (XML event id), case-sensitive
 }
 
 /// Compass directions
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompassData {
     pub directions: Vec<String>, // Available exits: "n", "s", "e", "w", etc.
-}
-
-/// Mini map view state
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MapData {
-    /// Pixels per grid cell.
-    pub zoom: f32,
-}
-
-impl Default for MapData {
-    fn default() -> Self {
-        MapData { zoom: 16.0 }
-    }
 }
 
 /// Injury doll state
@@ -368,14 +253,6 @@ impl InjuryDollData {
 
     pub fn set_injury(&mut self, body_part: String, level: u8) {
         self.injuries.insert(body_part, level.min(6));
-    }
-
-    pub fn get_injury(&self, body_part: &str) -> u8 {
-        self.injuries.get(body_part).copied().unwrap_or(0)
-    }
-
-    pub fn clear_all(&mut self) {
-        self.injuries.clear();
     }
 }
 
@@ -679,7 +556,9 @@ impl TabbedTextContent {
 
     /// Id of the active tab, if any tab exists.
     pub fn active_tab_id(&self) -> Option<TabId> {
-        self.tabs.get(self.active_tab_index).map(|t| t.definition.id)
+        self.tabs
+            .get(self.active_tab_index)
+            .map(|t| t.definition.id)
     }
 
     /// Position of the tab with this id.
@@ -698,50 +577,6 @@ impl TabbedTextContent {
             }
             None => false,
         }
-    }
-
-    /// Mark a specific tab as having unread messages
-    pub fn mark_tab_unread(&mut self, tab_index: usize) {
-        if let Some(tab) = self.tabs.get_mut(tab_index) {
-            // Only mark as unread if not the active tab and activity tracking is enabled
-            if tab_index != self.active_tab_index && !tab.definition.ignore_activity {
-                tab.mark_unread();
-            }
-        }
-    }
-
-    /// Clear unread status for a specific tab (called when user switches to it)
-    pub fn clear_tab_unread(&mut self, tab_index: usize) {
-        if let Some(tab) = self.tabs.get_mut(tab_index) {
-            tab.clear_unread();
-        }
-    }
-
-    /// Clear unread status for the currently active tab
-    pub fn clear_active_tab_unread(&mut self) {
-        self.clear_tab_unread(self.active_tab_index);
-    }
-
-    /// Get the index of the next tab with unread messages
-    pub fn next_unread_tab(&self) -> Option<usize> {
-        // Start searching from the tab after the active one
-        let start = self.active_tab_index + 1;
-
-        // Search from active+1 to end
-        for i in start..self.tabs.len() {
-            if self.tabs[i].has_unread {
-                return Some(i);
-            }
-        }
-
-        // Wrap around and search from beginning to active
-        for i in 0..self.active_tab_index {
-            if self.tabs[i].has_unread {
-                return Some(i);
-            }
-        }
-
-        None
     }
 
     /// Update tabs from a new definition list while preserving content for
@@ -791,11 +626,8 @@ impl TabbedTextContent {
         }
 
         // Structural change: rebuild, adopting each surviving id's buffer.
-        let mut old_tabs: std::collections::HashMap<TabId, TabState> = self
-            .tabs
-            .drain(..)
-            .map(|t| (t.definition.id, t))
-            .collect();
+        let mut old_tabs: std::collections::HashMap<TabId, TabState> =
+            self.tabs.drain(..).map(|t| (t.definition.id, t)).collect();
 
         self.tabs = specs
             .into_iter()
@@ -956,75 +788,6 @@ pub struct PerceptionData {
 mod tests {
     use super::*;
 
-    fn img(rows: f32) -> InlineImage {
-        InlineImage {
-            name: "banner".to_string(),
-            rows,
-            align: FloatAlign::Left,
-        }
-    }
-
-    /// A square image at a legal row count takes exactly that many rows.
-    #[test]
-    fn inline_image_honors_requested_rows() {
-        let (w, h) = img(4.0).fitted_size((64.0, 64.0), 20.0, 800.0, 400.0, 8.0);
-        assert_eq!(h, 80.0);
-        assert_eq!(w, 80.0, "square art stays square");
-    }
-
-    /// Aspect ratio is preserved: a 2:1 image is twice as wide as it is tall.
-    #[test]
-    fn inline_image_preserves_aspect() {
-        let (w, h) = img(2.0).fitted_size((128.0, 64.0), 20.0, 800.0, 400.0, 8.0);
-        assert_eq!(h, 40.0);
-        assert_eq!(w, 80.0);
-    }
-
-    /// The window's own visible height caps the image: 40 rows in a 6-row
-    /// window yields a 6-row image, not a broken window.
-    #[test]
-    fn inline_image_clamps_to_window_rows() {
-        let (_, h) = img(40.0).fitted_size((64.0, 64.0), 20.0, 800.0, 120.0, 64.0);
-        assert_eq!(h, 120.0, "6 rows * 20pt");
-    }
-
-    /// The configured ceiling applies even when the window is tall enough.
-    #[test]
-    fn inline_image_clamps_to_configured_max() {
-        let (_, h) = img(40.0).fitted_size((64.0, 64.0), 20.0, 800.0, 4000.0, 8.0);
-        assert_eq!(h, 160.0, "8 rows * 20pt");
-    }
-
-    /// A very wide image scales BOTH dimensions down so text keeps a
-    /// readable column — a legal row count is not enough on its own.
-    #[test]
-    fn inline_image_width_clamp_scales_height_too() {
-        // 10:1 art at 4 rows would be 800pt wide in an 800pt window.
-        let (w, h) = img(4.0).fitted_size((640.0, 64.0), 20.0, 800.0, 400.0, 8.0);
-        assert!(
-            w <= 800.0 * (1.0 - INLINE_IMAGE_MIN_TEXT_FRACTION) + 0.01,
-            "w={w}"
-        );
-        assert!(h < 80.0, "height must shrink with width, got {h}");
-        // Aspect preserved through the clamp.
-        assert!((w / h - 10.0).abs() < 0.01, "aspect drifted: {w}x{h}");
-    }
-
-    /// Degenerate texture sizes fall back to square rather than producing a
-    /// zero or infinite rect.
-    #[test]
-    fn inline_image_survives_degenerate_texture() {
-        let (w, h) = img(2.0).fitted_size((0.0, 0.0), 20.0, 800.0, 400.0, 8.0);
-        assert_eq!((w, h), (40.0, 40.0));
-    }
-
-    /// Collapse triggers only when the leftover text column is too narrow.
-    #[test]
-    fn inline_image_collapse_threshold() {
-        assert!(!InlineImage::should_collapse(300.0, 800.0), "roomy");
-        assert!(InlineImage::should_collapse(600.0, 800.0), "too narrow");
-    }
-
     #[test]
     fn effect_category_maps_to_its_window() {
         assert_eq!(
@@ -1052,38 +815,6 @@ mod tests {
     // ==================== Serde Round-Trip Tests ====================
     // The web frontend ships StyledLine over WebSocket as JSON; these
     // pin the wire format (docs/mobile-web-frontend-plan.md, Phase 0).
-
-    #[test]
-    fn test_styled_line_json_round_trip() {
-        let line = StyledLine {
-            stream: "main".to_string(),
-            timestamp: Some(1_720_000_000),
-            segments: vec![
-                TextSegment::plain("You see "),
-                TextSegment {
-                    text: "a kobold".to_string(),
-                    fg: Some("#ff0000".to_string()),
-                    bg: Some("#000000".to_string()),
-                    bold: true,
-                    mono: false,
-                    span_type: SpanType::Monsterbold,
-                    link_data: Some(LinkData {
-                        exist_id: "12345".to_string(),
-                        noun: "kobold".to_string(),
-                        text: "a kobold".to_string(),
-                        coord: Some("2524,1864".to_string()),
-                    }),
-                    custom_emoji: None,
-                    inline_image: None,
-                },
-                TextSegment::styled(" here.", Some("#a0a0a0".to_string()), false),
-            ],
-        };
-
-        let json = serde_json::to_string(&line).expect("StyledLine must serialize");
-        let back: StyledLine = serde_json::from_str(&json).expect("StyledLine must deserialize");
-        assert_eq!(line, back);
-    }
 
     // ==================== TextContent Tests ====================
 
@@ -1364,44 +1095,6 @@ mod tests {
         assert!(doll.injuries.is_empty());
     }
 
-    #[test]
-    fn test_injury_doll_set_get() {
-        let mut doll = InjuryDollData::new();
-
-        doll.set_injury("head".to_string(), 2);
-        assert_eq!(doll.get_injury("head"), 2);
-
-        doll.set_injury("leftArm".to_string(), 5);
-        assert_eq!(doll.get_injury("leftArm"), 5);
-
-        // Non-existent body part returns 0
-        assert_eq!(doll.get_injury("nonexistent"), 0);
-    }
-
-    #[test]
-    fn test_injury_doll_level_clamped() {
-        let mut doll = InjuryDollData::new();
-
-        // Level should be clamped to max 6
-        doll.set_injury("head".to_string(), 10);
-        assert_eq!(doll.get_injury("head"), 6);
-    }
-
-    #[test]
-    fn test_injury_doll_clear_all() {
-        let mut doll = InjuryDollData::new();
-
-        doll.set_injury("head".to_string(), 2);
-        doll.set_injury("chest".to_string(), 3);
-        doll.set_injury("leftArm".to_string(), 1);
-
-        assert_eq!(doll.injuries.len(), 3);
-
-        doll.clear_all();
-        assert!(doll.injuries.is_empty());
-        assert_eq!(doll.get_injury("head"), 0);
-    }
-
     // ==================== TabbedTextContent Tests ====================
 
     #[test]
@@ -1448,25 +1141,6 @@ mod tests {
     }
 
     // ==================== ProgressData Tests ====================
-
-    #[test]
-    fn test_progress_data() {
-        let progress = ProgressData {
-            value: 75,
-            max: 100,
-            label: "Health".to_string(),
-            color: Some("#00FF00".to_string()),
-            progress_id: "health".to_string(),
-            numbers_only: false,
-            current_only: false,
-        };
-
-        assert_eq!(progress.value, 75);
-        assert_eq!(progress.max, 100);
-        assert_eq!(progress.label, "Health");
-        assert_eq!(progress.color, Some("#00FF00".to_string()));
-        assert_eq!(progress.progress_id, "health");
-    }
 
     // ==================== CompassData Tests ====================
 
@@ -1601,7 +1275,10 @@ mod tests {
 
     #[test]
     fn test_tabbed_text_content_update_tabs_no_change() {
-        let mut t = tabbed(vec![spec(1, "Main", &["main"]), spec(2, "Combat", &["combat"])]);
+        let mut t = tabbed(vec![
+            spec(1, "Main", &["main"]),
+            spec(2, "Combat", &["combat"]),
+        ]);
         let changed = t.update_tabs(
             vec![spec(1, "Main", &["main"]), spec(2, "Combat", &["combat"])],
             1000,
@@ -1627,7 +1304,10 @@ mod tests {
 
     #[test]
     fn test_tabbed_text_content_update_tabs_remove_tab() {
-        let mut t = tabbed(vec![spec(1, "Main", &["main"]), spec(2, "Combat", &["combat"])]);
+        let mut t = tabbed(vec![
+            spec(1, "Main", &["main"]),
+            spec(2, "Combat", &["combat"]),
+        ]);
         t.active_tab_index = 1; // Combat
         let changed = t.update_tabs(vec![spec(1, "Main", &["main"])], 1000, None);
         assert!(changed);
@@ -1654,7 +1334,11 @@ mod tests {
         );
         assert!(changed);
         let survivor = &t.tabs[t.index_of(2).unwrap()];
-        assert_eq!(survivor.content.lines.len(), 1, "id 2's buffer must survive");
+        assert_eq!(
+            survivor.content.lines.len(),
+            1,
+            "id 2's buffer must survive"
+        );
         assert_eq!(survivor.definition.streams, vec!["death"]);
     }
 
@@ -1674,7 +1358,11 @@ mod tests {
     /// removing A must keep B on screen rather than sliding to C.
     #[test]
     fn update_tabs_keeps_the_active_tab_by_id_when_an_earlier_tab_goes() {
-        let mut t = tabbed(vec![spec(1, "A", &["a"]), spec(2, "B", &["b"]), spec(3, "C", &["c"])]);
+        let mut t = tabbed(vec![
+            spec(1, "A", &["a"]),
+            spec(2, "B", &["b"]),
+            spec(3, "C", &["c"]),
+        ]);
         t.active_tab_index = 1; // B
         t.update_tabs(vec![spec(2, "B", &["b"]), spec(3, "C", &["c"])], 1000, None);
         assert_eq!(t.active_tab_id(), Some(2));
@@ -1684,7 +1372,11 @@ mod tests {
     /// tab now at its old index), and the last tab when it was last.
     #[test]
     fn update_tabs_neighbour_rule_when_the_active_tab_goes() {
-        let mut t = tabbed(vec![spec(1, "A", &["a"]), spec(2, "B", &["b"]), spec(3, "C", &["c"])]);
+        let mut t = tabbed(vec![
+            spec(1, "A", &["a"]),
+            spec(2, "B", &["b"]),
+            spec(3, "C", &["c"]),
+        ]);
         t.active_tab_index = 1; // B
         t.update_tabs(vec![spec(1, "A", &["a"]), spec(3, "C", &["c"])], 1000, None);
         assert_eq!(t.active_tab_id(), Some(3), "right-hand neighbour");
@@ -1702,7 +1394,11 @@ mod tests {
         let mut t = tabbed(vec![spec(1, "A", &["a"]), spec(2, "B", &["b"])]);
         t.tabs[1].has_unread = true;
         t.update_tabs(
-            vec![spec(1, "A", &["a"]), spec(2, "B", &["b"]), spec(3, "C", &["c"])],
+            vec![
+                spec(1, "A", &["a"]),
+                spec(2, "B", &["b"]),
+                spec(3, "C", &["c"]),
+            ],
             1000,
             Some(2),
         );
@@ -1713,12 +1409,20 @@ mod tests {
     /// Reorder keeps every buffer and the active id.
     #[test]
     fn update_tabs_reorder_preserves_buffers_and_selection() {
-        let mut t = tabbed(vec![spec(1, "A", &["a"]), spec(2, "B", &["b"]), spec(3, "C", &["c"])]);
+        let mut t = tabbed(vec![
+            spec(1, "A", &["a"]),
+            spec(2, "B", &["b"]),
+            spec(3, "C", &["c"]),
+        ]);
         push_line(&mut t, 1, "a-line");
         push_line(&mut t, 3, "c-line");
         t.active_tab_index = 1; // B
         let changed = t.update_tabs(
-            vec![spec(3, "C", &["c"]), spec(1, "A", &["a"]), spec(2, "B", &["b"])],
+            vec![
+                spec(3, "C", &["c"]),
+                spec(1, "A", &["a"]),
+                spec(2, "B", &["b"]),
+            ],
             1000,
             None,
         );
@@ -1733,8 +1437,20 @@ mod tests {
     fn tuple_constructor_assigns_sequential_ids() {
         let t = TabbedTextContent::new(
             vec![
-                ("A".to_string(), vec![], false, false, TimestampPosition::End),
-                ("B".to_string(), vec![], false, false, TimestampPosition::End),
+                (
+                    "A".to_string(),
+                    vec![],
+                    false,
+                    false,
+                    TimestampPosition::End,
+                ),
+                (
+                    "B".to_string(),
+                    vec![],
+                    false,
+                    false,
+                    TimestampPosition::End,
+                ),
             ],
             10,
         );

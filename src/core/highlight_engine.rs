@@ -37,7 +37,6 @@ pub struct AlertTrigger {
 pub struct DeferredReplacement {
     /// Character range in the original text (before any replacements)
     pub start_char: usize,
-    pub end_char: usize,
     /// The replacement text (with capture groups expanded)
     pub replacement: String,
     /// Window name this replacement targets
@@ -688,7 +687,6 @@ impl CoreHighlightEngine {
                         full_text_chars[start_char..end_char].iter().collect();
                     deferred_replacements.push(DeferredReplacement {
                         start_char: new_styles.len(), // Position in new text
-                        end_char: new_styles.len() + (end_char - start_char),
                         replacement: m.replace.clone().unwrap(),
                         target_window: m.target_window.clone().unwrap(),
                         original_text: original_text.clone(),
@@ -1557,62 +1555,6 @@ mod tests {
         );
         assert_eq!(result.deferred_replacements[0].target_window, "deaths");
         assert_eq!(result.deferred_replacements[0].replacement, "yyy");
-    }
-
-    #[test]
-    fn test_apply_deferred_for_window_matches() {
-        let segments = vec![make_segment("Replace xxx here")];
-        let deferred = vec![DeferredReplacement {
-            start_char: 8,
-            end_char: 11,
-            replacement: "yyy".to_string(),
-            target_window: "deaths".to_string(),
-            original_text: "xxx".to_string(),
-        }];
-
-        // Apply to deaths window - should replace
-        let result = apply_deferred_for_window(&segments, &deferred, "deaths");
-        let full_text = segments_to_text(&result);
-        assert!(full_text.contains("yyy"), "Should apply replacement");
-        assert!(!full_text.contains("xxx"), "Should replace original");
-    }
-
-    #[test]
-    fn test_apply_deferred_for_window_no_match() {
-        let segments = vec![make_segment("Replace xxx here")];
-        let deferred = vec![DeferredReplacement {
-            start_char: 8,
-            end_char: 11,
-            replacement: "yyy".to_string(),
-            target_window: "deaths".to_string(),
-            original_text: "xxx".to_string(),
-        }];
-
-        // Apply to main window - should NOT replace
-        let result = apply_deferred_for_window(&segments, &deferred, "main");
-        let full_text = segments_to_text(&result);
-        assert!(full_text.contains("xxx"), "Should preserve original");
-        assert!(!full_text.contains("yyy"), "Should not apply replacement");
-    }
-
-    #[test]
-    fn test_apply_deferred_case_insensitive_window_match() {
-        let segments = vec![make_segment("Replace xxx here")];
-        let deferred = vec![DeferredReplacement {
-            start_char: 8,
-            end_char: 11,
-            replacement: "yyy".to_string(),
-            target_window: "Deaths".to_string(),
-            original_text: "xxx".to_string(),
-        }];
-
-        // Apply with different case - should still match
-        let result = apply_deferred_for_window(&segments, &deferred, "deaths");
-        let full_text = segments_to_text(&result);
-        assert!(
-            full_text.contains("yyy"),
-            "Case-insensitive match should work"
-        );
     }
 
     // ===========================================

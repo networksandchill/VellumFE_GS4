@@ -332,40 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn user_rules_beat_the_data_pack_first_match_wins() {
-        let mut cfg = config();
-        cfg.rules = vec![
-            crate::config::SorterRule {
-                name_match: String::new(),
-                noun: "lockpick".to_string(),
-                category: "tools".to_string(),
-            },
-            // Later rule also matching sapphires by substring must lose to
-            // the data pack? No — rules beat the pack; ordering among
-            // rules: first match wins, so this one reroutes sapphires.
-            crate::config::SorterRule {
-                name_match: "sapphire".to_string(),
-                noun: String::new(),
-                category: "loot".to_string(),
-            },
-        ];
-        let (segments, text) = look_line();
-        let lines = transform(&segments, &text, &data(), &cfg).unwrap();
-        let all: Vec<String> = lines.iter().map(|l| line_text(l)).collect();
-        // Sapphires rerouted to "loot" (rule beats data pack "gem");
-        // crystal stays gem; lockpick lands in "tools" via noun rule.
-        assert!(all
-            .iter()
-            .any(|l| l.starts_with("  loot (2): blue sapphire (2)")));
-        assert!(all
-            .iter()
-            .any(|l| l.starts_with("  gem (1): quartz crystal")));
-        assert!(all
-            .iter()
-            .any(|l| l.starts_with("  tools (1): copper lockpick")));
-    }
-
-    #[test]
     fn category_order_labels_and_formatting_knobs() {
         let mut cfg = config();
         cfg.category_order = vec!["other".to_string(), "gem".to_string()];

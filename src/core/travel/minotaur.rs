@@ -189,16 +189,6 @@ impl MinotaurState {
         self.wander.retain(|&id| id != arrived);
         self.wander.push(arrived);
     }
-
-    /// The room we walked in from, for backtracking out of a fall-out.
-    pub fn came_from(&self) -> Option<u32> {
-        self.came_from
-    }
-
-    /// Rooms we've learned exits for (status/tests).
-    pub fn known_rooms(&self) -> usize {
-        self.learned.len()
-    }
 }
 
 #[cfg(test)]
@@ -256,26 +246,6 @@ mod tests {
             s.choose_dir(99, 99, &["north".into()]),
             MinotaurMove::Arrive
         );
-    }
-
-    #[test]
-    fn a_shifted_maze_is_detected_and_wiped() {
-        let mut s = MinotaurState::new();
-        assert!(
-            !s.record_exits(1, &["north".into(), "east".into()]),
-            "first visit is never a shift"
-        );
-        assert!(
-            !s.record_exits(1, &["east".into(), "north".into()]),
-            "same exits in a different order is not a shift"
-        );
-        assert!(
-            s.record_exits(1, &["north".into(), "west".into()]),
-            "different exits means the maze moved under us"
-        );
-        s.record_arrival(1, "north", 2);
-        s.reset();
-        assert_eq!(s.known_rooms(), 0, "a shift wipes the learned graph");
     }
 
     #[test]

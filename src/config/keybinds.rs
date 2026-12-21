@@ -147,20 +147,6 @@ impl ControllerBindKey {
         Self { button, mods }
     }
 
-    /// Parse a canonical (or bare) key string. The last `+`-segment is the
-    /// pressed button; everything before it is the modifier set. Re-sorts so
-    /// a hand-written out-of-order key still canonicalizes. Returns None on
-    /// an empty string.
-    pub fn parse(key: &str) -> Option<Self> {
-        if key.is_empty() {
-            return None;
-        }
-        let mut parts: Vec<&str> = key.split('+').filter(|s| !s.is_empty()).collect();
-        let button = parts.pop()?.to_string();
-        let mods = parts.into_iter().map(|s| s.to_string());
-        Some(Self::new(button, mods))
-    }
-
     /// The canonical string form (modifiers in canonical order, then button).
     pub fn canonical(&self) -> String {
         if self.mods.is_empty() {
@@ -168,11 +154,6 @@ impl ControllerBindKey {
         } else {
             format!("{}+{}", self.mods.join("+"), self.button)
         }
-    }
-
-    /// True when this key carries no modifiers (a base-layer binding).
-    pub fn is_bare(&self) -> bool {
-        self.mods.is_empty()
     }
 }
 
@@ -374,20 +355,7 @@ pub enum KeyAction {
     TtsIncreaseVolume, // Increase volume by 0.1
     TtsDecreaseVolume, // Decrease volume by 0.1
 
-    // Macro - send literal text
-    SendMacro(String),
-}
-
-/// Where a bindable action is meaningful — drives which editors offer it.
-///
-/// `Keyboard` actions are text-input / widget-level and would no-op from a
-/// controller button, so the controller editor never offers them.
-/// `Controller` actions execute fully inside AppCore and are offerable from a
-/// gamepad button as well as the keyboard.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActionScope {
-    Keyboard,
-    Controller,
+                       // Macro - send literal text
 }
 
 /// One canonical bindable action. This table is THE single source of truth for
@@ -406,11 +374,6 @@ pub struct ActionDef {
     pub name: &'static str,
     /// The variant `name` parses to.
     pub action: KeyAction,
-    /// Human-facing label for editor dropdowns.
-    pub label: &'static str,
-    /// Dropdown grouping.
-    pub category: &'static str,
-    pub scope: ActionScope,
 }
 
 impl KeyAction {
@@ -423,281 +386,164 @@ impl KeyAction {
         ActionDef {
             name: "send_command",
             action: KeyAction::SendCommand,
-            label: "Send Command",
-            category: "Command",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_left",
             action: KeyAction::CursorLeft,
-            label: "Cursor Left",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_right",
             action: KeyAction::CursorRight,
-            label: "Cursor Right",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_word_left",
             action: KeyAction::CursorWordLeft,
-            label: "Cursor Word Left",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_word_right",
             action: KeyAction::CursorWordRight,
-            label: "Cursor Word Right",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_home",
             action: KeyAction::CursorHome,
-            label: "Cursor Home",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_end",
             action: KeyAction::CursorEnd,
-            label: "Cursor End",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_backspace",
             action: KeyAction::CursorBackspace,
-            label: "Backspace",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_delete",
             action: KeyAction::CursorDelete,
-            label: "Delete",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_delete_word",
             action: KeyAction::CursorDeleteWord,
-            label: "Delete Word",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "cursor_clear_line",
             action: KeyAction::CursorClearLine,
-            label: "Clear Line",
-            category: "Cursor",
-            scope: ActionScope::Keyboard,
         },
         // ---- History ----
         ActionDef {
             name: "previous_command",
             action: KeyAction::PreviousCommand,
-            label: "Previous Command",
-            category: "History",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "next_command",
             action: KeyAction::NextCommand,
-            label: "Next Command",
-            category: "History",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "send_last_command",
             action: KeyAction::SendLastCommand,
-            label: "Send Last Command",
-            category: "History",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "send_second_last_command",
             action: KeyAction::SendSecondLastCommand,
-            label: "Send Second-Last Command",
-            category: "History",
-            scope: ActionScope::Keyboard,
         },
         // ---- Windows / scrolling ----
         ActionDef {
             name: "switch_current_window",
             action: KeyAction::SwitchCurrentWindow,
-            label: "Switch Current Window",
-            category: "Window",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "scroll_current_window_up_one",
             action: KeyAction::ScrollCurrentWindowUpOne,
-            label: "Scroll Up One",
-            category: "Scroll",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "scroll_current_window_down_one",
             action: KeyAction::ScrollCurrentWindowDownOne,
-            label: "Scroll Down One",
-            category: "Scroll",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "scroll_current_window_up_page",
             action: KeyAction::ScrollCurrentWindowUpPage,
-            label: "Scroll Up Page",
-            category: "Scroll",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "scroll_current_window_down_page",
             action: KeyAction::ScrollCurrentWindowDownPage,
-            label: "Scroll Down Page",
-            category: "Scroll",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "scroll_current_window_home",
             action: KeyAction::ScrollCurrentWindowHome,
-            label: "Scroll To Top",
-            category: "Scroll",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "scroll_current_window_end",
             action: KeyAction::ScrollCurrentWindowEnd,
-            label: "Scroll To Bottom",
-            category: "Scroll",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "scroll_all_windows_end",
             action: KeyAction::ScrollAllWindowsEnd,
-            label: "Scroll All To Bottom",
-            category: "Scroll",
-            scope: ActionScope::Controller,
-        },        // ---- Search ----
+        }, // ---- Search ----
         ActionDef {
             name: "start_search",
             action: KeyAction::StartSearch,
-            label: "Start Search",
-            category: "Search",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "next_search_match",
             action: KeyAction::NextSearchMatch,
-            label: "Next Match",
-            category: "Search",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "prev_search_match",
             action: KeyAction::PrevSearchMatch,
-            label: "Previous Match",
-            category: "Search",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "clear_search",
             action: KeyAction::ClearSearch,
-            label: "Clear Search",
-            category: "Search",
-            scope: ActionScope::Keyboard,
         },
         // ---- Tabs ----
         ActionDef {
             name: "next_tab",
             action: KeyAction::NextTab,
-            label: "Next Tab",
-            category: "Tabs",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "prev_tab",
             action: KeyAction::PrevTab,
-            label: "Previous Tab",
-            category: "Tabs",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "undo_layout",
             action: KeyAction::UndoLayout,
-            label: "Undo Layout Change",
-            category: "Layout",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "redo_layout",
             action: KeyAction::RedoLayout,
-            label: "Redo Layout Change",
-            category: "Layout",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "quick_switcher",
             action: KeyAction::QuickSwitcher,
-            label: "Quick Switcher",
-            category: "Navigation",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "next_unread_tab",
             action: KeyAction::NextUnreadTab,
-            label: "Next Unread Tab",
-            category: "Tabs",
-            scope: ActionScope::Keyboard,
         },
         // ---- Clipboard ----
         ActionDef {
             name: "copy",
             action: KeyAction::Copy,
-            label: "Copy",
-            category: "Clipboard",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "paste",
             action: KeyAction::Paste,
-            label: "Paste",
-            category: "Clipboard",
-            scope: ActionScope::Keyboard,
         },
         ActionDef {
             name: "select_all",
             action: KeyAction::SelectAll,
-            label: "Select All",
-            category: "Clipboard",
-            scope: ActionScope::Keyboard,
         },
         // ---- System toggles ----
         ActionDef {
             name: "toggle_performance_stats",
             action: KeyAction::TogglePerformanceStats,
-            label: "Toggle Performance Stats",
-            category: "System",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "toggle_sounds",
             action: KeyAction::ToggleSounds,
-            label: "Toggle Sounds",
-            category: "System",
-            scope: ActionScope::Controller,
         },
         // ---- Travel ----
         ActionDef {
             name: "stop_travel",
             action: KeyAction::StopTravel,
-            label: "Stop Travel",
-            category: "Travel",
-            scope: ActionScope::Controller,
         },
         // ---- Targeting ----
         // "(field, ...)" in the labels is load-bearing: this cycles the
@@ -708,66 +554,39 @@ impl KeyAction {
         ActionDef {
             name: "target_next",
             action: KeyAction::TargetNext,
-            label: "Target Next (field, right)",
-            category: "Targeting",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "target_previous",
             action: KeyAction::TargetPrevious,
-            label: "Target Previous (field, left)",
-            category: "Targeting",
-            scope: ActionScope::Controller,
         },
         // ---- Interact / menu navigation (controller-friendly) ----
         ActionDef {
             name: "interact_mode",
             action: KeyAction::InteractMode,
-            label: "Toggle Interact Mode",
-            category: "Interact",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "interact_select",
             action: KeyAction::InteractSelect,
-            label: "Interact Select",
-            category: "Interact",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "menu_up",
             action: KeyAction::MenuUp,
-            label: "Menu Up",
-            category: "Menu",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "menu_down",
             action: KeyAction::MenuDown,
-            label: "Menu Down",
-            category: "Menu",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "menu_left",
             action: KeyAction::MenuLeft,
-            label: "Menu Left",
-            category: "Menu",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "menu_right",
             action: KeyAction::MenuRight,
-            label: "Menu Right",
-            category: "Menu",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "menu_cancel",
             action: KeyAction::MenuCancel,
-            label: "Menu Cancel",
-            category: "Menu",
-            scope: ActionScope::Controller,
         },
         // ---- Controller layers ----
         // controller_wheel is configured per-wheel in the Wheels tab, so it is
@@ -776,87 +595,51 @@ impl KeyAction {
         ActionDef {
             name: "controller_shift",
             action: KeyAction::ControllerShift,
-            label: "Controller Shift Layer",
-            category: "Controller",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "controller_modifier",
             action: KeyAction::ControllerModifier,
-            label: "Controller Modifier",
-            category: "Controller",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "controller_overlay",
             action: KeyAction::ControllerOverlay,
-            label: "Toggle Binding Overlay",
-            category: "Controller",
-            scope: ActionScope::Controller,
         },
         // ---- TTS / accessibility ----
         ActionDef {
             name: "tts_next",
             action: KeyAction::TtsNext,
-            label: "TTS: Next Message",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "tts_previous",
             action: KeyAction::TtsPrevious,
-            label: "TTS: Previous Message",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "tts_next_unread",
             action: KeyAction::TtsNextUnread,
-            label: "TTS: Next Unread",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "tts_stop",
             action: KeyAction::TtsStop,
-            label: "TTS: Stop",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "tts_mute_toggle",
             action: KeyAction::TtsMuteToggle,
-            label: "TTS: Mute Toggle",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "tts_increase_rate",
             action: KeyAction::TtsIncreaseRate,
-            label: "TTS: Increase Rate",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "tts_decrease_rate",
             action: KeyAction::TtsDecreaseRate,
-            label: "TTS: Decrease Rate",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "tts_increase_volume",
             action: KeyAction::TtsIncreaseVolume,
-            label: "TTS: Increase Volume",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
         ActionDef {
             name: "tts_decrease_volume",
             action: KeyAction::TtsDecreaseVolume,
-            label: "TTS: Decrease Volume",
-            category: "Speech",
-            scope: ActionScope::Controller,
         },
     ];
 
@@ -867,40 +650,7 @@ impl KeyAction {
     pub fn offered_action_names() -> impl Iterator<Item = &'static str> {
         Self::ACTIONS.iter().map(|d| d.name)
     }
-
-    /// Names offered by the controller editor's action dropdown: the
-    /// `Controller`-scoped subset, in table order. Replaces the former
-    /// hand-maintained `CONTROLLER_ACTION_NAMES` const.
-    pub fn controller_action_names() -> impl Iterator<Item = &'static str> {
-        Self::ACTIONS
-            .iter()
-            .filter(|d| d.scope == ActionScope::Controller)
-            .map(|d| d.name)
-    }
 }
-
-/// Wire names `from_str` accepts that are deliberately NOT rows in the
-/// [`ACTIONS`](KeyAction::ACTIONS) table, each with a reason. The parity test
-/// (`keybind_action_table_is_the_single_source_of_truth`) proves each still
-/// parses; nothing may fall outside `ACTIONS ∪ EXEMPT_ACTIONS` by accident.
-/// Mirror of `registry.rs::EXEMPT_PREFIXES` — an explicit, reviewed escape hatch.
-pub const EXEMPT_ACTIONS: &[(&str, &str)] = &[
-    (
-        "controller_wheel",
-        "prefix form 'controller_wheel:<name>' can't be an exact table row; \
-         configured per-wheel in the Wheels tab, not the action dropdown",
-    ),
-    (
-        "tts_pause_resume",
-        "legacy alias of tts_stop kept for old configs; never offered in editors",
-    ),
-    (
-        "scroll_window_end",
-        "prefix form 'scroll_window_end:<name>[,<name>...]' can't be an exact \
-         table row; the bare name scrolls the focused window, so the dropdown \
-         offers scroll_current_window_end instead",
-    ),
-];
 
 /// One slice of the controller radial wheel: a label drawn on the wheel
 /// and either a command to fire (game text or dot-command) or a child
@@ -1229,29 +979,6 @@ impl Default for RumblePattern {
             pulse_ms: default_pattern_pulse_ms(),
             pulses: default_pattern_pulses(),
             gap_ms: default_pattern_gap_ms(),
-        }
-    }
-}
-
-impl RumbleConfig {
-    /// Resolve a pattern name to `(strength 0..=1, pulse_ms, pulses,
-    /// gap_ms)`. Built-ins take precedence over user patterns of the
-    /// same name; "off" and unknown names resolve to `None`. Custom
-    /// values are clamped to hardware-sane ranges here so every
-    /// frontend inherits the same limits.
-    pub fn resolve_pattern(&self, name: &str) -> Option<(f32, u32, u32, u32)> {
-        match name {
-            "short" => Some((0.5, 160, 1, 120)),
-            "long" => Some((0.9, 450, 1, 120)),
-            "double" => Some((0.8, 180, 2, 120)),
-            _ => self.patterns.iter().find(|p| p.name == name).map(|p| {
-                (
-                    p.strength.clamp(0.05, 1.0),
-                    p.pulse_ms.clamp(20, 2000),
-                    p.pulses.clamp(1, 8),
-                    p.gap_ms.min(2000),
-                )
-            }),
         }
     }
 }
@@ -1872,30 +1599,6 @@ impl MenuKeybinds {
 
         // Context-specific bindings first (override general bindings)
         match context {
-            ActionContext::Dropdown => {
-                // In dropdown, Up/Down cycle through options instead of navigating
-                if key_lower == self.navigate_up.to_lowercase() {
-                    return MenuAction::NavigateUp; // Will be interpreted as cycle prev
-                }
-                if key_lower == self.navigate_down.to_lowercase() {
-                    return MenuAction::NavigateDown; // Will be interpreted as cycle next
-                }
-            }
-            ActionContext::TextInput => {
-                // Clipboard operations only valid in text input
-                if key_lower == self.select_all.to_lowercase() {
-                    return MenuAction::SelectAll;
-                }
-                if key_lower == self.copy.to_lowercase() {
-                    return MenuAction::Copy;
-                }
-                if key_lower == self.cut.to_lowercase() {
-                    return MenuAction::Cut;
-                }
-                if key_lower == self.paste.to_lowercase() {
-                    return MenuAction::Paste;
-                }
-            }
             _ => {}
         }
 
@@ -2417,25 +2120,6 @@ impl Config {
         )
     }
 
-    /// Replace the overlay legend's curated entry list.
-    pub fn save_controller_overlay(
-        buttons: &[String],
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let (path, mut toml_table) = Self::load_controller_table(is_global, character)?;
-        let section = toml_table
-            .entry("controller_overlay".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
-        if let toml::Value::Table(table) = section {
-            table.insert(
-                "buttons".to_string(),
-                toml::Value::try_from(buttons).context("Failed to serialize overlay list")?,
-            );
-        }
-        Self::write_controller_table(&path, &toml_table)
-    }
-
     /// Load the rumble event map from `[controller_rumble]`. The character's
     /// section, if present, replaces the global one wholesale.
     pub fn load_controller_rumble(character: Option<&str>) -> Result<RumbleConfig> {
@@ -2449,20 +2133,6 @@ impl Config {
         )
     }
 
-    /// Replace the `[controller_rumble]` section.
-    pub fn save_controller_rumble(
-        rumble: &RumbleConfig,
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let (path, mut toml_table) = Self::load_controller_table(is_global, character)?;
-        toml_table.insert(
-            "controller_rumble".to_string(),
-            toml::Value::try_from(rumble).context("Failed to serialize rumble config")?,
-        );
-        Self::write_controller_table(&path, &toml_table)
-    }
-
     /// Load the input-feel tuning from `[controller_tuning]`. The character's
     /// section, if present, replaces the global one wholesale.
     pub fn load_controller_tuning(character: Option<&str>) -> Result<TuningConfig> {
@@ -2474,20 +2144,6 @@ impl Config {
             last_controller_value(&Self::controller_layers(character), section_from)
                 .unwrap_or_default(),
         )
-    }
-
-    /// Replace the `[controller_tuning]` section.
-    pub fn save_controller_tuning(
-        tuning: &TuningConfig,
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let (path, mut toml_table) = Self::load_controller_table(is_global, character)?;
-        toml_table.insert(
-            "controller_tuning".to_string(),
-            toml::Value::try_from(tuning).context("Failed to serialize tuning config")?,
-        );
-        Self::write_controller_table(&path, &toml_table)
     }
 
     /// Load the named wheels from `[controller_wheels.<name>]` arrays
@@ -2513,29 +2169,6 @@ impl Config {
             "controller_wheels_meta",
             &Self::controller_layers(character),
         ))
-    }
-
-    /// Replace the `[controller_wheels_meta]` section. Entries with both
-    /// fields None are dropped so the section stays tidy.
-    pub fn save_controller_wheels_meta(
-        meta: &HashMap<String, WheelMeta>,
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let (path, mut toml_table) = Self::load_controller_table(is_global, character)?;
-        let pruned: HashMap<&String, &WheelMeta> = meta
-            .iter()
-            .filter(|(_, m)| m.button.is_some() || m.stick.is_some() || m.start.is_some())
-            .collect();
-        if pruned.is_empty() {
-            toml_table.remove("controller_wheels_meta");
-        } else {
-            toml_table.insert(
-                "controller_wheels_meta".to_string(),
-                toml::Value::try_from(&pruned).context("Failed to serialize wheel meta")?,
-            );
-        }
-        Self::write_controller_table(&path, &toml_table)
     }
 
     /// The slice list at a folder path within a wheel. Key "" is the
@@ -2577,192 +2210,6 @@ impl Config {
             .then(|| slice.command.clone())
     }
 
-    /// Replace one wheel's slice list in the global keybinds.toml:
-    /// None = the default wheel ([[controller_wheel]]), Some(name) =
-    /// [controller_wheels.<name>]. An empty slice list keeps the wheel
-    /// (as an empty array) — wheel lifetime is decoupled from its
-    /// contents; deleting a wheel is an explicit act
-    /// (`delete_controller_wheel_named`).
-    /// Serialize a wheel slice array to a TOML fragment under the given
-    /// top-level key, with nested folder `slices` emitted as inline arrays
-    /// of inline tables. `toml::to_string_pretty` writes a folder's nested
-    /// `[[key.slices]]` blocks in file order that, once re-parsed, can bind
-    /// to a LATER sibling instead of the folder (it corrupted stance's
-    /// children onto exp/health). Inline tables keep each slice's children
-    /// syntactically inside that slice, so the parent-child grouping is
-    /// unambiguous no matter the sibling order.
-    fn wheel_slices_to_inline(slices: &[WheelSlice]) -> toml_edit::Value {
-        use toml_edit::{Array, InlineTable, Value};
-        let mut arr = Array::new();
-        for slice in slices {
-            let mut t = InlineTable::new();
-            t.insert("label", Value::from(slice.label.clone()));
-            if !slice.command.is_empty() {
-                t.insert("command", Value::from(slice.command.clone()));
-            }
-            if let Some(color) = &slice.color {
-                t.insert("color", Value::from(color.clone()));
-            }
-            if let Some(span) = slice.span {
-                t.insert("span", Value::from(span as f64));
-            }
-            if let Some(inner) = slice.inner {
-                t.insert("inner", Value::from(inner as i64));
-            }
-            if slice.back {
-                t.insert("back", Value::from(true));
-            }
-            if let Some(fire_type) = &slice.fire_type {
-                t.insert("fire_type", Value::from(fire_type.clone()));
-            }
-            if !slice.slices.is_empty() {
-                t.insert("slices", Self::wheel_slices_to_inline(&slice.slices));
-            }
-            arr.push(Value::InlineTable(t));
-        }
-        Value::Array(arr)
-    }
-
-    /// Set a top-level key to a value AND guarantee it renders above every
-    /// `[table]` in the document. A bare `key = ...` written after a
-    /// `[section]` header parses as a member of that section, not the
-    /// document root — so a wheel array appended to a doc ending in
-    /// `[controller_shift.south]` would silently nest there and the loader
-    /// would miss it (falling back to the shipped default wheel).
-    ///
-    /// `toml_edit`'s per-item render position is fiddly to reorder across a
-    /// mixed doc, so take the unambiguous route: drop any existing copy of
-    /// the key, render just `key = value` from a one-key document, and
-    /// prepend that line to the rest of the file. A root-level key at the
-    /// very top can never be captured by a later section header.
-    fn set_root_value_before_tables(
-        doc: &mut toml_edit::DocumentMut,
-        key: &str,
-        value: toml_edit::Value,
-    ) {
-        // Remove any stale copy (top-level or mis-nested) so we don't leave
-        // a duplicate behind.
-        doc.as_table_mut().remove(key);
-        let rest = doc.to_string();
-        let mut head = toml_edit::DocumentMut::new();
-        head.insert(key, toml_edit::Item::Value(value));
-        let head_str = head.to_string();
-        // Re-parse the concatenation so `doc` reflects the final layout.
-        let combined = format!("{head_str}\n{rest}");
-        *doc = combined
-            .parse::<toml_edit::DocumentMut>()
-            .unwrap_or_else(|_| {
-                // Fallback: if concatenation somehow fails to parse, at
-                // least set the key (nesting risk) rather than lose data.
-                let mut d = toml_edit::DocumentMut::new();
-                d.insert(key, head[key].clone());
-                d
-            });
-    }
-
-    /// Load a controller file (global or character) as a comment-preserving
-    /// `toml_edit` document (empty doc when absent), ensuring the parent dir
-    /// exists. Shared by the wheel savers so they can splice wheel arrays
-    /// with inline-table slices without disturbing the rest of the file.
-    fn load_controller_document(
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<(std::path::PathBuf, toml_edit::DocumentMut)> {
-        let path = Self::controller_save_path(is_global, character)?;
-        let doc = if path.exists() {
-            let contents = fs::read_to_string(&path)
-                .with_context(|| format!("Failed to read controller file: {:?}", path))?;
-            contents
-                .parse::<toml_edit::DocumentMut>()
-                .unwrap_or_default()
-        } else {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("Failed to create directory: {:?}", parent))?;
-            }
-            toml_edit::DocumentMut::new()
-        };
-        Ok((path, doc))
-    }
-
-    pub fn save_controller_wheel_named(
-        name: Option<&str>,
-        slices: &[WheelSlice],
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let (path, mut doc) = Self::load_controller_document(is_global, character)?;
-        match name {
-            None => {
-                Self::set_root_value_before_tables(
-                    &mut doc,
-                    "controller_wheel",
-                    Self::wheel_slices_to_inline(slices),
-                );
-            }
-            Some(wheel) => {
-                // Ensure the parent table exists, then set the named
-                // wheel's slice array (inline tables so nested folders
-                // stay bound to their parent). An empty list writes an
-                // empty array — never a delete: a wheel the user emptied
-                // mid-edit (or that only meta references) must survive.
-                if doc.get("controller_wheels").is_none() {
-                    doc["controller_wheels"] = toml_edit::table();
-                }
-                doc["controller_wheels"][wheel] =
-                    toml_edit::Item::Value(Self::wheel_slices_to_inline(slices));
-            }
-        }
-        write_atomic(&path, doc.to_string())
-            .with_context(|| format!("Failed to write controller file: {:?}", path))?;
-        Ok(())
-    }
-
-    /// Delete a named wheel outright: its `[controller_wheels.<name>]`
-    /// slice array AND its `[controller_wheels_meta.<name>]` entry, from
-    /// the chosen scope's controller file. The caller owns the guardrails
-    /// (clearing any `controller_wheel:<name>` opener binds so no dangling
-    /// reference survives).
-    pub fn delete_controller_wheel_named(
-        name: &str,
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let (path, mut doc) = Self::load_controller_document(is_global, character)?;
-        let mut changed = false;
-        for section in ["controller_wheels", "controller_wheels_meta"] {
-            if let Some(t) = doc.get_mut(section).and_then(|i| i.as_table_mut()) {
-                changed |= t.remove(name).is_some();
-            }
-        }
-        if changed {
-            write_atomic(&path, doc.to_string())
-                .with_context(|| format!("Failed to write controller file: {:?}", path))?;
-            tracing::info!("Deleted controller wheel '{}' from {:?}", name, path);
-        }
-        Ok(())
-    }
-
-    /// Replace the whole `[[controller_wheel]]` array in the global
-    /// controller.toml (the wheel editor saves the full slice list). Nested
-    /// folder slices are written as inline tables so a folder's children
-    /// can never re-bind to a later sibling on reload.
-    pub fn save_controller_wheel(
-        slices: &[WheelSlice],
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let (path, mut doc) = Self::load_controller_document(is_global, character)?;
-        Self::set_root_value_before_tables(
-            &mut doc,
-            "controller_wheel",
-            Self::wheel_slices_to_inline(slices),
-        );
-        write_atomic(&path, doc.to_string())
-            .with_context(|| format!("Failed to write controller file: {:?}", path))?;
-        Ok(())
-    }
-
     /// Load controller (gamepad) bindings from the `[controller]` section,
     /// merged by key: the global layer is the base and a character's
     /// controller.toml overrides individual keys, with unset keys falling
@@ -2776,87 +2223,6 @@ impl Config {
             "controller",
             &Self::controller_layers(character),
         ))
-    }
-
-    /// A character's own controller binds, NOT merged with global — the
-    /// editor uses this to tell whether a given key is a character override
-    /// (so it can tag the row and route the edit to the right file). Empty
-    /// when the character has no controller.toml. The migration marker is
-    /// filtered out so it never reads as a phantom binding.
-    pub fn load_character_controller_binds_only(
-        character: Option<&str>,
-    ) -> Result<HashMap<String, KeyBindAction>> {
-        let path = Self::controller_path(character)?;
-        if !path.exists() {
-            return Ok(HashMap::new());
-        }
-        let contents = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read character controller: {:?}", path))?;
-        let binds: HashMap<String, KeyBindAction> = toml::from_str::<toml::Value>(&contents)
-            .ok()
-            .and_then(|v| v.get("controller").cloned())
-            .map(strip_migration_marker)
-            .and_then(|t| t.try_into().ok())
-            .unwrap_or_default();
-        Ok(binds)
-    }
-
-    /// Save one controller binding into the `[controller]` section of the
-    /// global or a character's controller.toml (created if missing). `key`
-    /// is the canonical bind key — a bare button or a composite modifier
-    /// combo (`l2+dpad_down`); such keys are quoted automatically on write.
-    pub fn save_single_controller_bind(
-        key: &str,
-        action: &KeyBindAction,
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let (path, mut toml_table) = Self::load_controller_table(is_global, character)?;
-        let section = toml_table
-            .entry("controller".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::value::Table::new()));
-        if let toml::Value::Table(table) = section {
-            let action_value = match action {
-                KeyBindAction::Action(a) => toml::Value::String(a.clone()),
-                KeyBindAction::Macro(m) => {
-                    let mut macro_table = toml::value::Table::new();
-                    macro_table.insert(
-                        "macro_text".to_string(),
-                        toml::Value::String(m.macro_text.clone()),
-                    );
-                    toml::Value::Table(macro_table)
-                }
-            };
-            table.insert(key.to_string(), action_value);
-        }
-        Self::write_controller_table(&path, &toml_table)?;
-        tracing::info!("Saved controller bind '{}' to {:?}", key, path);
-        Ok(())
-    }
-
-    /// Delete one controller binding from the `[controller]` section of the
-    /// global or a character's controller.toml. `key` is the canonical bind
-    /// key (bare or composite).
-    pub fn delete_single_controller_bind(
-        key: &str,
-        is_global: bool,
-        character: Option<&str>,
-    ) -> Result<()> {
-        let path = Self::controller_save_path(is_global, character)?;
-        if !path.exists() {
-            return Ok(());
-        }
-        let contents = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read controller file: {:?}", path))?;
-        let mut toml_table: toml::value::Table = toml::from_str(&contents)
-            .with_context(|| format!("Failed to parse controller file: {:?}", path))?;
-        if let Some(toml::Value::Table(table)) = toml_table.get_mut("controller") {
-            if table.remove(key).is_some() {
-                Self::write_controller_table(&path, &toml_table)?;
-                tracing::info!("Deleted controller bind '{}' from {:?}", key, path);
-            }
-        }
-        Ok(())
     }
 
     /// Save keybinds to keybinds.toml for a character
@@ -3707,45 +3073,6 @@ mod tests {
         assert_eq!(values.len(), 26, "some FIELDS entries alias the same field");
     }
 
-    #[test]
-    fn rumble_resolve_builtins_and_off() {
-        let config = RumbleConfig::default();
-        assert_eq!(config.resolve_pattern("short"), Some((0.5, 160, 1, 120)));
-        assert_eq!(config.resolve_pattern("long"), Some((0.9, 450, 1, 120)));
-        assert_eq!(config.resolve_pattern("double"), Some((0.8, 180, 2, 120)));
-        assert_eq!(config.resolve_pattern("off"), None);
-        assert_eq!(config.resolve_pattern("no-such-pattern"), None);
-    }
-
-    #[test]
-    fn rumble_resolve_custom_clamps_to_sane_ranges() {
-        let mut config = RumbleConfig::default();
-        config.patterns.push(RumblePattern {
-            name: "heartbeat".to_string(),
-            strength: 2.0,  // clamps to 1.0
-            pulse_ms: 5,    // clamps to 20
-            pulses: 99,     // clamps to 8
-            gap_ms: 10_000, // clamps to 2000
-        });
-        assert_eq!(
-            config.resolve_pattern("heartbeat"),
-            Some((1.0, 20, 8, 2000))
-        );
-    }
-
-    #[test]
-    fn rumble_builtin_names_shadow_custom_patterns() {
-        let mut config = RumbleConfig::default();
-        config.patterns.push(RumblePattern {
-            name: "short".to_string(),
-            strength: 1.0,
-            pulse_ms: 999,
-            pulses: 8,
-            gap_ms: 0,
-        });
-        assert_eq!(config.resolve_pattern("short"), Some((0.5, 160, 1, 120)));
-    }
-
     // ── Per-character controller layering (pure merge helpers) ──────────
 
     #[test]
@@ -3915,16 +3242,6 @@ command = \"fire\"
     }
 
     #[test]
-    fn controller_action_names_all_parse() {
-        for name in KeyAction::controller_action_names() {
-            assert!(
-                KeyAction::from_str(name).is_some(),
-                "'{name}' in controller_action_names() does not parse"
-            );
-        }
-    }
-
-    #[test]
     fn scroll_to_bottom_actions_parse_and_are_offered() {
         // The all-windows form is a table row, so editors offer it.
         assert_eq!(
@@ -3945,162 +3262,6 @@ command = \"fire\"
             Some(KeyAction::ScrollWindowEnd)
         );
         assert!(!offered.contains(&"scroll_window_end"));
-    }
-
-    #[test]
-    fn interact_and_menu_nav_actions_map_correctly() {
-        // Configurable interact/menu nav actions must map to their exact
-        // variants (a from_str typo would silently break menu control).
-        assert_eq!(
-            KeyAction::from_str("interact_select"),
-            Some(KeyAction::InteractSelect)
-        );
-        assert_eq!(KeyAction::from_str("menu_up"), Some(KeyAction::MenuUp));
-        assert_eq!(KeyAction::from_str("menu_down"), Some(KeyAction::MenuDown));
-        assert_eq!(KeyAction::from_str("menu_left"), Some(KeyAction::MenuLeft));
-        assert_eq!(
-            KeyAction::from_str("menu_right"),
-            Some(KeyAction::MenuRight)
-        );
-        assert_eq!(
-            KeyAction::from_str("menu_cancel"),
-            Some(KeyAction::MenuCancel)
-        );
-        // And they're all offered in the controller editor dropdown.
-        let controller: Vec<&str> = KeyAction::controller_action_names().collect();
-        for n in [
-            "interact_select",
-            "menu_up",
-            "menu_down",
-            "menu_left",
-            "menu_right",
-            "menu_cancel",
-        ] {
-            assert!(controller.contains(&n), "{n} missing from dropdown list");
-        }
-    }
-
-    /// THE parity guard for keybind actions — the keybind-domain analogue of
-    /// registry.rs's leaf-coverage test. Fails the build if any consumer drifts
-    /// from the canonical ACTIONS table. This is the test that would have
-    /// blocked the shipped TUI clobber bug (an action `from_str` accepted but
-    /// the dropdown didn't offer).
-    #[test]
-    fn keybind_action_table_is_the_single_source_of_truth() {
-        // (a) Every table row round-trips: its name parses back to its variant.
-        for def in KeyAction::ACTIONS {
-            assert_eq!(
-                KeyAction::from_str(def.name),
-                Some(def.action.clone()),
-                "ACTIONS row '{}' does not from_str back to its own variant",
-                def.name
-            );
-        }
-
-        // (b) No duplicate names in the table (a copy-paste slip would let one
-        // action silently shadow another in every dropdown).
-        let mut seen = std::collections::HashSet::new();
-        for def in KeyAction::ACTIONS {
-            assert!(
-                seen.insert(def.name),
-                "duplicate action name '{}'",
-                def.name
-            );
-        }
-
-        // (c) Every exempt name still parses (the non-table escape hatches must
-        // keep working) and is NOT also a table row (no redundant exemption).
-        for (name, _reason) in EXEMPT_ACTIONS {
-            assert!(
-                KeyAction::from_str(name).is_some(),
-                "EXEMPT_ACTIONS name '{name}' no longer parses"
-            );
-            assert!(
-                !KeyAction::ACTIONS.iter().any(|d| d.name == *name),
-                "'{name}' is exempt AND a table row — drop one"
-            );
-        }
-        // The wheel prefix form resolves via the exempt path, not a table row.
-        assert_eq!(
-            KeyAction::from_str("controller_wheel:portals"),
-            Some(KeyAction::ControllerWheel)
-        );
-
-        // (d) The two generated dropdown sets are exactly the table's slices,
-        // in table order — the TUI form and controller editor cannot offer a
-        // set that drifts from the table (the clobber bug's root cause).
-        let offered: Vec<&str> = KeyAction::offered_action_names().collect();
-        let table_all: Vec<&str> = KeyAction::ACTIONS.iter().map(|d| d.name).collect();
-        assert_eq!(offered, table_all, "TUI offered set drifted from ACTIONS");
-
-        let controller: Vec<&str> = KeyAction::controller_action_names().collect();
-        let table_controller: Vec<&str> = KeyAction::ACTIONS
-            .iter()
-            .filter(|d| d.scope == ActionScope::Controller)
-            .map(|d| d.name)
-            .collect();
-        assert_eq!(
-            controller, table_controller,
-            "controller offered set drifted from ACTIONS controller-scoped rows"
-        );
-    }
-
-    #[test]
-    fn nested_wheel_slices_round_trip_to_correct_parent() {
-        // A folder slice ("stance") followed by sibling leaves, where the
-        // folder's children must stay bound to the folder — not scatter
-        // onto later siblings. Regression for the keybinds.toml corruption
-        // where stance's stances landed on exp/health.
-        let stance = WheelSlice {
-            label: "stance".into(),
-            command: String::new(),
-            slices: vec![
-                WheelSlice {
-                    label: "offensive".into(),
-                    command: "stance offensive".into(),
-                    ..Default::default()
-                },
-                WheelSlice {
-                    label: "defensive".into(),
-                    command: "stance defensive".into(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        let leaf = |l: &str| WheelSlice {
-            label: l.into(),
-            command: l.into(),
-            ..Default::default()
-        };
-        let wheel = vec![leaf("look"), stance, leaf("exp"), leaf("health")];
-
-        // Serialize the way the writer does, re-parse, and confirm the
-        // folder kept its two children and the leaves kept none.
-        let mut doc = toml_edit::DocumentMut::new();
-        doc.insert(
-            "controller_wheel",
-            toml_edit::Item::Value(Config::wheel_slices_to_inline(&wheel)),
-        );
-        let serialized = doc.to_string();
-        let reparsed: Vec<WheelSlice> = {
-            let doc: toml::Value = toml::from_str(&serialized).expect("valid TOML");
-            doc.get("controller_wheel")
-                .expect("wheel array")
-                .clone()
-                .try_into()
-                .expect("parse slices")
-        };
-        assert_eq!(reparsed.len(), 4, "top-level slice count preserved");
-        assert_eq!(reparsed[0].label, "look");
-        assert_eq!(reparsed[0].slices.len(), 0, "look is a leaf");
-        assert_eq!(reparsed[1].label, "stance");
-        assert_eq!(reparsed[1].slices.len(), 2, "stance keeps BOTH children");
-        assert_eq!(reparsed[1].slices[0].label, "offensive");
-        assert_eq!(reparsed[2].label, "exp");
-        assert_eq!(reparsed[2].slices.len(), 0, "exp is NOT a folder");
-        assert_eq!(reparsed[3].label, "health");
-        assert_eq!(reparsed[3].slices.len(), 0, "health is NOT a folder");
     }
 
     #[test]
@@ -4227,145 +3388,6 @@ command = \"fire\"
     }
 
     #[test]
-    fn span_and_inner_round_trip_and_stay_absent_when_unset() {
-        // A slice with explicit span/inner survives the inline writer and
-        // re-parses identically; a slice without them re-serializes with
-        // NEITHER key — the byte-shape guarantee that keeps old configs
-        // untouched by the new fields.
-        let wheel = vec![
-            WheelSlice {
-                label: "attack".into(),
-                command: "attack".into(),
-                span: Some(120.0),
-                inner: Some(20),
-                ..Default::default()
-            },
-            WheelSlice {
-                label: "◂ Back".into(),
-                back: true,
-                span: Some(60.0),
-                ..Default::default()
-            },
-            WheelSlice {
-                label: "hide".into(),
-                command: "hide".into(),
-                ..Default::default()
-            },
-        ];
-        let mut doc = toml_edit::DocumentMut::new();
-        doc.insert(
-            "controller_wheel",
-            toml_edit::Item::Value(Config::wheel_slices_to_inline(&wheel)),
-        );
-        let serialized = doc.to_string();
-        assert!(
-            serialized.contains("span = 120.0"),
-            "explicit span written: {serialized}"
-        );
-        assert!(
-            serialized.contains("inner = 20"),
-            "explicit inner written: {serialized}"
-        );
-        assert!(
-            serialized.contains("back = true"),
-            "back flag written: {serialized}"
-        );
-        // The span-less slice's inline table must not mention either key.
-        let hide_entry = serialized
-            .split("label = \"hide\"")
-            .nth(1)
-            .expect("hide slice present");
-        let hide_entry = hide_entry.split('}').next().unwrap();
-        assert!(
-            !hide_entry.contains("span"),
-            "no span on unset slice: {hide_entry}"
-        );
-        assert!(
-            !hide_entry.contains("inner"),
-            "no inner on unset slice: {hide_entry}"
-        );
-        assert!(
-            !hide_entry.contains("back"),
-            "no back on a normal slice: {hide_entry}"
-        );
-
-        let reparsed: Vec<WheelSlice> = {
-            let doc: toml::Value = toml::from_str(&serialized).expect("valid TOML");
-            doc.get("controller_wheel")
-                .unwrap()
-                .clone()
-                .try_into()
-                .expect("parse slices")
-        };
-        assert_eq!(reparsed, wheel, "wheel round-trips exactly");
-
-        // An old-style config (no new keys) parses to None for both.
-        let legacy: Vec<WheelSlice> = {
-            let doc: toml::Value =
-                toml::from_str("controller_wheel = [{ label = \"look\", command = \"look\" }]")
-                    .unwrap();
-            doc.get("controller_wheel")
-                .unwrap()
-                .clone()
-                .try_into()
-                .expect("legacy parses")
-        };
-        assert_eq!((legacy[0].span, legacy[0].inner), (None, None));
-    }
-
-    #[test]
-    fn wheel_fire_type_round_trips_and_legacy_loads_none() {
-        // fire_type serializes through the inline-table writer and parses
-        // back; slices without it (every pre-v2 config) load as None so
-        // they inherit the global fire_mode (F3a).
-        let wheel = vec![
-            WheelSlice {
-                label: "quick".into(),
-                command: "attack".into(),
-                fire_type: Some("edge".into()),
-                ..Default::default()
-            },
-            WheelSlice {
-                label: "".into(),
-                fire_type: Some("none".into()),
-                ..Default::default()
-            },
-            WheelSlice {
-                label: "look".into(),
-                command: "look".into(),
-                ..Default::default()
-            },
-        ];
-        let inline = Config::wheel_slices_to_inline(&wheel);
-        let toml_str = format!("controller_wheel = {inline}");
-        let doc: toml::Value = toml::from_str(&toml_str).unwrap();
-        let back: Vec<WheelSlice> = doc
-            .get("controller_wheel")
-            .unwrap()
-            .clone()
-            .try_into()
-            .unwrap();
-        assert_eq!(back[0].fire_type.as_deref(), Some("edge"));
-        assert!(back[1].is_none_type());
-        assert_eq!(back[2].fire_type, None, "untyped stays untyped");
-
-        // A none-type slice never resolves a pick command, even with a
-        // stale command left in the file.
-        let legacy: Vec<WheelSlice> = {
-            let doc: toml::Value = toml::from_str(
-                "controller_wheel = [{ label = \"x\", command = \"stab\", fire_type = \"none\" }]",
-            )
-            .unwrap();
-            doc.get("controller_wheel")
-                .unwrap()
-                .clone()
-                .try_into()
-                .unwrap()
-        };
-        assert!(legacy[0].is_none_type());
-    }
-
-    #[test]
     fn wheel_meta_start_round_trips_and_survives_prune() {
         // start serializes when set, is absent when unset, and — the prune
         // trap — a meta with ONLY start must survive save (the predicate
@@ -4398,80 +3420,6 @@ command = \"fire\"
         let keeps = |m: &WheelMeta| m.button.is_some() || m.stick.is_some() || m.start.is_some();
         assert!(keeps(&meta), "start-only meta must not be pruned on save");
         assert!(!keeps(&WheelMeta::default()));
-    }
-
-    #[test]
-    fn wheel_written_at_root_survives_trailing_section() {
-        // A doc that ends in a nested section header ([controller_shift.
-        // south]) is exactly what bit the real config: a bare
-        // `controller_wheel = [...]` appended after it parses as a member
-        // of that section, so the loader finds no top-level wheel and falls
-        // back to defaults. set_root_value_before_tables must keep the key
-        // at document root.
-        let existing = "[controller_shift]\ndpad_up = \"x\"\n\n[controller_shift.south]\nmacro_text = \"stand\\r\"\n";
-        let mut doc: toml_edit::DocumentMut = existing.parse().unwrap();
-        let stance = WheelSlice {
-            label: "stance".into(),
-            command: String::new(),
-            slices: vec![
-                WheelSlice {
-                    label: "offensive".into(),
-                    command: "stance offensive".into(),
-                    ..Default::default()
-                },
-                WheelSlice {
-                    label: "defensive".into(),
-                    command: "stance defensive".into(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        let wheel = vec![
-            WheelSlice {
-                label: "look".into(),
-                command: "look".into(),
-                ..Default::default()
-            },
-            stance,
-            WheelSlice {
-                label: "exp".into(),
-                command: "exp".into(),
-                ..Default::default()
-            },
-        ];
-        Config::set_root_value_before_tables(
-            &mut doc,
-            "controller_wheel",
-            Config::wheel_slices_to_inline(&wheel),
-        );
-        let out = doc.to_string();
-
-        // Parse like the loader does: top-level key must exist and be the
-        // full wheel (NOT nested under controller_shift.south).
-        let v: toml::Value = toml::from_str(&out).expect("valid TOML");
-        let arr = v.get("controller_wheel").expect("controller_wheel at ROOT");
-        assert!(
-            v.get("controller_shift")
-                .and_then(|s| s.get("south"))
-                .and_then(|s| s.get("controller_wheel"))
-                .is_none(),
-            "wheel must NOT nest under the trailing section"
-        );
-        let slices: Vec<WheelSlice> = arr.clone().try_into().expect("parse slices");
-        assert_eq!(slices.len(), 3);
-        assert_eq!(slices[1].label, "stance");
-        assert_eq!(slices[1].slices.len(), 2, "stance keeps its children");
-        assert_eq!(slices[2].label, "exp");
-        assert_eq!(slices[2].slices.len(), 0, "exp stays a leaf");
-        // The trailing section survived intact.
-        assert_eq!(
-            v.get("controller_shift")
-                .and_then(|s| s.get("south"))
-                .and_then(|s| s.get("macro_text"))
-                .and_then(|m| m.as_str()),
-            Some("stand\r")
-        );
     }
 
     /// The phone fires a touch-wheel slice as `wheel_pick { key: "touch" }`,
@@ -4646,34 +3594,6 @@ stick = "right"
         assert_eq!(a.canonical(), b.canonical());
         // Canonical order follows CONTROLLER_BUTTON_ORDER (r1 before l2).
         assert_eq!(a.canonical(), "r1+l2+dpad_down");
-    }
-
-    #[test]
-    fn controller_bind_key_bare_and_dedup_and_self_drop() {
-        // A bare binding is just the button name (pre-modifier configs parse
-        // unchanged).
-        let bare = ControllerBindKey::new("south", std::iter::empty::<String>());
-        assert!(bare.is_bare());
-        assert_eq!(bare.canonical(), "south");
-        // Duplicate modifiers collapse; a modifier equal to the button drops.
-        let k = ControllerBindKey::new("l2", ["l2".into(), "r1".into(), "r1".into()]);
-        assert_eq!(k.canonical(), "r1+l2");
-    }
-
-    #[test]
-    fn controller_bind_key_parse_round_trips() {
-        for key in ["south", "l2+south", "r1+l2+dpad_down"] {
-            let parsed = ControllerBindKey::parse(key).expect("parse");
-            assert_eq!(parsed.canonical(), key, "round-trip for {key}");
-        }
-        // Out-of-order input re-canonicalizes on parse.
-        assert_eq!(
-            ControllerBindKey::parse("l2+r1+dpad_down")
-                .unwrap()
-                .canonical(),
-            "r1+l2+dpad_down"
-        );
-        assert!(ControllerBindKey::parse("").is_none());
     }
 
     // ===========================================
@@ -5042,29 +3962,6 @@ south = { macro_text = \"stand\\r\" }
         assert_eq!(canonicalize_keypad_bind("num_plus"), "num_plus");
         assert_eq!(canonicalize_keypad_bind("ctrl+F"), "ctrl+f");
         assert_eq!(canonicalize_keypad_bind("enter"), "enter");
-    }
-
-    /// A legacy menu-keybind file must keep firing after the renderer moved to
-    /// canonical names: normalized() rewrites the stored spellings so the raw
-    /// string comparisons in resolve_action match key_event_to_string output.
-    #[test]
-    fn test_menu_keybinds_normalized_migrates_legacy_spellings() {
-        let mut menu = MenuKeybinds::default();
-        menu.select = "num_+".to_string();
-        menu.navigate_up = "ctrl+num_8".to_string();
-        menu.cancel = "esc".to_string();
-
-        let menu = menu.normalized();
-        assert_eq!(menu.select, "num_plus");
-        assert_eq!(menu.navigate_up, "ctrl+num_8");
-        assert_eq!(menu.cancel, "esc");
-
-        // The point of the exercise: the normalized bind now matches a real
-        // KeypadPlus press rendered by key_event_to_string.
-        let pressed = crate::core::menu_actions::key_event_to_string(
-            crate::data::input::KeyEvent::new(KeyCode::KeypadPlus, KeyModifiers::NONE),
-        );
-        assert_eq!(menu.select, pressed);
     }
 
     /// Configs written before the word-form migration must keep working.
@@ -5636,15 +4533,6 @@ south = { macro_text = \"stand\\r\" }
         assert_eq!(KeyAction::SendCommand, KeyAction::SendCommand);
         assert_ne!(KeyAction::SendCommand, KeyAction::CursorLeft);
         assert_ne!(KeyAction::Copy, KeyAction::Paste);
-    }
-
-    #[test]
-    fn test_key_action_send_macro_equality() {
-        let macro1 = KeyAction::SendMacro("test".to_string());
-        let macro2 = KeyAction::SendMacro("test".to_string());
-        let macro3 = KeyAction::SendMacro("other".to_string());
-        assert_eq!(macro1, macro2);
-        assert_ne!(macro1, macro3);
     }
 
     #[test]

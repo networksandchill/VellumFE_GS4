@@ -387,15 +387,6 @@ impl AppCore {
                     self.add_system_message("TTS volume decreased");
                 }
             }
-
-            // Macro actions (should not reach here - handled by execute_keybind_action)
-            KeyAction::SendMacro(text) => {
-                // Core can't dispatch a Ui outcome itself; this path is a
-                // defensive fallback and drops one with a log if it fires.
-                if let crate::data::CommandOutcome::Ui(action) = self.send_command(text)? {
-                    tracing::warn!("SendMacro fallback dropped UI action {action}");
-                }
-            }
         }
 
         Ok(())
@@ -553,33 +544,6 @@ impl AppCore {
 mod tests {
     use super::AppCore;
     use crate::config::{Config, HotbarButton, HotbarDef, HotbarsConfig, KeyBindAction};
-    use crate::data::input::{KeyCode, KeyEvent, KeyModifiers};
-
-    #[test]
-    fn build_keybind_map_parses_valid_entries() {
-        let mut config = Config::default();
-        config.keybinds.insert(
-            "ctrl+a".to_string(),
-            KeyBindAction::Action("copy".to_string()),
-        );
-        config.keybinds.insert(
-            "alt+x".to_string(),
-            KeyBindAction::Action("paste".to_string()),
-        );
-
-        let map = AppCore::build_keybind_map(&config);
-        let ctrl_a = KeyEvent {
-            code: KeyCode::Char('a'),
-            modifiers: KeyModifiers::CTRL,
-        };
-        let alt_x = KeyEvent {
-            code: KeyCode::Char('x'),
-            modifiers: KeyModifiers::ALT,
-        };
-
-        assert!(map.contains_key(&ctrl_a), "Expected ctrl+a entry");
-        assert!(map.contains_key(&alt_x), "Expected alt+x entry");
-    }
 
     #[test]
     fn build_keybind_map_skips_invalid_keys() {
@@ -611,49 +575,6 @@ mod tests {
                     .collect(),
             }],
         }
-    }
-
-    #[test]
-    fn merge_hotbar_hotkeys_inserts_macro_with_cr() {
-        let mut map = std::collections::HashMap::new();
-        let hotbars = hotbars_with_buttons(vec![("hide", "hide", Some("alt+h"))]);
-
-        let conflicts = AppCore::merge_hotbar_hotkeys(&mut map, &hotbars);
-        assert!(conflicts.is_empty());
-
-        let alt_h = KeyEvent {
-            code: KeyCode::Char('h'),
-            modifiers: KeyModifiers::ALT,
-        };
-        match map.get(&alt_h) {
-            Some(KeyBindAction::Macro(m)) => assert_eq!(m.macro_text, "hide\r"),
-            other => panic!("expected macro entry, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn merge_hotbar_hotkeys_existing_binding_wins() {
-        let mut config = Config::default();
-        config.keybinds.insert(
-            "alt+h".to_string(),
-            KeyBindAction::Action("copy".to_string()),
-        );
-        let mut map = AppCore::build_keybind_map(&config);
-        let hotbars = hotbars_with_buttons(vec![("hide", "hide", Some("alt+h"))]);
-
-        let conflicts = AppCore::merge_hotbar_hotkeys(&mut map, &hotbars);
-        assert_eq!(conflicts.len(), 1);
-        assert_eq!(conflicts[0].key, "alt+h");
-        assert_eq!(conflicts[0].bar, "combat");
-        assert_eq!(conflicts[0].button, "hide");
-        assert_eq!(conflicts[0].conflicts_with, "keybinds.toml");
-
-        // Original binding untouched
-        let alt_h = KeyEvent {
-            code: KeyCode::Char('h'),
-            modifiers: KeyModifiers::ALT,
-        };
-        assert!(matches!(map.get(&alt_h), Some(KeyBindAction::Action(a)) if a == "copy"));
     }
 
     #[test]

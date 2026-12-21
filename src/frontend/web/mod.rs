@@ -16,29 +16,6 @@ use crate::config::WebConfig;
 use crate::core::remote::{RemoteEvent, RemoteSink};
 use crate::data::remote_buffer::DEFAULT_MAX_LINES_PER_STREAM;
 
-/// Create the remote plumbing and spawn the web server task on the current
-/// tokio runtime. Must be called from within a runtime. Bind errors are
-/// reported by the spawned task via tracing plus a Notice event that the
-/// main loop surfaces as a system message (the game session continues
-/// without the web server).
-///
-/// `session_label` names this instance on the multi-session dashboard.
-/// Returns the sink to attach to `AppCore` and the receiver of remote
-/// client input, which the frontend's main loop must drain.
-pub fn start(
-    config: &WebConfig,
-    session_label: String,
-) -> (
-    RemoteSink,
-    tokio::sync::mpsc::UnboundedReceiver<RemoteEvent>,
-) {
-    start_with_classic_maps(
-        config,
-        session_label,
-        std::sync::Arc::new(crate::core::classic_maps::ClassicMapCatalog::new()),
-    )
-}
-
 /// Start the sidecar with classic-map filesystem authority scoped to the
 /// calling game session.
 pub fn start_with_classic_maps(

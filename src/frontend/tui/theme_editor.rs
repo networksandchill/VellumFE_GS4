@@ -20,7 +20,6 @@ pub use crate::theme::loader::ThemeData;
 #[derive(Debug, Clone)]
 pub enum ThemeEditorResult {
     Save(ThemeData),
-    Cancel,
 }
 
 pub struct ThemeEditor {
@@ -54,9 +53,6 @@ struct ColorFieldEditor {
 }
 
 impl ThemeEditor {
-    pub fn new() -> Self {
-        Self::new_create()
-    }
 
     pub fn new_create() -> Self {
         let theme_data = ThemeData::default();

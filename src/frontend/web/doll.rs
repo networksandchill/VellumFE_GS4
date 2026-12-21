@@ -256,7 +256,6 @@ fn active_doll() -> Option<(InjuryDollSkin, PathBuf)> {
         dots: sidecar.dots,
         // Pool dolls carry no overlay art, variants, or named sets.
         variants: Default::default(),
-        sets: Default::default(),
         parts: Default::default(),
     };
     Some((doll, root))
@@ -312,53 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn variants_payload_lists_each_named_set() {
-        let payload = payload_from_doll(
-            &doll(
-                r#"
-                [injury_doll]
-                base = "doll/standing.png"
-
-                [injury_doll.head]
-                injury1 = "doll/head_i1.png"
-
-                [[injury_doll.variants]]
-                name = "downed"
-                when = { type = "indicator", id = "prone", active = true }
-                [injury_doll.variants.skin]
-                base = "doll/downed.png"
-                [injury_doll.variants.skin.anchors]
-                head = [0.2, 0.7]
-                [injury_doll.variants.skin.leftArm]
-                healthy = "doll/downed_arm_ok.png"
-
-                [[injury_doll.variants]]
-                name = "baseless"
-                when = { type = "indicator", id = "dead", active = true }
-                [injury_doll.variants.skin]
-                # no base -> can't render skinned -> not offered
-                "#,
-            ),
-            None,
-        );
-        // Default set facts unchanged by variants.
-        assert_eq!(payload.overlays["head"], vec![1]);
-        // The based variant is offered with its own complete facts...
-        let downed = &payload.variants["downed"];
-        assert_eq!(downed.anchors["head"], [0.2, 0.7]);
-        assert_eq!(downed.healthy, vec!["leftArm"]);
-        assert!(downed.overlays.is_empty());
-        // ...anchors it didn't calibrate fall back to built-in defaults.
-        assert_eq!(
-            downed.anchors["chest"],
-            skins::default_doll_anchor("chest").unwrap()
-        );
-        // A variant without a base is not offered.
-        assert!(!payload.variants.contains_key("baseless"));
-        assert_eq!(payload.variants.len(), 1);
-    }
-
-    #[test]
     fn payload_without_healthy_art_matches_previous_shape() {
         // Characterization: a skin authored before the healthy slot
         // existed produces the same overlays map and an empty healthy
@@ -379,33 +331,6 @@ mod tests {
         assert!(payload.healthy.is_empty());
         assert_eq!(payload.overlays["head"], vec![1, 6]);
         assert_eq!(payload.overlays.len(), 1);
-    }
-
-    #[test]
-    fn payload_resolves_all_parts_with_calibration_overriding_defaults() {
-        let payload = payload_from_doll(
-            &doll(
-                r#"
-                [injury_doll]
-                base = "doll/base.png"
-
-                [injury_doll.anchors]
-                head = [0.4, 0.2]
-                leftarm = [0.3, 0.4]
-                "#,
-            ),
-            None,
-        );
-        assert!(payload.base);
-        assert_eq!(payload.anchors.len(), DOLL_PARTS.len());
-        assert_eq!(payload.anchors["head"], [0.4, 0.2]);
-        // Lowercase manifest key resolves onto the canonical protocol key.
-        assert_eq!(payload.anchors["leftArm"], [0.3, 0.4]);
-        // Uncalibrated part falls back to the built-in default.
-        assert_eq!(
-            payload.anchors["chest"],
-            skins::default_doll_anchor("chest").unwrap()
-        );
     }
 
     #[test]

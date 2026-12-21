@@ -58,13 +58,9 @@ impl AppCore {
         let inputs = (uid, title, location);
         if self.scene_pick_inputs.as_ref() != Some(&inputs) {
             let names = scenes::list_scenes();
-            let picked = scenes::resolve_scene(
-                &names,
-                inputs.0,
-                inputs.1.as_deref(),
-                inputs.2.as_deref(),
-            )
-            .map(str::to_owned);
+            let picked =
+                scenes::resolve_scene(&names, inputs.0, inputs.1.as_deref(), inputs.2.as_deref())
+                    .map(str::to_owned);
             if picked != self.stage_scene_name {
                 self.stage_scene = picked.as_deref().and_then(load_scene);
                 self.stage_scene_name = picked;
@@ -111,33 +107,10 @@ impl AppCore {
         // projects it per placement decision, so this rebuild only needs
         // to track the scene/sidecar data itself (scene changes always
         // reset field_params_inputs and land here).
-        let obstacles =
-            crate::core::creature_cards::scene_obstacles(self.stage_scene.as_deref());
+        let obstacles = crate::core::creature_cards::scene_obstacles(self.stage_scene.as_deref());
         self.creature_field.set_obstacles(obstacles);
         self.field_params_inputs =
             Some((self.stage_scene_name.clone(), self.field_overrides.clone()));
-    }
-
-    /// Re-read the creature-field files from disk (scenes may have been
-    /// re-saved under the same name — Studio runs as a separate process)
-    /// and force a full re-pick + re-resolve on the next tick. In-memory
-    /// `field_overrides` edits don't need it — the tick compare catches
-    /// those.
-    pub fn reload_creature_field_files(&mut self) {
-        self.field_overrides = crate::config::creature_field::FieldOverrides::load();
-        // Sidecar calibration may have changed with the files; drop the
-        // shared store so geometry re-seeds (placed units recalibrate in
-        // place on the next sync — nobody moves).
-        crate::core::creature_cards::geometry::calibrations()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .invalidate();
-        self.stage_scene = None;
-        self.stage_scene_name = None;
-        self.default_stage_scene = None;
-        self.default_scene_name = None;
-        self.scene_pick_inputs = None;
-        self.field_params_inputs = None;
     }
 }
 

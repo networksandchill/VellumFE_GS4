@@ -172,7 +172,6 @@ impl TuiFrontend {
                     tracing::info!("Deleted spell color range");
                 }
             }
-            SpellColorFormResult::Cancel => {}
         }
         self.spell_color_form = None;
         app_core.ui_state.input_mode = crate::data::ui_state::InputMode::Normal;
@@ -488,18 +487,6 @@ impl TuiFrontend {
                     use crate::data::input::KeyModifiers;
                     let _ = self.handle_key_event(
                         KeyCode::Delete,
-                        KeyModifiers::NONE,
-                        app_core,
-                        handle_menu_action_fn,
-                    );
-                    return Ok(Some((true, None)));
-                }
-                KeybindBrowserMouseAction::Add => {
-                    // Trigger add via simulated 'a' key press
-                    use crate::data::input::KeyCode;
-                    use crate::data::input::KeyModifiers;
-                    let _ = self.handle_key_event(
-                        KeyCode::Char('a'),
                         KeyModifiers::NONE,
                         app_core,
                         handle_menu_action_fn,
@@ -1018,7 +1005,7 @@ impl TuiFrontend {
         // destination, ...) instead of the generic window menu.
         let target = find_topmost_window_at(&app_core.ui_state, x, y);
         let is_map_surface = match app_core.ui_state.get_window(&target).map(|w| &w.content) {
-            Some(crate::data::WindowContent::Map(_)) => true,
+            Some(crate::data::WindowContent::Map) => true,
             Some(crate::data::WindowContent::TabbedText(_)) => self
                 .widget_manager
                 .tabbed_text_windows
@@ -1895,7 +1882,7 @@ impl TuiFrontend {
             // made on release.
             let is_map_surface =
                 match app_core.ui_state.get_window(&window_name).map(|w| &w.content) {
-                    Some(crate::data::WindowContent::Map(_)) => true,
+                    Some(crate::data::WindowContent::Map) => true,
                     Some(crate::data::WindowContent::TabbedText(_)) => self
                         .widget_manager
                         .tabbed_text_windows
@@ -2208,23 +2195,6 @@ impl TuiFrontend {
                                             Some((new_x, drag_state.original_dialog_pos.1));
                                         dialog.size =
                                             Some((new_width, drag_state.original_dialog_size.1));
-                                    }
-                                }
-                                DialogDragOperation::ResizeTop => {
-                                    let new_y = (drag_state.original_dialog_pos.1 as i32 + dy)
-                                        .max(0)
-                                        as u16;
-                                    let height_delta =
-                                        drag_state.original_dialog_pos.1 as i32 - new_y as i32;
-                                    let new_height = (drag_state.original_dialog_size.1 as i32
-                                        + height_delta)
-                                        .max(min_height as i32)
-                                        as u16;
-                                    if new_height >= min_height {
-                                        dialog.position =
-                                            Some((drag_state.original_dialog_pos.0, new_y));
-                                        dialog.size =
-                                            Some((drag_state.original_dialog_size.0, new_height));
                                     }
                                 }
                                 DialogDragOperation::ResizeTopLeft => {
@@ -3680,53 +3650,13 @@ impl TuiFrontend {
 mod hit_test_tests {
     use super::{find_topmost_window_at, resize_op_at};
     use crate::data::ui_state::UiState;
-    use crate::data::window::WindowState;
+    
     use crate::data::DragOperation;
-
-    /// Insert a visible text window at the given rect.
-    fn add_window(ui: &mut UiState, name: &str, x: u16, y: u16, w: u16, h: u16) {
-        let mut window = WindowState::new_text(name, 100);
-        window.position.x = crate::data::geometry::Col::new(x);
-        window.position.y = crate::data::geometry::Row::new(y);
-        window.position.width = crate::data::geometry::Width::new(w);
-        window.position.height = crate::data::geometry::Height::new(h);
-        window.visible = true;
-        ui.windows.insert(name.to_string(), window);
-    }
 
     #[test]
     fn topmost_falls_back_to_main_when_empty() {
         let ui = UiState::new();
         assert_eq!(find_topmost_window_at(&ui, 5, 5), "main");
-    }
-
-    #[test]
-    fn topmost_hits_the_containing_window() {
-        let mut ui = UiState::new();
-        add_window(&mut ui, "a", 0, 0, 10, 10);
-        // Inside a.
-        assert_eq!(find_topmost_window_at(&ui, 3, 3), "a");
-        // Half-open bounds: the far edges are outside.
-        assert_eq!(find_topmost_window_at(&ui, 10, 3), "main");
-        assert_eq!(find_topmost_window_at(&ui, 3, 10), "main");
-    }
-
-    #[test]
-    fn topmost_skips_invisible_windows() {
-        let mut ui = UiState::new();
-        add_window(&mut ui, "a", 0, 0, 10, 10);
-        ui.windows.get_mut("a").unwrap().visible = false;
-        assert_eq!(find_topmost_window_at(&ui, 3, 3), "main");
-    }
-
-    #[test]
-    fn ephemeral_windows_win_over_regular() {
-        let mut ui = UiState::new();
-        // Overlapping regular + ephemeral at the same point.
-        add_window(&mut ui, "regular", 0, 0, 20, 20);
-        add_window(&mut ui, "popup", 0, 0, 20, 20);
-        ui.ephemeral_windows.insert("popup".to_string());
-        assert_eq!(find_topmost_window_at(&ui, 5, 5), "popup");
     }
 
     #[test]

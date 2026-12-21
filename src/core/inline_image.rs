@@ -16,17 +16,12 @@
 
 use std::path::PathBuf;
 
-use super::custom_emoji::{CustomEmoji, CustomEmojiRegistry, EmojiFormat};
+use super::custom_emoji::{CustomEmoji, CustomEmojiRegistry};
 use std::sync::RwLock;
 
 /// One installed inline image. Same shape as an installed custom emoji —
 /// name, path, format — so the two share a scanner.
 pub type InlineImageArt = CustomEmoji;
-
-/// Format of an inline image file. Alias of the emoji format enum: the
-/// supported set (PNG/APNG/GIF/WebP) and the `mime()`/`is_animated()`
-/// behavior are identical.
-pub type InlineImageFormat = EmojiFormat;
 
 /// Process-wide registry snapshot. Empty until [`reload`] runs at startup.
 static REGISTRY: RwLock<Option<CustomEmojiRegistry>> = RwLock::new(None);
@@ -88,19 +83,6 @@ pub fn get(name: &str) -> Option<InlineImageArt> {
         .and_then(|r| r.get(name).cloned())
 }
 
-/// All installed inline images, sorted by name (for pickers and the web
-/// listing endpoint).
-pub fn all() -> Vec<InlineImageArt> {
-    let mut images: Vec<InlineImageArt> = REGISTRY
-        .read()
-        .expect("inline image registry poisoned")
-        .as_ref()
-        .map(|r| r.iter().cloned().collect())
-        .unwrap_or_default();
-    images.sort_by(|a, b| a.name.cmp(&b.name));
-    images
-}
-
 /// Install a registry snapshot directly (tests only).
 #[cfg(test)]
 pub fn set_for_test(registry: CustomEmojiRegistry) {
@@ -129,21 +111,5 @@ mod tests {
         set_for_test(CustomEmojiRegistry::default());
         assert!(get("nope").is_none());
         assert!(!contains("nope"));
-    }
-
-    /// Lookup is case-insensitive, so `src='Banner'` and `src='banner'` name
-    /// the same art.
-    #[test]
-    fn lookup_is_case_insensitive() {
-        let mut registry = CustomEmojiRegistry::default();
-        registry.insert_for_test(InlineImageArt {
-            name: "banner".to_string(),
-            path: PathBuf::from("banner.png"),
-            format: InlineImageFormat::Png,
-        });
-        set_for_test(registry);
-        assert!(contains("banner"));
-        assert!(contains("Banner"));
-        assert_eq!(get("BANNER").map(|i| i.name), Some("banner".to_string()));
     }
 }

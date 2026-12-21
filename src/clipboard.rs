@@ -41,12 +41,6 @@ pub fn paste() -> Result<String> {
     anyhow::bail!("Clipboard unavailable without the `desktop` feature")
 }
 
-/// Cut text to clipboard (copy + return empty string as replacement)
-/// Caller is responsible for actually removing the text from the source
-pub fn cut(text: &str) -> Result<()> {
-    copy(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

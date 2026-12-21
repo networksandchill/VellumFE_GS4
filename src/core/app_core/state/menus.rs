@@ -620,37 +620,6 @@ impl AppCore {
             .collect()
     }
 
-    /// Addable window templates grouped by category, as
-    /// `(category display name, [(template name, display name)])`, for
-    /// frontends that render native menus instead of the popup-menu stack.
-    pub fn addable_window_templates(&self) -> Vec<(String, Vec<(String, String)>)> {
-        let categories_map =
-            crate::core::local_catalog::addable_by_category(&self.layout, self.game_type());
-        let mut categories: Vec<_> = categories_map.into_iter().collect();
-        categories.sort_by_key(|(category, _)| category.clone());
-        categories
-            .into_iter()
-            .map(|(category, templates)| {
-                let mut entries: Vec<(String, String)> = templates
-                    .into_iter()
-                    .filter(|name| {
-                        self.layout
-                            .get_window(name)
-                            .map(|w| !w.base().placement.visibility.is_shown())
-                            .unwrap_or(true)
-                    })
-                    .map(|name| {
-                        let display = self.get_window_display_name(&name);
-                        (name, display)
-                    })
-                    .collect();
-                entries.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
-                (category.display_name().to_string(), entries)
-            })
-            .filter(|(_, entries)| !entries.is_empty())
-            .collect()
-    }
-
     /// Build category submenu showing available windows of that type
     pub fn build_add_window_category_menu(
         &self,
@@ -736,8 +705,7 @@ impl AppCore {
     /// ephemeral windows (containers, dialog panels). This replaces the
     /// separate offer registry as the source for the Windows list.
     pub fn enumerate_known_windows(&self) -> Vec<crate::core::known_windows::KnownWindow> {
-        use crate::config::WindowBinding;
-        use crate::core::known_windows::{KnownWindow, KnownWindowKind};
+        use crate::core::known_windows::KnownWindow;
 
         let mut out: Vec<KnownWindow> = Vec::new();
 
@@ -750,16 +718,9 @@ impl AppCore {
         for w in &self.layout.windows {
             let base = w.base();
             let name = base.name.clone();
-            let kind = match &base.binding {
-                Some(WindowBinding::Stream(_)) => KnownWindowKind::Stream,
-                Some(WindowBinding::Dialog(_)) => KnownWindowKind::Dialog,
-                Some(WindowBinding::Container(_)) => KnownWindowKind::Container,
-                None => KnownWindowKind::Layout,
-            };
             out.push(KnownWindow {
                 name: name.clone(),
                 title: base.title.clone().unwrap_or(name),
-                kind,
                 widget_type: w.widget_type().to_string(),
                 shown: base.placement.visibility.is_shown(),
                 ephemeral: false,
@@ -772,10 +733,10 @@ impl AppCore {
             let Some(win) = self.ui_state.windows.get(name) else {
                 continue;
             };
-            let (kind, wt) = match win.widget_type {
-                crate::data::WidgetType::Container => (KnownWindowKind::Container, "container"),
-                crate::data::WidgetType::DialogPanel => (KnownWindowKind::Dialog, "dialogpanel"),
-                _ => (KnownWindowKind::Layout, "text"),
+            let wt = match win.widget_type {
+                crate::data::WidgetType::Container => "container",
+                crate::data::WidgetType::DialogPanel => "dialogpanel",
+                _ => "text",
             };
             let title = match &win.content {
                 crate::data::WindowContent::Container { container_title } => {
@@ -786,7 +747,6 @@ impl AppCore {
             out.push(KnownWindow {
                 name: name.clone(),
                 title,
-                kind,
                 widget_type: wt.to_string(),
                 shown: win.visible,
                 ephemeral: true,
@@ -807,7 +767,6 @@ impl AppCore {
             out.push(KnownWindow {
                 name: win_name,
                 title: container.title.clone(),
-                kind: KnownWindowKind::Container,
                 widget_type: "container".to_string(),
                 shown: false,
                 ephemeral: true,
@@ -838,7 +797,6 @@ impl AppCore {
                     .clone()
                     .unwrap_or_else(|| template_name.clone()),
                 name: template_name,
-                kind: KnownWindowKind::Layout,
                 widget_type: template.widget_type().to_string(),
                 shown: false,
                 ephemeral: false,
@@ -856,15 +814,13 @@ impl AppCore {
         let existing: std::collections::HashSet<String> =
             out.iter().map(|k| k.name.to_ascii_lowercase()).collect();
         for entry in &self.window_registry.bindings {
-            let (binding, kind, widget_type) = match entry.kind.as_str() {
+            let (binding, widget_type) = match entry.kind.as_str() {
                 "stream" => (
                     crate::config::WindowBinding::Stream(entry.id.clone()),
-                    KnownWindowKind::Stream,
                     "text",
                 ),
                 "dialog" => (
                     crate::config::WindowBinding::Dialog(entry.id.clone()),
-                    KnownWindowKind::Dialog,
                     "dialogpanel",
                 ),
                 _ => continue,
@@ -888,7 +844,6 @@ impl AppCore {
                 } else {
                     entry.title.clone()
                 },
-                kind,
                 widget_type: widget_type.to_string(),
                 shown: false,
                 ephemeral: false,

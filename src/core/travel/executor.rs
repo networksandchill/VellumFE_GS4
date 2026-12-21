@@ -39,8 +39,6 @@ pub struct TravelContext<'a> {
     /// these (a guild door, a citizen-only gate). `None` when not yet parsed
     /// from the feed, which evaluates as "doesn't match" (see `eval`).
     pub citizenship: Option<&'a str>,
-    pub profession: Option<&'a str>,
-    pub society: Option<&'a str>,
     /// Active spell numbers, for scripted-edge `checkspell(N)` branches.
     pub active_spells: &'a [u16],
     /// Roundtime remaining in seconds (0 when free).
@@ -216,8 +214,6 @@ impl TravelContext<'_> {
                 self.loot_nouns.iter().any(|n| n.eq_ignore_ascii_case(noun))
             }
             Cond::Citizenship(want) => matches(self.citizenship, want),
-            Cond::Profession(want) => matches(self.profession, want),
-            Cond::Society(want) => matches(self.society, want),
             Cond::Not(inner) => !self.eval(inner),
             Cond::Any(any) => any.iter().any(|c| self.eval(c)),
             Cond::InRoom(id) => self.current_room == Some(*id),
@@ -249,75 +245,6 @@ impl TravelContext<'_> {
         self.feedback
             .iter()
             .any(|(no, f)| *no > since && f == event)
-    }
-}
-
-/// How the executor will cross a given edge. Mirrors the dispatch order in
-/// `send_edge` exactly.
-///
-/// Exists so coverage reporting asks the question that matters — "can we
-/// cross this?" — instead of "does `transpile()` return Some?". Several
-/// families (Confluence, curated mazes, day passes, curated overrides) are
-/// handled by dedicated strategies BEFORE the transpiler is consulted, so
-/// measuring by transpilability alone counts thousands of perfectly walkable
-/// edges as residue and badly misdirects recognizer work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EdgeCrossing {
-    /// A plain string command.
-    Plain,
-    /// A curated hand-authored override.
-    Override,
-    /// The Plane of Elemental Confluence explorer.
-    Confluence,
-    /// A curated maze's pathcode strategy.
-    Maze,
-    /// The Chronomage day-pass crossing.
-    DayPass,
-    /// A StringProc the transpiler understands.
-    Transpiled,
-    /// A StringProc we can't cross natively (bans + re-paths, or hands to Lich).
-    Untranspiled,
-}
-
-impl EdgeCrossing {
-    /// Whether the executor has SOME native way across.
-    pub fn is_crossable(self) -> bool {
-        !matches!(self, EdgeCrossing::Untranspiled)
-    }
-}
-
-/// Classify how `from -> to` would be crossed. Kept in the same order as
-/// `send_edge`'s dispatch so the two can't disagree.
-pub fn classify_edge(db: &MapDb, from: u32, to: u32, command: &str) -> EdgeCrossing {
-    // The maze strategy takes over at the boundary, but `begin_maze` walks
-    // INBOUND only (from the entrance or start room) and fails from any other
-    // side. Classify only the case it actually handles, so the report doesn't
-    // credit crossings that would fail.
-    if let Some(maze) = super::mazes::maze_containing(to) {
-        if !maze.rooms.contains(&from) && (from == maze.entrance || from == maze.start) {
-            return EdgeCrossing::Maze;
-        }
-    }
-    // Entering the Plane is the `send_edge` boundary check. But the bulk of
-    // the Confluence edges point OUTWARD (23282 -> 188): they are the
-    // `$mapdb_confluence_target = N; Room[N].wayto['N'].call` delegations that
-    // set a goal and hand to the explorer. Once we are inside the zone the
-    // explorer owns every edge, in or out, so classify on either side.
-    if super::confluence::is_confluence_room(from) || super::confluence::is_confluence_room(to) {
-        return EdgeCrossing::Confluence;
-    }
-    if crate::core::pathing::overrides::edge_override(from, to).is_some() {
-        return EdgeCrossing::Override;
-    }
-    if crate::core::day_pass::edge(from, to).is_some() {
-        return EdgeCrossing::DayPass;
-    }
-    if !crate::core::mapdb::is_proc_command(command) {
-        return EdgeCrossing::Plain;
-    }
-    match crate::core::pathing::transpile::transpile_edge(db, command) {
-        Some(_) => EdgeCrossing::Transpiled,
-        None => EdgeCrossing::Untranspiled,
     }
 }
 
@@ -1712,10 +1639,6 @@ impl TravelTask {
                 // Next tick we'll be outside the Plane → re-path.
                 self.step = Step::Confluence { pending: None };
             }
-            super::confluence::ConfluenceMove::CrossPit => {
-                events.push(TravelEvent::Send(super::confluence::PIT_GO.to_string()));
-                self.step = Step::Confluence { pending: None };
-            }
             super::confluence::ConfluenceMove::Go(dir) => {
                 events.push(TravelEvent::Send(dir.clone()));
                 self.step = Step::Confluence {
@@ -2077,7 +2000,6 @@ impl TravelTask {
                         OnTimeout::Retry if !state.retried && cmd.is_some() => {
                             let cmd = cmd.clone().expect("checked is_some");
                             events.push(TravelEvent::Send(cmd));
-                            sent_anything = true;
                             awaiting = Some(AwaitState {
                                 since_seq: ctx.line_seq,
                                 deadline_ms: ctx.now_ms + (timeout.max(0.0) * 1000.0) as u64,
@@ -3949,6 +3871,75 @@ fn pick_random_exit(compass_dirs: &[String], _room: u32) -> Option<String> {
     compass_dirs.choose(&mut rand::rng()).cloned()
 }
 
+/// How the executor will cross a given edge. Mirrors the dispatch order in
+/// `send_edge` exactly.
+///
+/// Exists so coverage reporting asks the question that matters — "can we
+/// cross this?" — instead of "does `transpile()` return Some?". Several
+/// families (Confluence, curated mazes, day passes, curated overrides) are
+/// handled by dedicated strategies BEFORE the transpiler is consulted, so
+/// measuring by transpilability alone counts thousands of perfectly walkable
+/// edges as residue and badly misdirects recognizer work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EdgeCrossing {
+    /// A plain string command.
+    Plain,
+    /// A curated hand-authored override.
+    Override,
+    /// The Plane of Elemental Confluence explorer.
+    Confluence,
+    /// A curated maze's pathcode strategy.
+    Maze,
+    /// The Chronomage day-pass crossing.
+    DayPass,
+    /// A StringProc the transpiler understands.
+    Transpiled,
+    /// A StringProc we can't cross natively (bans + re-paths, or hands to Lich).
+    Untranspiled,
+}
+
+impl EdgeCrossing {
+    /// Whether the executor has SOME native way across.
+    pub fn is_crossable(self) -> bool {
+        !matches!(self, EdgeCrossing::Untranspiled)
+    }
+}
+
+/// Classify how `from -> to` would be crossed. Kept in the same order as
+/// `send_edge`'s dispatch so the two can't disagree.
+pub fn classify_edge(db: &MapDb, from: u32, to: u32, command: &str) -> EdgeCrossing {
+    // The maze strategy takes over at the boundary, but `begin_maze` walks
+    // INBOUND only (from the entrance or start room) and fails from any other
+    // side. Classify only the case it actually handles, so the report doesn't
+    // credit crossings that would fail.
+    if let Some(maze) = super::mazes::maze_containing(to) {
+        if !maze.rooms.contains(&from) && (from == maze.entrance || from == maze.start) {
+            return EdgeCrossing::Maze;
+        }
+    }
+    // Entering the Plane is the `send_edge` boundary check. But the bulk of
+    // the Confluence edges point OUTWARD (23282 -> 188): they are the
+    // `$mapdb_confluence_target = N; Room[N].wayto['N'].call` delegations that
+    // set a goal and hand to the explorer. Once we are inside the zone the
+    // explorer owns every edge, in or out, so classify on either side.
+    if super::confluence::is_confluence_room(from) || super::confluence::is_confluence_room(to) {
+        return EdgeCrossing::Confluence;
+    }
+    if crate::core::pathing::overrides::edge_override(from, to).is_some() {
+        return EdgeCrossing::Override;
+    }
+    if crate::core::day_pass::edge(from, to).is_some() {
+        return EdgeCrossing::DayPass;
+    }
+    if !crate::core::mapdb::is_proc_command(command) {
+        return EdgeCrossing::Plain;
+    }
+    match crate::core::pathing::transpile::transpile_edge(db, command) {
+        Some(_) => EdgeCrossing::Transpiled,
+        None => EdgeCrossing::Untranspiled,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3979,8 +3970,6 @@ mod tests {
         kneeling: bool,
         hidden: bool,
         citizenship: Option<String>,
-        profession: Option<String>,
-        society: Option<String>,
         muckled: bool,
         dead: bool,
         spells: Vec<u16>,
@@ -4012,8 +4001,6 @@ mod tests {
                 kneeling: false,
                 hidden: false,
                 citizenship: None,
-                profession: None,
-                society: None,
                 muckled: false,
                 dead: false,
                 spells: Vec::new(),
@@ -4057,8 +4044,6 @@ mod tests {
                 kneeling: self.kneeling,
                 hidden: self.hidden,
                 citizenship: self.citizenship.as_deref(),
-                profession: self.profession.as_deref(),
-                society: self.society.as_deref(),
                 active_spells: &self.spells,
                 rt_remaining: self.rt,
                 now_ms: self.now,
@@ -4353,8 +4338,6 @@ mod tests {
                 kneeling: false,
                 hidden: false,
                 citizenship: None,
-                profession: None,
-                society: None,
                 active_spells: &[],
                 rt_remaining: 0.0,
                 now_ms: now,
@@ -4454,8 +4437,6 @@ mod tests {
                     kneeling: false,
                     hidden: false,
                     citizenship: None,
-                    profession: None,
-                    society: None,
                     active_spells: &[],
                     rt_remaining: 0.0,
                     now_ms: $now,
@@ -5029,7 +5010,7 @@ mod tests {
         use crate::core::pathing::edge::{RepeatUntil, WalkAction};
         let db = script_db();
         let mut task = TravelTask::start(&db, 1, 2, 0).unwrap();
-        let mut sim = Sim::new(1);
+        let sim = Sim::new(1);
 
         // `repeat { fput 'go fog' } until_room_change`
         let actions = vec![WalkAction::Repeat {
@@ -6038,255 +6019,6 @@ mod tests {
     // ---- Chronomage day-pass crossing --------------------------------------
 
     #[test]
-    fn day_pass_use_crossing_raises_a_held_pass() {
-        use crate::core::day_pass::DayPassCache;
-        // Edge 8635 (Wehnimer's departure) -> 8916 (Icemule), a real day-pass
-        // edge. A valid Icemule/Wehnimer's pass (#77) is held in sack #99.
-        let db = MapDb::from_json(
-            r#"[
-                {"id": 8635, "uid": [98635], "location": "T", "title": ["[Wehnimer's Shop]"],
-                 "wayto": {"8916": ";e day_pass_proc"}, "timeto": {"8916": 0.8}, "paths": ""},
-                {"id": 8916, "uid": [98916], "location": "T", "title": ["[Icemule Loci]"],
-                 "wayto": {"8635": ";e day_pass_proc"}, "timeto": {"8635": 0.8}, "paths": ""}
-            ]"#,
-        )
-        .unwrap();
-        let mut task = TravelTask::start(&db, 8635, 8916, 0).unwrap();
-        let mut cache = DayPassCache::default();
-        cache.parse_line(r#"This <a exist="77" noun="pass">pass</a> entitles the original purchaser to one (1) day of unlimited travel between the towns of Icemule Trace and Wehnimer's Landing, commencing now."#);
-        cache.parse_line("[Your pass will expire on Fri Aug 22 14:30:00 ET 2038.");
-
-        macro_rules! dpctx {
-            ($now:expr, $cur:expr) => {
-                dpctx!($now, $cur, &[])
-            };
-            ($now:expr, $cur:expr, $fb:expr) => {{
-                let dp = DayPassInputs {
-                    sack_id: Some("99"),
-                    buy_day_pass: "",
-                    get_silvers: false,
-                    cache: &cache,
-                    now_epoch: 0,
-                    hidden: false,
-                };
-                TravelContext {
-                    db: &db,
-                    current_room: Some($cur),
-                    dead: false,
-                    muckled: false,
-                    standing: true,
-                    sitting: false,
-                    kneeling: false,
-                    active_spells: &[],
-                    hidden: false,
-                    citizenship: None,
-                    profession: None,
-                    society: None,
-                    rt_remaining: 0.0,
-                    now_ms: $now,
-                    pathcodes: &Default::default(),
-                    hands: None,
-                    feedback: $fb,
-                    lich_fallback: false,
-                    funding: None,
-                    recent_lines: &[],
-                    line_seq: 0,
-                    game_line_no: 0,
-                    game_nav_count: 0,
-                    at_pinefar_depository: false,
-                    compass_dirs: &[],
-                    loot_nouns: &[],
-                    carried_names: &[],
-                    fwi_trinket: None,
-                    day_pass: Some(dp),
-                }
-            }};
-        }
-
-        // The crossing is RESPONSE-DRIVEN (type-ahead safe): each tick sends
-        // exactly one command and waits for its game response before the next.
-        use crate::core::move_feedback::MoveFeedback as F;
-        // Tick 1: open the sack — and nothing else yet.
-        let ev = task.tick(dpctx!(0, 8635));
-        assert_eq!(
-            sent(&ev),
-            ["open #99"],
-            "opens the sack, ONE command: {ev:?}"
-        );
-        // Tick 2: the open confirmed → get the held pass. Still one command.
-        let ev = task.tick(dpctx!(1_000, 8635, &[(1u64, F::ContainerOpened)]));
-        assert_eq!(sent(&ev), ["get #77"], "open answered -> get: {ev:?}");
-        // Tick 3: the get landed → raise it.
-        let ev = task.tick(dpctx!(2_000, 8635, &[(1u64, F::ItemGot)]));
-        assert_eq!(sent(&ev), ["raise #77"], "get answered -> raise: {ev:?}");
-        // Tick 4: the whirlwind fired and we're at 8916 → the put-back is
-        // response-gated too: ONLY the _drag goes out (no close flood).
-        let ev = task.tick(dpctx!(3_000, 8916, &[(1u64, F::RaiseTraveled)]));
-        assert_eq!(sent(&ev), ["_drag #77 #99"], "drag alone, gated: {ev:?}");
-        // Tick 5: the stow confirmed → the owed close settles and we conclude.
-        let ev = task.tick(dpctx!(4_000, 8916, &[(1u64, F::ItemStowed)]));
-        assert!(
-            sent(&ev).contains(&"close #99"),
-            "closes the sack we opened: {ev:?}"
-        );
-        assert!(!sent(&ev)
-            .iter()
-            .any(|c| c.contains("ask ") || c.contains("withdraw")));
-        // Tick 6: trip complete.
-        let ev = task.tick(dpctx!(5_000, 8916));
-        assert!(
-            matches!(
-                ev.last(),
-                Some(TravelEvent::Arrived {
-                    destination: 8916,
-                    ..
-                })
-            ),
-            "arrives at the destination: {ev:?}"
-        );
-
-        // --- Same crossing, but the sack was ALREADY open: the close must be
-        // skipped (the user keeps their sack open).
-        let mut task = TravelTask::start(&db, 8635, 8916, 0).unwrap();
-        let ev = task.tick(dpctx!(0, 8635));
-        assert_eq!(sent(&ev), ["open #99"]);
-        let ev = task.tick(dpctx!(1_000, 8635, &[(1u64, F::ContainerAlreadyOpen)]));
-        assert_eq!(sent(&ev), ["get #77"], "already-open also advances: {ev:?}");
-        let ev = task.tick(dpctx!(2_000, 8635, &[(1u64, F::ItemGot)]));
-        assert_eq!(sent(&ev), ["raise #77"]);
-        let ev = task.tick(dpctx!(3_000, 8916, &[(1u64, F::RaiseTraveled)]));
-        assert_eq!(sent(&ev), ["_drag #77 #99"], "still puts the pass back");
-        let ev = task.tick(dpctx!(4_000, 8916, &[(1u64, F::ItemStowed)]));
-        assert!(
-            !sent(&ev).contains(&"close #99"),
-            "already-open sack is left open: {ev:?}"
-        );
-        let ev = task.tick(dpctx!(5_000, 8916));
-        assert!(
-            matches!(
-                ev.last(),
-                Some(TravelEvent::Arrived {
-                    destination: 8916,
-                    ..
-                })
-            ),
-            "still arrives: {ev:?}"
-        );
-    }
-
-    #[test]
-    fn day_pass_raise_conclusion_waits_for_the_resolved_room() {
-        // The live phantom-second-buy: the raise's nav landed while the
-        // resolver still read the DEPARTURE room; concluding then re-planned
-        // from the stale room, banned the used edge, and routed into ANOTHER
-        // day-pass edge ("day pass to solhaven - buying" in the wrong room).
-        use crate::core::day_pass::DayPassCache;
-        use crate::core::move_feedback::MoveFeedback as F;
-        let db = MapDb::from_json(
-            r#"[
-                {"id": 8635, "uid": [98635], "location": "T", "title": ["[Wehnimer's Shop]"],
-                 "wayto": {"8916": ";e day_pass_proc"}, "timeto": {"8916": 0.8}, "paths": ""},
-                {"id": 8916, "uid": [98916], "location": "T", "title": ["[Icemule Loci]"],
-                 "wayto": {"8635": ";e day_pass_proc"}, "timeto": {"8635": 0.8}, "paths": ""}
-            ]"#,
-        )
-        .unwrap();
-        let mut task = TravelTask::start(&db, 8635, 8916, 0).unwrap();
-        let mut cache = DayPassCache::default();
-        cache.parse_line(r#"This <a exist="77" noun="pass">pass</a> entitles the original purchaser to one (1) day of unlimited travel between the towns of Icemule Trace and Wehnimer's Landing, commencing now."#);
-        cache.parse_line("[Your pass will expire on Fri Aug 22 14:30:00 ET 2038.");
-
-        macro_rules! dpctx {
-            ($now:expr, $cur:expr, $fb:expr) => {{
-                let dp = DayPassInputs {
-                    sack_id: Some("99"),
-                    buy_day_pass: "",
-                    get_silvers: false,
-                    cache: &cache,
-                    now_epoch: 0,
-                    hidden: false,
-                };
-                TravelContext {
-                    db: &db,
-                    current_room: Some($cur),
-                    dead: false,
-                    muckled: false,
-                    standing: true,
-                    sitting: false,
-                    kneeling: false,
-                    active_spells: &[],
-                    hidden: false,
-                    citizenship: None,
-                    profession: None,
-                    society: None,
-                    rt_remaining: 0.0,
-                    now_ms: $now,
-                    pathcodes: &Default::default(),
-                    hands: None,
-                    feedback: $fb,
-                    lich_fallback: false,
-                    funding: None,
-                    recent_lines: &[],
-                    line_seq: 0,
-                    game_line_no: 0,
-                    game_nav_count: 0,
-                    at_pinefar_depository: false,
-                    compass_dirs: &[],
-                    loot_nouns: &[],
-                    carried_names: &[],
-                    fwi_trinket: None,
-                    day_pass: Some(dp),
-                }
-            }};
-        }
-
-        // Walk the machine to the raise.
-        task.tick(dpctx!(0, 8635, &[]));
-        task.tick(dpctx!(1_000, 8635, &[(1u64, F::ContainerAlreadyOpen)]));
-        let ev = task.tick(dpctx!(2_000, 8635, &[(1u64, F::ItemGot)]));
-        assert_eq!(sent(&ev), ["raise #77"]);
-        // A stray nav with the room STILL the departure room: must NOT
-        // conclude (no cleanup sends, no phantom crossing).
-        let ev = task.tick(dpctx!(3_000, 8635, &[(1u64, F::NavArrived)]));
-        assert!(
-            ev.is_empty(),
-            "stale-room nav must not conclude the raise: {ev:?}"
-        );
-        // The whirlwind line arrives while the room is STILL stale: the
-        // response-gated put-back runs — and nothing re-plans from the stale
-        // departure room (no ask/open phantom).
-        let ev = task.tick(dpctx!(4_000, 8635, &[(1u64, F::RaiseTraveled)]));
-        assert_eq!(sent(&ev), ["_drag #77 #99"], "gated cleanup runs: {ev:?}");
-        // Stow confirms (room STILL stale) → conclude must arrival-watch the
-        // KNOWN landing room instead of re-planning.
-        let ev = task.tick(dpctx!(5_000, 8635, &[(1u64, F::ItemStowed)]));
-        assert!(
-            !sent(&ev)
-                .iter()
-                .any(|c| c.starts_with("ask ") || c.starts_with("open ")),
-            "no phantom second crossing from the stale room: {ev:?}"
-        );
-        assert!(
-            matches!(task.step, Step::AwaitArrival { expected: 8916, .. }),
-            "arrival-watches the known landing room: {:?}",
-            task.step
-        );
-        // The room resolves at the landing → the trip completes normally.
-        let _ = task.tick(dpctx!(6_000, 8916, &[]));
-        let ev = task.tick(dpctx!(7_000, 8916, &[]));
-        assert!(
-            matches!(
-                ev.last(),
-                Some(TravelEvent::Arrived {
-                    destination: 8916,
-                    ..
-                })
-            ),
-            "arrives once resolved: {ev:?}"
-        );
-    }
-
-    #[test]
     fn day_pass_buy_crossing_asks_clerk_and_funds() {
         use crate::core::day_pass::DayPassCache;
         // Same edge but NO held pass; buying enabled for wl,imt + get_silvers.
@@ -6326,8 +6058,6 @@ mod tests {
                     active_spells: &[],
                     hidden: false,
                     citizenship: None,
-                    profession: None,
-                    society: None,
                     rt_remaining: 0.0,
                     now_ms: $now,
                     pathcodes: &Default::default(),

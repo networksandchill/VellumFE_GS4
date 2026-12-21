@@ -30,17 +30,6 @@ pub enum DayPhase {
     Night,
 }
 
-impl DayPhase {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DayPhase::Dawn => "dawn",
-            DayPhase::Day => "day",
-            DayPhase::Dusk => "dusk",
-            DayPhase::Night => "night",
-        }
-    }
-}
-
 /// Hour boundaries between phases, on the 24-hour Eastern clock.
 ///
 /// Defaults are deliberately conservative round numbers rather than a

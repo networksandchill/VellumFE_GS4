@@ -103,13 +103,6 @@ pub fn convert_modifiers(mods: ct::KeyModifiers) -> KeyModifiers {
     }
 }
 
-/// Convert crossterm KeyEvent to frontend-agnostic KeyEvent
-pub fn convert_key_event(event: ct::KeyEvent) -> Option<KeyEvent> {
-    let code = convert_keycode_with_state(event.code, event.state)?;
-    let modifiers = convert_modifiers(event.modifiers);
-    Some(KeyEvent { code, modifiers })
-}
-
 /// Convert crossterm MouseEventKind to frontend-agnostic MouseEventKind
 pub fn convert_mouse_kind(kind: ct::MouseEventKind) -> Option<MouseEventKind> {
     match kind {
@@ -197,15 +190,6 @@ pub fn to_crossterm_modifiers(mods: KeyModifiers) -> ct::KeyModifiers {
     result
 }
 
-/// Convert frontend-agnostic KeyEvent back to crossterm KeyEvent
-/// Used by legacy code that still expects crossterm types
-pub fn to_crossterm_key_event(event: &KeyEvent) -> ct::KeyEvent {
-    ct::KeyEvent::new(
-        to_crossterm_keycode(event.code),
-        to_crossterm_modifiers(event.modifiers),
-    )
-}
-
 // ============================================================================
 // COLOR CONVERSIONS (Frontend <-> Ratatui)
 // ============================================================================
@@ -214,59 +198,6 @@ pub fn to_crossterm_key_event(event: &KeyEvent) -> ct::KeyEvent {
 /// Respects global color mode (Direct = true color RGB, Slot = 256-color indexed)
 pub fn to_ratatui_color(color: Color) -> ratatui_style::Color {
     super::colors::rgb_to_ratatui_color(color.r, color.g, color.b)
-}
-
-/// Convert ratatui Color to frontend-agnostic Color
-pub fn from_ratatui_color(color: ratatui_style::Color) -> Color {
-    match color {
-        ratatui_style::Color::Reset => Color::WHITE,
-        ratatui_style::Color::Black => Color::BLACK,
-        ratatui_style::Color::Red => Color::RED,
-        ratatui_style::Color::Green => Color::GREEN,
-        ratatui_style::Color::Yellow => Color::YELLOW,
-        ratatui_style::Color::Blue => Color::BLUE,
-        ratatui_style::Color::Magenta => Color::MAGENTA,
-        ratatui_style::Color::Cyan => Color::CYAN,
-        ratatui_style::Color::Gray => Color::GRAY,
-        ratatui_style::Color::DarkGray => Color::DARK_GRAY,
-        ratatui_style::Color::LightRed => Color::LIGHT_RED,
-        ratatui_style::Color::LightGreen => Color::LIGHT_GREEN,
-        ratatui_style::Color::LightYellow => Color::LIGHT_YELLOW,
-        ratatui_style::Color::LightBlue => Color::LIGHT_BLUE,
-        ratatui_style::Color::LightMagenta => Color::LIGHT_MAGENTA,
-        ratatui_style::Color::LightCyan => Color::LIGHT_CYAN,
-        ratatui_style::Color::White => Color::WHITE,
-        ratatui_style::Color::Rgb(r, g, b) => Color::rgb(r, g, b),
-        ratatui_style::Color::Indexed(idx) => {
-            // Convert indexed color to RGB approximation
-            NamedColor::Indexed(idx).to_rgb()
-        }
-    }
-}
-
-/// Convert NamedColor to ratatui Color (optimized for common cases)
-pub fn named_to_ratatui(color: NamedColor) -> ratatui_style::Color {
-    match color {
-        NamedColor::Black => ratatui_style::Color::Black,
-        NamedColor::Red => ratatui_style::Color::Red,
-        NamedColor::Green => ratatui_style::Color::Green,
-        NamedColor::Yellow => ratatui_style::Color::Yellow,
-        NamedColor::Blue => ratatui_style::Color::Blue,
-        NamedColor::Magenta => ratatui_style::Color::Magenta,
-        NamedColor::Cyan => ratatui_style::Color::Cyan,
-        NamedColor::Gray => ratatui_style::Color::Gray,
-        NamedColor::DarkGray => ratatui_style::Color::DarkGray,
-        NamedColor::LightRed => ratatui_style::Color::LightRed,
-        NamedColor::LightGreen => ratatui_style::Color::LightGreen,
-        NamedColor::LightYellow => ratatui_style::Color::LightYellow,
-        NamedColor::LightBlue => ratatui_style::Color::LightBlue,
-        NamedColor::LightMagenta => ratatui_style::Color::LightMagenta,
-        NamedColor::LightCyan => ratatui_style::Color::LightCyan,
-        NamedColor::White => ratatui_style::Color::White,
-        NamedColor::Rgb(r, g, b) => super::colors::rgb_to_ratatui_color(r, g, b),
-        NamedColor::Indexed(idx) => ratatui_style::Color::Indexed(idx),
-        NamedColor::Reset => ratatui_style::Color::Reset,
-    }
 }
 
 // ============================================================================
@@ -302,23 +233,3 @@ pub fn to_ratatui_borders(sides: &crate::config::BorderSides) -> ratatui::widget
 // ============================================================================
 // RECT CONVERSIONS (Frontend <-> Ratatui)
 // ============================================================================
-
-/// Convert frontend-agnostic Rect to ratatui Rect
-pub fn to_ratatui_rect(rect: crate::frontend::common::Rect) -> ratatui::layout::Rect {
-    ratatui::layout::Rect {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-    }
-}
-
-/// Convert ratatui Rect to frontend-agnostic Rect
-pub fn from_ratatui_rect(rect: ratatui::layout::Rect) -> crate::frontend::common::Rect {
-    crate::frontend::common::Rect {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-    }
-}

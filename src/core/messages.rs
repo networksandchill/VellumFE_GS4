@@ -5,7 +5,6 @@
 
 mod buffers;
 mod component;
-pub use component::SPRITE_COMPONENT;
 mod element;
 mod flush_line;
 mod routing;
@@ -696,12 +695,6 @@ impl MessageProcessor {
         self.config.room_images.enabled = enabled;
     }
 
-    /// Mirror the full sorter config (rules/order/labels/format) into the
-    /// processor after an editor save.
-    pub fn set_sorter_config(&mut self, sorter: crate::config::SorterConfig) {
-        self.config.sorter = sorter;
-    }
-
     /// Apply container contents captured from a main-stream look line into
     /// the registry. A look is a full snapshot, so replace (clear + refill).
     /// Registers the container if the `<container>` tag wasn't seen (the
@@ -734,10 +727,6 @@ impl MessageProcessor {
         Some(crate::core::game_objects::inv_scan::INVENTORY_FULL_COMMAND)
     }
 
-    pub fn inventory_scan_in_flight(&self) -> bool {
-        self.inv_scan.is_capturing()
-    }
-
     /// Clear inventory cache to force next inventory update to render
     /// Should be called when a new inventory window is added
     pub fn clear_inventory_cache(&mut self) {
@@ -748,15 +737,6 @@ impl MessageProcessor {
     pub fn clear_reserve_cache(&mut self) {
         self.previous_reserve.clear();
         tracing::debug!("Cleared reserve cache - next reserve update will render");
-    }
-
-    pub fn set_spells_buffer(&mut self, buffer: Vec<Vec<TextSegment>>) {
-        self.spells_buffer = buffer.clone();
-        self.previous_spells = buffer;
-    }
-
-    pub fn get_spells_buffer(&self) -> &Vec<Vec<TextSegment>> {
-        &self.spells_buffer
     }
 
     /// Populate a Spells window from the buffer

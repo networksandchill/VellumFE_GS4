@@ -140,8 +140,10 @@ pub struct WindowTemplateStore {
 ///
 /// Order and per-game gating deliberately stay in [`CATALOG`]: this file
 /// answers "what IS a compass", never "which windows exist".
-static WINDOW_CATALOG_TOML: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/defaults/globals/window_catalog.toml"));
+static WINDOW_CATALOG_TOML: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/defaults/globals/window_catalog.toml"
+));
 
 #[derive(Debug, Deserialize)]
 struct WindowCatalogFile {
@@ -731,16 +733,6 @@ impl Config {
         }
 
         visible_by_category
-    }
-
-    /// Get list of visible windows in a layout
-    pub fn list_visible_windows(layout: &crate::config::Layout) -> Vec<String> {
-        layout
-            .windows
-            .iter()
-            .filter(|w| w.base().placement.visibility.is_shown())
-            .map(|w| w.name().to_string())
-            .collect()
     }
 }
 

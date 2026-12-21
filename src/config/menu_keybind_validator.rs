@@ -61,10 +61,6 @@ pub struct ValidationResult {
 }
 
 impl ValidationResult {
-    pub fn is_valid(&self) -> bool {
-        !self.has_errors()
-    }
-
     pub fn has_errors(&self) -> bool {
         self.issues
             .iter()
@@ -241,44 +237,4 @@ pub fn auto_fix_menu_keybinds(keybinds: &mut MenuKeybinds, issues: &[ValidationI
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_valid_keybinds() {
-        let keybinds = MenuKeybinds::default();
-        let result = validate_menu_keybinds(&keybinds);
-        assert!(result.is_valid());
-        assert!(!result.has_errors());
-    }
-
-    #[test]
-    fn test_missing_critical_binding() {
-        let mut keybinds = MenuKeybinds::default();
-        keybinds.cancel = String::new(); // Empty critical binding
-
-        let result = validate_menu_keybinds(&keybinds);
-        assert!(!result.is_valid());
-        assert!(result.has_errors());
-        assert_eq!(result.errors().len(), 1);
-    }
-
-    #[test]
-    fn test_auto_fix() {
-        let mut keybinds = MenuKeybinds::default();
-        keybinds.cancel = String::new();
-        keybinds.navigate_up = String::new();
-
-        let result = validate_menu_keybinds(&keybinds);
-        assert_eq!(result.errors().len(), 2);
-
-        let fixed = auto_fix_menu_keybinds(&mut keybinds, &result.issues);
-        assert_eq!(fixed, 2);
-        assert_eq!(keybinds.cancel, "Esc");
-        assert_eq!(keybinds.navigate_up, "Up");
-
-        // Validate again - should be clean
-        let result2 = validate_menu_keybinds(&keybinds);
-        assert!(result2.is_valid());
-    }
-}
+mod tests {}

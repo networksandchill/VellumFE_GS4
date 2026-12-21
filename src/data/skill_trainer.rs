@@ -366,37 +366,6 @@ impl SkillGoals {
         out
     }
 
-    /// Reset all goals back to committed ranks and restore the pools to
-    /// their as-loaded state (recomputed by replaying nothing: pools return
-    /// to the page's original values because every delta is undone).
-    pub fn reset_goals(&mut self) {
-        // Walk every changed skill back to its start ranks through the
-        // engine so conversions unwind exactly like the website would.
-        let ids: Vec<u32> = (0..38u32)
-            .filter(|i| !matches!(*i as usize, SPELL_RESEARCH | 24..=27))
-            .chain([181, 182, 183])
-            .chain(241..=244)
-            .chain(251..=253)
-            .chain(261..=262)
-            .chain(271..=275)
-            .collect();
-        for id in ids {
-            loop {
-                let goal = self.goal_ranks(id);
-                let start = self.start_ranks_of(id);
-                let stepped = if goal > start {
-                    self.down(id).is_ok()
-                } else if goal < start {
-                    self.up(id).is_ok()
-                } else {
-                    false
-                };
-                if !stepped {
-                    break;
-                }
-            }
-        }
-    }
 }
 
 /// A saved, named set of goals ("normal", "ensorcell", …), stored
@@ -572,14 +541,4 @@ mod tests {
         assert_eq!(get("mnt_tp"), Some("0"));
     }
 
-    #[test]
-    fn reset_restores_pools_and_goals() {
-        let mut g = fixture();
-        g.step(0, 5, true);
-        g.step(181, 3, true);
-        assert!(g.dirty());
-        g.reset_goals();
-        assert!(!g.dirty());
-        assert_eq!((g.phy_left, g.mnt_left), (1000, 1000));
-    }
 }

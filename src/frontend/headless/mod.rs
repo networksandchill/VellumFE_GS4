@@ -10,7 +10,6 @@
 //! the web frontend, and `--no-default-features` builds — the Android
 //! configuration — must include it.
 
-pub mod embedded;
 mod runtime;
 
 use crate::config::profiles::LaunchWebClient;
@@ -49,7 +48,7 @@ pub fn run(
 /// Launcher-only browser-client entrypoint. The selected saved profile is
 /// already resolved into `config`/`direct`; the attach flag distinguishes a
 /// saved Lich profile from a credential-less manual headless start.
-pub(crate) fn run_launcher_web_client(
+pub fn run_launcher_web_client(
     config: crate::config::Config,
     character: Option<String>,
     direct: Option<crate::network::DirectConnectConfig>,
@@ -99,8 +98,3 @@ fn run_with_options(
     })
 }
 
-/// Embeddable entry points. The caller owns the runtime and signals shutdown
-/// via the watch channel. Mobile shells go through [`embedded`], which wraps
-/// `async_run_embedded` in a managed thread + runtime and waits on the
-/// startup reporter for the server's actual endpoint.
-pub use runtime::{async_run, async_run_embedded, StartupReporter};

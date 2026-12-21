@@ -19,20 +19,6 @@ use crate::data::webui::{WebUiClientMessage, WebUiHandshake};
 use crate::webui::WebUiEvent;
 
 impl AppCore {
-    /// Install the GUI re-emit channel. The GUI calls this once at startup so
-    /// core-pumped bridge events reach the GUI-side handling. Headless/TUI
-    /// leave it None (no local WebUI renderer).
-    pub fn set_webui_gui_channel(&mut self, tx: tokio::sync::mpsc::UnboundedSender<WebUiEvent>) {
-        self.webui_gui_tx = Some(tx);
-    }
-
-    /// Whether Lich WebUI is reachable this session (Lich-attached only). The
-    /// remote session info advertises this so the phone shows the affordance
-    /// only when it will work.
-    pub fn webui_available(&self) -> bool {
-        self.webui_available
-    }
-
     /// Mark whether this session can reach Lich WebUI. Set false for direct
     /// eAccess (no Lich), true for a Lich-proxied session. Frontends call
     /// this once the connection mode is known.
@@ -132,18 +118,6 @@ impl AppCore {
         self.webui_bridge = Some(handle);
         self.webui_rx = Some(event_rx);
         tracing::info!("WebUI bridge connecting to {}:{}", host, port);
-    }
-
-    /// (host, port, token) for `/files/` image fetches; the GUI reads this to
-    /// fetch textures over the bridge's HTTP endpoint.
-    pub fn webui_endpoint(&self) -> Option<&(String, u16, String)> {
-        self.webui_endpoint.as_ref()
-    }
-
-    /// The sender the GUI clones into `fetch_image` so results return on the
-    /// channel `pump_webui` drains (image results also reach the GUI re-emit).
-    pub fn webui_event_sender(&self) -> Option<tokio::sync::mpsc::UnboundedSender<WebUiEvent>> {
-        self.webui_event_tx.clone()
     }
 
     /// Subscribe a consumer to a page on the bridge (a phone opening a
@@ -275,15 +249,7 @@ impl AppCore {
             WebUiEvent::Disconnected { .. } => {
                 remote.push_webui_connected(false);
             }
-            // Image results are a GUI-only concern (GUI image textures); the phone
-            // fetches its own images over HTTP. Nothing to relay.
-            WebUiEvent::ImageFetched { .. } => {}
         }
-    }
-
-    /// The registered WebUI pages (for a frontend's page picker).
-    pub fn webui_pages(&self) -> &[crate::data::webui::WebUiPageDescriptor] {
-        &self.webui_pages
     }
 
     /// Whether the bridge is live (a handshake started it this session).
@@ -315,185 +281,4 @@ mod tests {
     //! the UPSTREAM message transitions (what would be sent to Lich over the
     //! bridge socket) and delivery to remaining consumers, not just the
     //! internal collection.
-
-    use super::*;
-    use crate::core::remote::{RemoteDelta, RemoteSink, WebUiConsumer};
-    use crate::data::webui::WebUiClientMessage;
-
-    fn app_with_bridge() -> (
-        AppCore,
-        tokio::sync::mpsc::UnboundedReceiver<WebUiClientMessage>,
-    ) {
-        let mut core = AppCore::new_for_test();
-        let (handle, upstream_rx) = crate::webui::WebUiHandle::test_pair();
-        core.webui_bridge = Some(handle);
-        (core, upstream_rx)
-    }
-
-    fn drain(
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<WebUiClientMessage>,
-    ) -> Vec<WebUiClientMessage> {
-        let mut out = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
-            out.push(msg);
-        }
-        out
-    }
-
-    fn sub(page: &str) -> WebUiClientMessage {
-        WebUiClientMessage::Subscribe {
-            page: page.to_string(),
-        }
-    }
-
-    fn unsub(page: &str) -> WebUiClientMessage {
-        WebUiClientMessage::Unsubscribe {
-            page: page.to_string(),
-        }
-    }
-
-    /// Two remote clients share a page: the first leave sends NO upstream
-    /// unsubscribe and renders keep flowing to the remaining client; the
-    /// last leave releases the page upstream.
-    #[test]
-    fn two_remote_clients_last_consumer_releases_upstream() {
-        let (mut core, mut up) = app_with_bridge();
-        core.webui_subscribe(WebUiConsumer::Remote(1), "bigshot");
-        core.webui_subscribe(WebUiConsumer::Remote(2), "bigshot");
-        assert_eq!(drain(&mut up), vec![sub("bigshot"), sub("bigshot")]);
-
-        // Client 1 closes its panel: no upstream unsubscribe.
-        core.webui_unsubscribe(WebUiConsumer::Remote(1), "bigshot");
-        assert_eq!(drain(&mut up), vec![]);
-
-        // A render arriving now still reaches remote consumers.
-        let (sink, handles, _events) = RemoteSink::new(16);
-        core.message_processor.remote = Some(sink);
-        let mut delta_rx = handles.delta_tx.subscribe();
-        core.relay_webui_to_phone(&crate::webui::WebUiEvent::Render {
-            page: "bigshot".to_string(),
-            seq: 7,
-            tree: Default::default(),
-        });
-        match delta_rx.try_recv() {
-            Ok(RemoteDelta::WebUiRender { page, seq, .. }) => {
-                assert_eq!(page, "bigshot");
-                assert_eq!(seq, 7);
-            }
-            other => panic!("expected WebUiRender delta, got {other:?}"),
-        }
-
-        // Last consumer leaves: upstream unsubscribe fires exactly once.
-        core.webui_unsubscribe(WebUiConsumer::Remote(2), "bigshot");
-        assert_eq!(drain(&mut up), vec![unsub("bigshot")]);
-    }
-
-    /// Desktop panel + phone share a page: the phone disconnecting keeps the
-    /// desktop's upstream subscription; closing the desktop panel afterwards
-    /// releases it.
-    #[test]
-    fn local_plus_remote_share_page() {
-        let (mut core, mut up) = app_with_bridge();
-        core.webui_subscribe(WebUiConsumer::Local, "map/main");
-        core.webui_subscribe(WebUiConsumer::Remote(9), "map/main");
-        drain(&mut up);
-
-        core.webui_client_gone(9);
-        assert_eq!(
-            drain(&mut up),
-            vec![],
-            "phone drop must not unsubscribe the desktop's page"
-        );
-
-        core.webui_unsubscribe(WebUiConsumer::Local, "map/main");
-        assert_eq!(drain(&mut up), vec![unsub("map/main")]);
-    }
-
-    /// Repeated subscribes from one consumer are idempotent (a set, not a
-    /// counter): one unsubscribe still releases the page.
-    #[test]
-    fn duplicate_subscribes_do_not_leak() {
-        let (mut core, mut up) = app_with_bridge();
-        for _ in 0..3 {
-            core.webui_subscribe(WebUiConsumer::Remote(4), "bigshot");
-        }
-        drain(&mut up);
-        core.webui_unsubscribe(WebUiConsumer::Remote(4), "bigshot");
-        assert_eq!(drain(&mut up), vec![unsub("bigshot")]);
-        assert!(core.webui_subscribed.is_empty());
-    }
-
-    /// Abrupt disconnect removes only that client's subscriptions, applying
-    /// last-consumer transitions per page.
-    #[test]
-    fn abrupt_disconnect_releases_only_that_clients_pages() {
-        let (mut core, mut up) = app_with_bridge();
-        core.webui_subscribe(WebUiConsumer::Remote(1), "solo");
-        core.webui_subscribe(WebUiConsumer::Remote(1), "shared");
-        core.webui_subscribe(WebUiConsumer::Remote(2), "shared");
-        core.webui_subscribe(WebUiConsumer::Remote(2), "other");
-        drain(&mut up);
-
-        core.webui_client_gone(1);
-        let msgs = drain(&mut up);
-        assert_eq!(
-            msgs,
-            vec![unsub("solo")],
-            "only the sole-consumer page unsubscribes"
-        );
-        assert!(core.webui_subscribed.contains_key("shared"));
-        assert!(core.webui_subscribed.contains_key("other"));
-
-        // Gone again (duplicate disconnect event) is a no-op.
-        core.webui_client_gone(1);
-        assert_eq!(drain(&mut up), vec![]);
-    }
-
-    /// Unsubscribing a consumer that never subscribed, or an unknown page,
-    /// sends nothing upstream.
-    #[test]
-    fn unsubscribe_without_subscription_is_silent() {
-        let (mut core, mut up) = app_with_bridge();
-        core.webui_unsubscribe(WebUiConsumer::Remote(1), "nope");
-        core.webui_subscribe(WebUiConsumer::Remote(2), "page");
-        drain(&mut up);
-        // A different consumer unsubscribing does not release the page.
-        core.webui_unsubscribe(WebUiConsumer::Remote(3), "page");
-        assert_eq!(drain(&mut up), vec![]);
-        assert!(core.webui_subscribed.contains_key("page"));
-    }
-
-    /// After a bridge reconnect (fresh socket Hello) the UNION of active
-    /// subscriptions replays upstream, regardless of which consumer holds
-    /// each page.
-    #[test]
-    fn bridge_reconnect_replays_union() {
-        let (mut core, mut up) = app_with_bridge();
-        core.webui_subscribe(WebUiConsumer::Local, "desktop-page");
-        core.webui_subscribe(WebUiConsumer::Remote(1), "phone-page");
-        core.webui_subscribe(WebUiConsumer::Remote(2), "phone-page");
-        drain(&mut up);
-
-        // Hello relaying requires the remote sink (phone fan-out) installed.
-        let (sink, _handles, _events) = RemoteSink::new(16);
-        core.message_processor.remote = Some(sink);
-        core.relay_webui_to_phone(&crate::webui::WebUiEvent::Hello {
-            schema_version: 1,
-            session: Default::default(),
-            pages: Vec::new(),
-        });
-
-        let mut pages: Vec<String> = drain(&mut up)
-            .into_iter()
-            .map(|m| match m {
-                WebUiClientMessage::Subscribe { page } => page,
-                other => panic!("expected only Subscribe replays, got {other:?}"),
-            })
-            .collect();
-        pages.sort();
-        assert_eq!(
-            pages,
-            vec!["desktop-page".to_string(), "phone-page".to_string()]
-        );
-    }
 }

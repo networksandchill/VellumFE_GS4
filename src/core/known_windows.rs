@@ -10,21 +10,6 @@
 //! methods that enumerate and toggle live in `app_core::state` since they
 //! need both the layout and the ui_state.
 
-/// What kind of source a known window came from — drives grouping in the
-/// menu and how show/hide is applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KnownWindowKind {
-    /// A persistent layout widget (template or custom), possibly bound to
-    /// a game dialog/stream feed.
-    Layout,
-    /// A game dialog panel (combat, befriend, ...) — resident, dockable.
-    Dialog,
-    /// A game text stream (thoughts, loot, bounty, ...).
-    Stream,
-    /// A container (bag/ground/worn) — session-only, wiped on relog.
-    Container,
-}
-
 /// One row in the unified known-windows list.
 #[derive(Debug, Clone)]
 pub struct KnownWindow {
@@ -33,7 +18,6 @@ pub struct KnownWindow {
     pub name: String,
     /// Human-facing title (falls back to name).
     pub title: String,
-    pub kind: KnownWindowKind,
     /// Widget type string (for grouping by WidgetCategory in the UI).
     pub widget_type: String,
     /// Whether it is currently rendered.

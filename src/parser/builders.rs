@@ -29,8 +29,6 @@ pub(crate) struct InvViewItemBuilder {
 pub(crate) struct InvManagerBuilder {
     pub(crate) token: String,
     pub(crate) room: String,
-    pub(crate) root: Option<String>,
-    pub(crate) after: Option<String>,
     pub(crate) state: Option<String>,
     pub(crate) items: Vec<Vec<(String, String)>>,
     pub(crate) continuations: Vec<Vec<(String, String)>>,

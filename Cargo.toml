@@ -50,11 +50,6 @@ rpassword = { version = "7", optional = true }
 # static-RSA key exchange (AES128-GCM-SHA256), which rustls refuses to implement.
 native-tls = "0.2"
 getrandom = "0.3"  # Web pairing token generation
-# Seals stored passwords on non-desktop builds (Android): the key comes
-# from the Kotlin shell via VELLUM_PASSWORD_KEY (Android Keystore wraps
-# it at rest). Pure Rust, compiled everywhere, used only without the
-# `desktop` feature (desktop uses the OS keyring instead).
-chacha20poly1305 = "0.10"
 
 # SSH client for the launcher: cold-start a headless Lich session on a home
 # PC over an existing WireGuard/Tailscale tunnel, then attach to it. We select
@@ -90,8 +85,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # Logging
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+tracing-appender = { version = "0.2", optional = true }  # binary-only log file writer
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -123,8 +118,8 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "sync-s
 default = ["tui", "desktop"]
 tui = ["dep:ratatui", "dep:crossterm", "dep:tui-textarea", "dep:unicode-segmentation"]
 # Desktop OS integrations: clipboard, browser-open, process inspection,
-# credential store, terminal password prompt.
-desktop = ["dep:arboard", "dep:open", "dep:sysinfo", "dep:keyring", "dep:rpassword"]
+# credential store, terminal password prompt, log file writer.
+desktop = ["dep:arboard", "dep:open", "dep:sysinfo", "dep:keyring", "dep:rpassword", "dep:tracing-appender", "dep:tracing-subscriber"]
 
 # Linux/Android: statically link a vendored OpenSSL so binaries don't depend
 # on the system libssl (Android has none). Perl is needed to build it, but

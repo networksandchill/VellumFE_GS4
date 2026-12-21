@@ -27,7 +27,7 @@ macro_rules! re {
     };
 }
 
-/// A `<a exist noun>name</a>` link inside a READY/STOW row.
+// A `<a exist noun>name</a>` link inside a READY/STOW row.
 re!(
     LINK,
     r#"<a exist="(?P<id>-?\d+)" noun="(?P<noun>[^"]+)">(?P<name>[^<]+)</a>"#

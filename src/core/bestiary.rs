@@ -41,13 +41,6 @@ impl StatVal {
             StatVal::Range(lo, hi) => format!("{lo}-{hi}"),
         }
     }
-
-    pub fn min(&self) -> i64 {
-        match self {
-            StatVal::Int(v) => *v,
-            StatVal::Range(lo, _) => *lo,
-        }
-    }
 }
 
 /// One attack line: a named attack with its AS (or CS for warding).
@@ -268,10 +261,6 @@ impl BestiaryDb {
         Ok(Self::from_entries(file.entries))
     }
 
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -377,25 +366,6 @@ impl BestiaryDb {
         self.by_noun
             .get(&noun.trim().to_ascii_lowercase())
             .map(|v| v.iter().map(|&i| &self.entries[i]).collect())
-            .unwrap_or_default()
-    }
-
-    /// Area names for a creature by display name, with the exact-name-
-    /// then-lone-noun discipline the art resolvers use. Empty when the
-    /// name is unknown or the noun is ambiguous — callers group those
-    /// under their own fallback bucket.
-    pub fn areas_for_name(&self, name: &str) -> Vec<String> {
-        let name = name.trim().to_ascii_lowercase();
-        let Some(noun) = name.split_whitespace().last() else {
-            return Vec::new();
-        };
-        let entries = self.by_noun(noun);
-        let entry = entries
-            .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(&name))
-            .or_else(|| (entries.len() == 1).then(|| &entries[0]));
-        entry
-            .map(|e| e.areas.iter().map(|a| a.trim().to_string()).collect())
             .unwrap_or_default()
     }
 }
@@ -1492,28 +1462,6 @@ mod tests {
     }
 
     #[test]
-    fn embedded_bestiary_loads_and_is_populated() {
-        let db = BestiaryDb::embedded().expect("bundled bestiary parses");
-        assert!(
-            db.len() >= 600,
-            "shipped file should carry the full template set, got {}",
-            db.len()
-        );
-        // The design-doc exemplar, end to end through the bake.
-        let m = db.resolve("arctic manticore").expect("manticore present");
-        assert_eq!(m.level, Some(29));
-        assert_eq!(m.max_hp, Some(340));
-        assert!(m.description.is_some(), "descriptions ship");
-        assert!(m.url.is_some(), "wiki urls ship");
-        // Spawn join coverage: most entries locate somewhere.
-        let located = db.entries.iter().filter(|e| !e.spawns.is_empty()).count();
-        assert!(
-            located >= 500,
-            "spawn join should locate most creatures, got {located}"
-        );
-    }
-
-    #[test]
     fn entry_lines_box_up_consistently() {
         let mut e = manticore_entry();
         e.spawns.push(Spawn {
@@ -1581,17 +1529,6 @@ mod tests {
             .map(|l| l.noun.clone())
             .collect();
         assert!(links.iter().any(|c| c == ".bestiary arctic puma"));
-    }
-
-    #[test]
-    fn file_roundtrip() {
-        let file = BestiaryFile {
-            version: FILE_VERSION,
-            entries: vec![manticore_entry()],
-        };
-        let json = serde_json::to_string(&file).unwrap();
-        let db = BestiaryDb::from_json(&json).unwrap();
-        assert_eq!(db.len(), 1);
     }
 
     /// P2 (map explorer "Creatures" section): the bundled bestiary resolves

@@ -57,7 +57,8 @@ pub struct SceneRoom {
     /// Service tags this room carries (intersection of the room's mapdb
     /// tags with [`crate::core::mapdb::SERVICE_TAGS`]) — marker material.
     #[serde(default)]
-    pub service_tags: Vec<String>,}
+    pub service_tags: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SceneEdgeKind {
@@ -270,8 +271,7 @@ pub fn build_scene(
                     .cloned()
                     .unwrap_or_default(),
                 node: supernode
-                    || room
-                        .is_some_and(|r| r.tags.iter().any(|t| t.eq_ignore_ascii_case("node"))),
+                    || room.is_some_and(|r| r.tags.iter().any(|t| t.eq_ignore_ascii_case("node"))),
                 supernode,
                 terrain: room.and_then(|r| r.terrain.clone()),
                 service_tags: room
@@ -282,7 +282,8 @@ pub fn build_scene(
                             .cloned()
                             .collect()
                     })
-                    .unwrap_or_default(),            };
+                    .unwrap_or_default(),
+            };
             let target = match sheet {
                 Sheet::Outdoor => &mut scene.outdoor,
                 Sheet::Interiors => &mut scene.interiors,
@@ -531,108 +532,6 @@ fn push_edge(scene: &mut MapScene, sheet: Sheet, edge: SceneEdge) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A Dash override restyles the drawn edge as a dashed connector but
-    /// leaves every room exactly where the solver put it — the whole point,
-    /// after `Connector` proved too blunt (it re-lays-out the zone).
-    #[test]
-    fn dash_override_restyles_without_moving_rooms() {
-        let mk = |id: u32, uid: i64, wayto: &[(u32, &str)]| crate::core::mapdb::Room {
-            id,
-            uid: vec![uid],
-            location: Some("Test".into()),
-            title: vec![format!("[Room {id}]")],
-            description: Vec::new(),
-            wayto: wayto.iter().map(|&(t, c)| (t, c.to_string())).collect(),
-            timeto: Default::default(),
-            dirto: Default::default(),
-            tags: Vec::new(),
-            paths: "Obvious paths: north, south".into(),
-            climate: None,
-            terrain: None,
-            image: None,
-            image_coords: None,
-        };
-        let mut rooms = vec![
-            mk(1, 9_000_001, &[(2, "north")]),
-            mk(2, 9_000_002, &[(1, "south")]),
-        ];
-        let layout = super::super::generate_layout(&mut rooms);
-        let lookup = RoomTable::new(&rooms);
-
-        let plain = build_scene("Test", &layout, &lookup, &[]);
-        let dashed = build_scene(
-            "Test",
-            &layout,
-            &lookup,
-            &[EdgeOverride {
-                a: 9_000_001,
-                b: 9_000_002,
-                action: EdgeAction::Dash,
-            }],
-        );
-
-        assert_eq!(plain.outdoor.edges.len(), 1);
-        assert_eq!(plain.outdoor.edges[0].kind, SceneEdgeKind::Directional);
-        assert_eq!(dashed.outdoor.edges.len(), 1);
-        assert_eq!(
-            dashed.outdoor.edges[0].kind,
-            SceneEdgeKind::ForcedDash,
-            "a user-forced dash is distinct so the auto-dot rule can't restyle it"
-        );
-        // Identical geometry: same cells for the edge and every room.
-        assert_eq!(plain.outdoor.edges[0].a, dashed.outdoor.edges[0].a);
-        assert_eq!(plain.outdoor.edges[0].b, dashed.outdoor.edges[0].b);
-        for (p, d) in plain.outdoor.rooms.iter().zip(&dashed.outdoor.rooms) {
-            assert_eq!((p.id, p.cell), (d.id, d.cell));
-        }
-    }
-
-    /// A Dots override renders as a dot pair with untouched geometry, and —
-    /// unlike plain connectors — survives the connector length cap: a link
-    /// too long to draw as a line becomes visible again as dots.
-    #[test]
-    fn dots_override_restyles_and_ignores_length_cap() {
-        let mk = |id: u32, uid: i64, wayto: &[(u32, &str)]| crate::core::mapdb::Room {
-            id,
-            uid: vec![uid],
-            location: Some("Test".into()),
-            title: vec![format!("[Room {id}]")],
-            description: Vec::new(),
-            wayto: wayto.iter().map(|&(t, c)| (t, c.to_string())).collect(),
-            timeto: Default::default(),
-            dirto: Default::default(),
-            tags: Vec::new(),
-            paths: "Obvious paths: north, south".into(),
-            climate: None,
-            terrain: None,
-            image: None,
-            image_coords: None,
-        };
-        let mut rooms = vec![
-            mk(1, 9_000_001, &[(2, "north")]),
-            mk(2, 9_000_002, &[(1, "south")]),
-        ];
-        let layout = super::super::generate_layout(&mut rooms);
-        let lookup = RoomTable::new(&rooms);
-        let dotted = build_scene(
-            "Test",
-            &layout,
-            &lookup,
-            &[EdgeOverride {
-                a: 9_000_001,
-                b: 9_000_002,
-                action: EdgeAction::Dots,
-            }],
-        );
-        assert_eq!(dotted.outdoor.edges.len(), 1);
-        assert_eq!(dotted.outdoor.edges[0].kind, SceneEdgeKind::DotPair);
-        // Geometry untouched (same guarantee Dash makes).
-        let plain = build_scene("Test", &layout, &lookup, &[]);
-        for (p, d) in plain.outdoor.rooms.iter().zip(&dotted.outdoor.rooms) {
-            assert_eq!((p.id, p.cell), (d.id, d.cell));
-        }
-    }
 
     #[test]
     fn connector_labels() {

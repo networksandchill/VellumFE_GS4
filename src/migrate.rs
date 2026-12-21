@@ -11,7 +11,7 @@ use regex::Regex;
 use serde::Deserialize;
 use toml::Value;
 
-use crate::config::{BorderSides, Config, Layout, TabbedTextTab, WindowBase, WindowDef};
+use crate::config::{BorderSides, Layout, TabbedTextTab, WindowBase, WindowDef};
 
 /// Options for layout migration
 pub struct MigrateOptions {
@@ -105,10 +105,6 @@ pub struct MigrationResult {
 /// Info about a migrated file
 #[derive(Debug)]
 pub struct MigratedFile {
-    pub source: PathBuf,
-    pub destination: PathBuf,
-    pub windows_converted: usize,
-    pub windows_skipped: usize,
 }
 
 /// Check if a file is already in the current VellumFE layout format.
@@ -206,10 +202,6 @@ fn process_file(path: &Path, out_dir: &Path, dry_run: bool, verbose: bool) -> Re
     }
 
     Ok(MigratedFile {
-        source: path.to_path_buf(),
-        destination: out_path,
-        windows_converted: out_layout.windows.len(),
-        windows_skipped,
     })
 }
 

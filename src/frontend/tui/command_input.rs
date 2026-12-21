@@ -234,10 +234,6 @@ impl CommandInput {
         self.model.move_cursor_word_right(extend);
     }
 
-    pub fn delete_word(&mut self) {
-        self.model.delete_word_forward();
-    }
-
     pub fn delete_forward(&mut self) {
         self.model.delete_forward();
     }

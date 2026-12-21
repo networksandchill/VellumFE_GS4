@@ -26,8 +26,6 @@ use crate::data::skill_trainer::{GoalProfile, SkillGoals, SkillRow};
 pub enum TrainerEvent {
     /// Page fetched and parsed (initial load or post-Apply refresh).
     Loaded(Box<SkillGoals>),
-    /// Apply POST accepted; carries the re-parsed response page.
-    Applied(Box<SkillGoals>),
     /// Goals saved and pushed to the game (the confirmation page reported
     /// SUCCESS and the delivery iframe was fetched). No trainer form to
     /// re-parse — the caller re-fetches for fresh committed numbers.
@@ -80,10 +78,6 @@ impl SkillTrainerWorker {
         }
     }
 
-    pub fn busy(&self) -> bool {
-        self.busy
-    }
-
     /// Drain finished events. Clears `busy` when anything arrives.
     pub fn poll(&mut self) -> Vec<TrainerEvent> {
         let events: Vec<_> = self.rx.try_iter().collect();
@@ -97,9 +91,9 @@ impl SkillTrainerWorker {
     /// skill manager page it redirects to.
     pub fn fetch(&mut self, url: &str) {
         if self.busy {
-            let _ = self
-                .tx
-                .send(TrainerEvent::Failed("trainer request already in flight".into()));
+            let _ = self.tx.send(TrainerEvent::Failed(
+                "trainer request already in flight".into(),
+            ));
             return;
         }
         self.busy = true;
@@ -123,9 +117,9 @@ impl SkillTrainerWorker {
     /// page, overriding the goal-carrying fields with current values.
     pub fn submit(&mut self, goals: &SkillGoals) {
         if self.busy {
-            let _ = self
-                .tx
-                .send(TrainerEvent::Failed("trainer request already in flight".into()));
+            let _ = self.tx.send(TrainerEvent::Failed(
+                "trainer request already in flight".into(),
+            ));
             return;
         }
         self.busy = true;
@@ -237,9 +231,10 @@ fn finish_submit(agent: &ureq::Agent, body: &str, final_url: &str) -> TrainerEve
     let game_unavailable = lower.contains("game is unavailable");
 
     // Pull the delivery iframe and load it on the same session.
-    let iframe = Regex::new(r#"(?is)<iframe[^>]*\bsrc\s*=\s*["']([^"']*sendskillstogame[^"']*)["']"#)
-        .ok()
-        .and_then(|re| re.captures(body).map(|c| c[1].to_string()));
+    let iframe =
+        Regex::new(r#"(?is)<iframe[^>]*\bsrc\s*=\s*["']([^"']*sendskillstogame[^"']*)["']"#)
+            .ok()
+            .and_then(|re| re.captures(body).map(|c| c[1].to_string()));
 
     let mut delivered = false;
     if let Some(src) = &iframe {
@@ -293,9 +288,11 @@ fn fetch_and_parse(agent: &ureq::Agent, url: &str) -> Result<SkillGoals, String>
         .into_string()
         .map_err(|e| format!("reading skill manager page: {e}"))?;
     if final_url.contains("loader.asp") {
-        return Err("still on loader.asp — the play.net session didn't redirect; \
+        return Err(
+            "still on loader.asp — the play.net session didn't redirect; \
                     send GOALS again for a fresh link"
-            .into());
+                .into(),
+        );
     }
     // A consumed or expired one-time link bounces to the play.net home
     // page instead of the trainer (verified live).
@@ -339,7 +336,10 @@ pub fn build_submit_fields(goals: &SkillGoals) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::with_capacity(goals.hidden_fields.len() + 8);
     let mut seen: std::collections::BTreeSet<String> = Default::default();
     for (name, value) in &goals.hidden_fields {
-        let v = overrides.get(name).cloned().unwrap_or_else(|| value.clone());
+        let v = overrides
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| value.clone());
         seen.insert(name.clone());
         out.push((name.clone(), v));
     }
@@ -473,11 +473,12 @@ pub fn parse_page(html: &str, page_url: &str) -> Result<SkillGoals, String> {
         return Err("page has no `bflat` hidden input — not the skill manager?".into());
     }
 
-    let form_action = Regex::new(r#"(?is)<form[^>]*name\s*=\s*["']form1["'][^>]*action\s*=\s*["']([^"']+)["']"#)
-        .unwrap()
-        .captures(html)
-        .map(|c| c[1].to_string())
-        .unwrap_or_else(|| "updateskillgoals.asp".into());
+    let form_action =
+        Regex::new(r#"(?is)<form[^>]*name\s*=\s*["']form1["'][^>]*action\s*=\s*["']([^"']+)["']"#)
+            .unwrap()
+            .captures(html)
+            .map(|c| c[1].to_string())
+            .unwrap_or_else(|| "updateskillgoals.asp".into());
 
     // Display rows: walk section headers and skilldesc anchors in document
     // order. Spell-circle anchors (181..183) get their circle name; the
@@ -512,7 +513,11 @@ pub fn parse_page(html: &str, page_url: &str) -> Result<SkillGoals, String> {
             }
             _ => collapse_ws(cap.get(3).map(|m| m.as_str()).unwrap_or_default()),
         };
-        rows.push(SkillRow { id, name, section: section.clone() });
+        rows.push(SkillRow {
+            id,
+            name,
+            section: section.clone(),
+        });
     }
     if rows.is_empty() {
         return Err("no skill rows found on page".into());
@@ -660,7 +665,10 @@ mod tests {
         assert_eq!(g.phy_tp, 2817);
         assert_eq!(g.phy_conv, 888);
         assert_eq!(g.form_action, "updateskillgoals.asp");
-        assert!(g.hidden_fields.iter().any(|(n, v)| n == "bflat" && !v.is_empty()));
+        assert!(g
+            .hidden_fields
+            .iter()
+            .any(|(n, v)| n == "bflat" && !v.is_empty()));
         assert!(g.hidden_fields.iter().any(|(n, _)| n == "gscharacter"));
     }
 
@@ -686,12 +694,7 @@ mod tests {
         let mut g = parse_page(PAGE, URL).unwrap();
         g.goals[0] = 150;
         let fields = build_submit_fields(&g);
-        let get = |n: &str| {
-            fields
-                .iter()
-                .find(|(k, _)| k == n)
-                .map(|(_, v)| v.as_str())
-        };
+        let get = |n: &str| fields.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
         assert_eq!(get("skill0"), Some("150"));
         assert_eq!(get("skill1"), Some("202"));
         assert_eq!(get("bflat"), Some("d4234c916c58ced177031be16b43c835"));
@@ -705,7 +708,10 @@ mod tests {
     #[test]
     fn resolve_url_handles_relative_and_rooted_actions() {
         assert_eq!(
-            resolve_url("https://www.play.net/gs4/play/cm/skills.asp", "updateskillgoals.asp"),
+            resolve_url(
+                "https://www.play.net/gs4/play/cm/skills.asp",
+                "updateskillgoals.asp"
+            ),
             "https://www.play.net/gs4/play/cm/updateskillgoals.asp"
         );
         assert_eq!(

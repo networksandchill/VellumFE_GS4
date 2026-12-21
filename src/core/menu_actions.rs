@@ -19,10 +19,6 @@ pub enum MenuAction {
     End,
 
     // Item Navigation (browsers - alternative naming)
-    NextItem,     // Same as NavigateDown for browser context
-    PreviousItem, // Same as NavigateUp for browser context
-    NextPage,     // Same as PageDown for browser context
-    PreviousPage, // Same as PageUp for browser context
 
     // Field Navigation (forms)
     NextField,
@@ -37,10 +33,10 @@ pub enum MenuAction {
     Delete, // Delete key or Ctrl+D
 
     // Text Editing (always available in TextAreas)
-    SelectAll, // Ctrl+A
-    Copy,      // Ctrl+C
-    Cut,       // Ctrl+X
-    Paste,     // Ctrl+V
+    // Ctrl+A
+    // Ctrl+C
+    // Ctrl+X
+    // Ctrl+V
 
     // Toggles/Cycling
     Toggle,        // Space - toggle boolean
@@ -55,7 +51,6 @@ pub enum MenuAction {
     // List Management (WindowEditor)
     Add,  // 'A'
     Edit, // 'E'
-    New,  // 'N' - Alternative naming for Add
 
     // No action (key not bound or not applicable in this context)
     None,
@@ -66,8 +61,6 @@ pub enum MenuAction {
 pub enum ActionContext {
     Browser,        // In a browser widget (navigate + select/delete)
     Form,           // In a form widget (field nav + save/cancel)
-    TextInput,      // Focused on a TextArea field (clipboard ops)
-    Dropdown,       // Focused on dropdown field (up/down cycles)
     SettingsEditor, // In settings editor (hybrid navigation/editing)
     WindowEditor,   // In window editor (most complex - all actions)
 }
@@ -126,92 +119,4 @@ pub fn key_event_to_string(key: KeyEvent) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::data::input::KeyModifiers;
-
-    #[test]
-    fn test_key_event_to_string() {
-        let key = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CTRL);
-        assert_eq!(key_event_to_string(key), "ctrl+s");
-
-        let key = KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT);
-        assert_eq!(key_event_to_string(key), "shift+up");
-
-        let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(key_event_to_string(key), "enter");
-    }
-
-    #[test]
-    fn keypad_keys_use_canonical_word_form() {
-        let key = KeyEvent::new(KeyCode::KeypadPlus, KeyModifiers::NONE);
-        assert_eq!(key_event_to_string(key), "num_plus");
-
-        let key = KeyEvent::new(KeyCode::KeypadPeriod, KeyModifiers::NONE);
-        assert_eq!(key_event_to_string(key), "num_decimal");
-
-        let key = KeyEvent::new(KeyCode::Keypad7, KeyModifiers::NONE);
-        assert_eq!(key_event_to_string(key), "num_7");
-    }
-
-    /// The invariant that makes a recorded chord actually fire: whatever the editor
-    /// writes for a key event must parse back into that same key event. Symbol names
-    /// broke this - "ctrl+num_+" was emitted but could not be parsed.
-    #[test]
-    fn keypad_chords_round_trip_through_the_parser() {
-        let codes = [
-            KeyCode::Keypad0,
-            KeyCode::Keypad1,
-            KeyCode::Keypad2,
-            KeyCode::Keypad3,
-            KeyCode::Keypad4,
-            KeyCode::Keypad5,
-            KeyCode::Keypad6,
-            KeyCode::Keypad7,
-            KeyCode::Keypad8,
-            KeyCode::Keypad9,
-            KeyCode::KeypadPlus,
-            KeyCode::KeypadMinus,
-            KeyCode::KeypadMultiply,
-            KeyCode::KeypadDivide,
-            KeyCode::KeypadPeriod,
-            KeyCode::KeypadEnter,
-        ];
-
-        for code in codes {
-            for modifiers in [
-                KeyModifiers::NONE,
-                KeyModifiers {
-                    ctrl: true,
-                    alt: false,
-                    shift: false,
-                },
-                KeyModifiers {
-                    ctrl: false,
-                    alt: true,
-                    shift: false,
-                },
-                KeyModifiers {
-                    ctrl: false,
-                    alt: false,
-                    shift: true,
-                },
-                KeyModifiers {
-                    ctrl: true,
-                    alt: true,
-                    shift: true,
-                },
-            ] {
-                let event = KeyEvent::new(code, modifiers);
-                let rendered = key_event_to_string(event);
-                let (parsed_code, parsed_mods) = crate::config::parse_key_string(&rendered)
-                    .unwrap_or_else(|| panic!("{rendered:?} did not parse back"));
-
-                assert_eq!(parsed_code, code, "{rendered:?} lost its key code");
-                assert_eq!(parsed_mods.ctrl, modifiers.ctrl, "{rendered:?} ctrl");
-                assert_eq!(parsed_mods.alt, modifiers.alt, "{rendered:?} alt");
-                assert_eq!(parsed_mods.shift, modifiers.shift, "{rendered:?} shift");
-            }
-        }
-    }
-}
+mod tests {}

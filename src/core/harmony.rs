@@ -241,45 +241,36 @@ pub struct Role {
     anchor_hue: f64,
     dl: f64,
     dc: f64,
-    pub description: &'static str,
 }
 
-const fn free(
-    name: &'static str,
-    slot: usize,
-    dl: f64,
-    dc: f64,
-    description: &'static str,
-) -> Role {
+const fn free(name: &'static str, slot: usize, dl: f64, dc: f64) -> Role {
     Role {
         name,
         scheme_slot: Some(slot),
         anchor_hue: 0.0,
         dl,
         dc,
-        description,
     }
 }
 
 /// The game-text preset roles, matching `[presets.*]` keys in colors.toml.
 pub const ROLES: [Role; 11] = [
-    free("links", 0, 0.00, 0.00, "clickable nouns and exits"),
-    free("commands", 0, 0.06, -0.02, "command links"),
-    free("speech", 1, 0.04, 0.00, "says / asks / exclaims"),
-    free("whisper", 1, -0.08, -0.03, "whispers"),
-    free("thought", 2, 0.06, 0.00, "thought and ESP channels"),
-    free("familiar", 2, -0.10, -0.04, "familiar window"),
-    free("monsterbold", 3, 0.02, 0.02, "creature names"),
-    free("roomName", 4, -0.04, -0.06, "room title"),
-    free("percWindow", 4, 0.08, 0.00, "perception window"),
-    free("voln", 5, -0.02, 0.00, "Voln society"),
+    free("links", 0, 0.00, 0.00),       // clickable nouns and exits
+    free("commands", 0, 0.06, -0.02),   // command links
+    free("speech", 1, 0.04, 0.00),      // says / asks / exclaims
+    free("whisper", 1, -0.08, -0.03),   // whispers
+    free("thought", 2, 0.06, 0.00),     // thought and ESP channels
+    free("familiar", 2, -0.10, -0.04),  // familiar window
+    free("monsterbold", 3, 0.02, 0.02), // creature names
+    free("roomName", 4, -0.04, -0.06),  // room title
+    free("percWindow", 4, 0.08, 0.00),  // perception window
+    free("voln", 5, -0.02, 0.00),       // Voln society
     Role {
         name: "target_indicator",
         scheme_slot: None,
         anchor_hue: ALARM_HUE,
         dl: 0.0,
         dc: 0.0,
-        description: "current target - held warm on purpose",
     },
 ];
 
@@ -546,29 +537,6 @@ pub fn generate(params: &HarmonyParams) -> HarmonyResult {
     }
 }
 
-/// For the click-a-swatch explorer: hold the role's lightness/chroma target
-/// but rotate the hue by noticeable steps around the wheel, so the user
-/// chooses between genuinely different hues rather than shades of one.
-pub fn hue_variants(role_name: &str, params: &HarmonyParams) -> Vec<String> {
-    let Some(role) = ROLES.iter().find(|r| r.name == role_name) else {
-        return Vec::new();
-    };
-    let seed = hex_to_lch(&params.seed).unwrap_or([0.7, 0.12, 250.0]);
-    let base_h = hue_for(role, params, seed[2]);
-    let l = (seed[0] + role.dl).clamp(0.30, 0.92);
-    let c = (seed[1] + role.dc).clamp(0.03, 0.30);
-    let mut out = Vec::new();
-    for d in [
-        0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 140.0, 180.0, 220.0,
-    ] {
-        let hex = lift_to_contrast(l, c, (base_h + d).rem_euclid(360.0), params);
-        if !out.contains(&hex) {
-            out.push(hex);
-        }
-    }
-    out
-}
-
 // ─── Seed swatch filtering ──────────────────────────────────────────────────
 
 /// Curate raw theme colors into seed candidates: drop near-grays and colors
@@ -833,20 +801,6 @@ mod tests {
                 result.room_bg
             );
         }
-    }
-
-    #[test]
-    fn hue_variants_are_distinct_and_readable() {
-        let p = params();
-        let variants = hue_variants("speech", &p);
-        assert!(variants.len() >= 5, "want a real choice: {variants:?}");
-        for v in &variants {
-            assert!(
-                wcag_contrast(v, &p.background) >= p.min_contrast - 0.35,
-                "variant {v} unreadable"
-            );
-        }
-        assert!(hue_variants("no_such_role", &p).is_empty());
     }
 
     #[test]

@@ -289,7 +289,11 @@ fn solve_axis(design: i32, term: i32, spans: &[Span], collapse: bool) -> Option<
     }
 
     // Anything the store already had past its design size stays past it.
-    let target = if collapse { term } else { term + (extent - design) };
+    let target = if collapse {
+        term
+    } else {
+        term + (extent - design)
+    };
     let fixed_total: i32 = (0..n).filter(|&k| fixed[k]).map(|k| base[k]).sum();
     let flex_base: i64 = (0..n).filter(|&k| !fixed[k]).map(|k| base[k] as i64).sum();
     let flex_target = target - fixed_total;
@@ -440,12 +444,6 @@ fn attached_rect(win: &Win, host: &Win, host_now: Rect, term: (u16, u16)) -> Rec
     clamp_rect(hx + (win.x - host.x), hy + (win.y - host.y), w, h, term)
 }
 
-/// Resolve the store to display rects for a `term`-sized terminal, with no
-/// size thresholds (the layout is only reduced when it cannot fit). Pure.
-pub fn resolve_layout(store: &Layout, term: (u16, u16)) -> Resolved {
-    resolve_layout_with(store, term, Thresholds::default())
-}
-
 /// Windows kept in narrow mode: story, command line, room, hands, vitals.
 fn kept_when_narrow(win: &Win) -> bool {
     win.name == "main"
@@ -534,7 +532,9 @@ pub fn resolve_layout_with(store: &Layout, term: (u16, u16), limits: Thresholds)
         let kept: Vec<&Win> = wins
             .iter()
             .filter(|w| match host_of.get(&w.name) {
-                Some(host) => by_name.get(host.as_str()).is_some_and(|h| kept_when_narrow(h)),
+                Some(host) => by_name
+                    .get(host.as_str())
+                    .is_some_and(|h| kept_when_narrow(h)),
                 None => kept_when_narrow(w),
             })
             .collect();
@@ -658,7 +658,10 @@ fn resolve_essentials(
     let cmd_h = cmd.map(|c| c.h.min((th - 1).max(1))).unwrap_or(0);
     let mut rects: Vec<(String, Rect)> = Vec::new();
     let mut kept: HashSet<&str> = HashSet::new();
-    rects.push((main.name.clone(), clamp_rect(0, 0, tw, (th - cmd_h).max(1), term)));
+    rects.push((
+        main.name.clone(),
+        clamp_rect(0, 0, tw, (th - cmd_h).max(1), term),
+    ));
     kept.insert(main.name.as_str());
     if let Some(cmd) = cmd {
         if cmd.name != main.name {
@@ -823,7 +826,12 @@ impl AppCore {
     /// geometry as currently shown on screen (which differs from the stored
     /// cells when the terminal is not at the layout's design size).
     pub fn def_for_editing(&self, name: &str) -> Option<WindowDef> {
-        let mut def = self.layout.windows.iter().find(|w| w.name() == name)?.clone();
+        let mut def = self
+            .layout
+            .windows
+            .iter()
+            .find(|w| w.name() == name)?
+            .clone();
         if self.display.size.is_some() && self.display.mode == DisplayMode::Normal {
             if let Some(&(x, y, w, h)) = self.display.rects.get(name) {
                 let p = &mut def.base_mut().placement;

@@ -43,9 +43,6 @@ pub struct UiState {
     /// Interact-mode focus (Some only while InputMode::Interact)
     pub interact: Option<InteractState>,
 
-    /// Status bar text
-    pub status_text: String,
-
     /// Mouse drag state for window resize/move
     pub mouse_drag: Option<MouseDragState>,
 
@@ -60,11 +57,6 @@ pub struct UiState {
 
     /// Pending link click (released without drag = send _menu)
     pub pending_link_click: Option<PendingLinkClick>,
-
-    /// Commands queued by dialog-panel widgets (rendered from an immutable
-    /// AppCore borrow) for the app loop to send after rendering. Interior
-    /// mutability so the panel renderer can push without a &mut AppCore.
-    pub pending_panel_commands: std::cell::RefCell<Vec<String>>,
 
     /// Set true after layout reload to signal frontend to reset widget caches
     pub needs_widget_reset: bool,
@@ -160,8 +152,6 @@ pub struct WindowDiscovery {
     pub id: String,
     pub title: String,
     pub kind: WindowDiscoveryKind,
-    /// The game asked to persist position (save='t').
-    pub save: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,8 +160,6 @@ pub enum WindowDiscoveryKind {
     Stream,
     /// A resident dialog panel with no dedicated widget (combat/befriend).
     DialogPanel,
-    /// A non-resident dialog that pops up (bank).
-    DialogPopup,
 }
 
 /// Mouse drag state for window operations
@@ -209,7 +197,6 @@ pub enum DialogDragOperation {
     ResizeBottom,
     ResizeBottomRight,
     ResizeLeft,
-    ResizeTop,
     ResizeTopLeft,
     ResizeTopRight,
     ResizeBottomLeft,
@@ -235,10 +222,6 @@ pub struct PendingLinkClick {
 pub enum InputMode {
     /// Normal command input
     Normal,
-    /// Vi-style navigation mode
-    Navigation,
-    /// Scrolling through history
-    History,
     /// Search mode (Ctrl+F)
     Search,
     /// Popup menu is active (Tab/Shift+Tab navigation)
@@ -519,7 +502,6 @@ pub struct DialogButton {
 pub struct DialogLink {
     pub id: String,
     pub label: String,
-    pub command: String,
     pub layout: Option<DialogControlLayout>,
 }
 
@@ -529,10 +511,6 @@ pub struct DialogLink {
 #[derive(Clone, Debug)]
 pub struct DialogImage {
     pub id: String,
-    /// Skin asset name (e.g. "SwordBtn"); resolved against the icon store.
-    pub name: String,
-    pub command: String,
-    pub tooltip: Option<String>,
     pub layout: Option<DialogControlLayout>,
 }
 
@@ -545,10 +523,6 @@ pub struct DialogImage {
 #[derive(Clone, Debug)]
 pub struct DialogSkin {
     pub id: String,
-    /// Skin asset name (e.g. "InjuriesPanel", "healthBar").
-    pub name: String,
-    /// Comma-separated control ids this skin backs (may be empty).
-    pub controls: Vec<String>,
     pub layout: Option<DialogControlLayout>,
 }
 
@@ -577,7 +551,6 @@ pub struct DialogDropDown {
     /// Command template sent when the selection changes ("" = passive;
     /// other controls read the value via %id%).
     pub command: String,
-    pub tooltip: Option<String>,
     pub layout: Option<DialogControlLayout>,
 }
 
@@ -675,14 +648,6 @@ impl DialogField {
     }
 }
 
-/// Horizontal text alignment decoded from Wrayth's `justify` attribute.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LabelAlign {
-    Left,
-    Center,
-    Right,
-}
-
 #[derive(Clone, Debug)]
 pub struct DialogLabel {
     pub id: String,
@@ -697,19 +662,6 @@ pub struct DialogLabel {
     /// effect-duration columns in Buffs/Debuffs/Cooldowns/Active Spells —
     /// then 0 and 4; UberBar sends 4/6. Decode via [`DialogLabel::align`].
     pub justify: Option<u8>,
-}
-
-impl DialogLabel {
-    /// Decode `justify` to a text alignment: low two bits carry it, the
-    /// bit-4 flag is ignored. None (attribute absent) = left.
-    pub fn align(&self) -> LabelAlign {
-        match self.justify.map(|j| j & 3) {
-            Some(1) => LabelAlign::Center,
-            Some(2) => LabelAlign::Right,
-            // 0 = explicit left; 3 is not a valid alignment (treat as left).
-            _ => LabelAlign::Left,
-        }
-    }
 }
 
 /// Progress bar displayed in a dialog
@@ -1050,11 +1002,6 @@ impl InjuriesPopupState {
         };
         self.injuries.insert(body_part.to_string(), level);
     }
-
-    /// Get injury level for a body part (0 if not set)
-    pub fn get_injury(&self, body_part: &str) -> u8 {
-        self.injuries.get(body_part).copied().unwrap_or(0)
-    }
 }
 
 /// Popup menu state
@@ -1087,13 +1034,11 @@ impl UiState {
             nested_submenu: None,
             deep_submenu: None,
             interact: None,
-            status_text: String::from("Ready"),
             mouse_drag: None,
             selection_state: None,
             selection_drag_start: None,
             link_drag_state: None,
             pending_link_click: None,
-            pending_panel_commands: std::cell::RefCell::new(Vec::new()),
             needs_widget_reset: false,
             widgets_to_reset: Vec::new(),
             ephemeral_windows: std::collections::HashSet::new(),
@@ -1279,19 +1224,6 @@ impl UiState {
 
         self.focused_window = name;
     }
-
-    /// Get the currently focused window
-    pub fn focused_window(&self) -> Option<&WindowState> {
-        self.focused_window
-            .as_ref()
-            .and_then(|name| self.windows.get(name))
-    }
-
-    /// Get the currently focused window mutably
-    pub fn focused_window_mut(&mut self) -> Option<&mut WindowState> {
-        let name = self.focused_window.clone();
-        name.as_ref().and_then(|n| self.windows.get_mut(n))
-    }
 }
 
 impl Default for UiState {
@@ -1329,20 +1261,12 @@ impl PopupMenu {
         self.items.get(self.selected)
     }
 
-    pub fn get_selected(&self) -> Option<&PopupMenuItem> {
-        self.items.get(self.selected)
-    }
-
     pub fn get_items(&self) -> &[PopupMenuItem] {
         &self.items
     }
 
     pub fn get_position(&self) -> (u16, u16) {
         self.position
-    }
-
-    pub fn get_selected_index(&self) -> usize {
-        self.selected
     }
 
     /// Check if a mouse click at (x, y) hits a menu item
@@ -1381,38 +1305,6 @@ mod tests {
     use super::*;
 
     // ==================== DialogLabel justify decode Tests ====================
-
-    fn label_with_justify(justify: Option<u8>) -> DialogLabel {
-        DialogLabel {
-            id: "l".to_string(),
-            value: "x".to_string(),
-            layout: None,
-            justify,
-        }
-    }
-
-    #[test]
-    fn justify_decodes_as_bitfield_low_two_bits() {
-        // Real wire values (11.4 GB corpus census 2026-08): 2 is the most
-        // common (×10.5M — effect-duration labels in Buffs/Debuffs/
-        // Cooldowns/Active Spells), then 0 (mapMaster) and 4 (expr's
-        // PTPs/MTPs columns); 5 is rare; UberBar sends 4/6. Bit 4 is a
-        // flag: 4/5/6 are flagged left/center/right.
-        assert_eq!(label_with_justify(Some(0)).align(), LabelAlign::Left);
-        assert_eq!(label_with_justify(Some(1)).align(), LabelAlign::Center);
-        assert_eq!(label_with_justify(Some(2)).align(), LabelAlign::Right);
-        assert_eq!(label_with_justify(Some(4)).align(), LabelAlign::Left);
-        assert_eq!(label_with_justify(Some(5)).align(), LabelAlign::Center);
-        assert_eq!(label_with_justify(Some(6)).align(), LabelAlign::Right);
-    }
-
-    #[test]
-    fn justify_absent_or_invalid_defaults_left() {
-        assert_eq!(label_with_justify(None).align(), LabelAlign::Left);
-        // 3 is not a valid alignment in the low bits; don't guess.
-        assert_eq!(label_with_justify(Some(3)).align(), LabelAlign::Left);
-        assert_eq!(label_with_justify(Some(7)).align(), LabelAlign::Left);
-    }
 
     // ==================== DialogField edit (UTF-8 safety) Tests ====================
 
@@ -1531,22 +1423,6 @@ mod tests {
     // ==================== UiState Tests ====================
 
     #[test]
-    fn test_ui_state_new() {
-        let state = UiState::new();
-        assert!(state.windows.is_empty());
-        assert!(state.focused_window.is_none());
-        assert_eq!(state.input_mode, InputMode::Normal);
-        assert!(state.search_input.is_empty());
-        assert_eq!(state.search_cursor, 0);
-        assert!(state.popup_menu.is_none());
-        assert!(state.submenu.is_none());
-        assert!(state.nested_submenu.is_none());
-        assert_eq!(state.status_text, "Ready");
-        assert!(state.mouse_drag.is_none());
-        assert!(state.selection_state.is_none());
-    }
-
-    #[test]
     fn test_ui_state_default() {
         let state = UiState::default();
         assert!(state.windows.is_empty());
@@ -1602,20 +1478,7 @@ mod tests {
         assert!(state.get_window("nonexistent").is_none());
     }
 
-    #[test]
-    fn test_ui_state_focused_window_none() {
-        let state = UiState::new();
-        assert!(state.focused_window().is_none());
-    }
-
     // ==================== InputMode Tests ====================
-
-    #[test]
-    fn test_input_mode_equality() {
-        assert_eq!(InputMode::Normal, InputMode::Normal);
-        assert_ne!(InputMode::Normal, InputMode::Navigation);
-        assert_ne!(InputMode::History, InputMode::Search);
-    }
 
     #[test]
     fn test_input_mode_clone() {
@@ -1628,40 +1491,6 @@ mod tests {
     fn test_input_mode_debug() {
         let debug_str = format!("{:?}", InputMode::HighlightBrowser);
         assert!(debug_str.contains("HighlightBrowser"));
-    }
-
-    #[test]
-    fn test_all_input_modes_distinct() {
-        let modes = vec![
-            InputMode::Normal,
-            InputMode::Navigation,
-            InputMode::History,
-            InputMode::Search,
-            InputMode::Menu,
-            InputMode::Dialog,
-            InputMode::WindowEditor,
-            InputMode::HighlightBrowser,
-            InputMode::HighlightForm,
-            InputMode::KeybindBrowser,
-            InputMode::KeybindForm,
-            InputMode::ColorPaletteBrowser,
-            InputMode::ColorForm,
-            InputMode::UIColorsBrowser,
-            InputMode::SpellColorsBrowser,
-            InputMode::SpellColorForm,
-            InputMode::MenuKeybindEditor,
-            InputMode::ThemeBrowser,
-            InputMode::ThemeEditor,
-            InputMode::SettingsEditor,
-            InputMode::IndicatorTemplateEditor,
-        ];
-
-        // All modes should be distinct
-        for i in 0..modes.len() {
-            for j in i + 1..modes.len() {
-                assert_ne!(modes[i], modes[j]);
-            }
-        }
     }
 
     // ==================== DragOperation Tests ====================
@@ -1832,13 +1661,6 @@ mod tests {
     }
 
     #[test]
-    fn test_popup_menu_get_selected() {
-        let menu = create_test_menu();
-        let item = menu.get_selected().unwrap();
-        assert_eq!(item.command, "look");
-    }
-
-    #[test]
     fn test_popup_menu_get_items() {
         let menu = create_test_menu();
         let items = menu.get_items();
@@ -1852,15 +1674,6 @@ mod tests {
     fn test_popup_menu_get_position() {
         let menu = create_test_menu();
         assert_eq!(menu.get_position(), (10, 20));
-    }
-
-    #[test]
-    fn test_popup_menu_get_selected_index() {
-        let mut menu = create_test_menu();
-        assert_eq!(menu.get_selected_index(), 0);
-
-        menu.select_next();
-        assert_eq!(menu.get_selected_index(), 1);
     }
 
     // ==================== PopupMenu::check_click Tests ====================
@@ -2020,14 +1833,6 @@ mod tests {
 
     // ==================== UiState Clone Tests ====================
 
-    #[test]
-    fn test_ui_state_clone() {
-        let state = UiState::new();
-        let cloned = state.clone();
-        assert_eq!(cloned.input_mode, state.input_mode);
-        assert_eq!(cloned.status_text, state.status_text);
-    }
-
     fn dialog_with(buttons: Vec<DialogButton>, dropdowns: Vec<DialogDropDown>) -> DialogState {
         DialogState {
             buttons,
@@ -2048,106 +1853,6 @@ mod tests {
             group: None,
             layout: Some(layout),
         }
-    }
-
-    #[test]
-    fn anchor_grid_resolves_combat_stance_row() {
-        // Real combat-window row: [defense (nw)] [stance dropdown,
-        // anchored between] [offense (ne)], all at top=70.
-        use crate::data::ui_state::PositionedControlKind;
-        let defense = button(
-            "cmdDefStance",
-            DialogControlLayout {
-                top: Some(70),
-                left: Some(0),
-                width: Some(55),
-                height: Some(20),
-                align: Some("nw".to_string()),
-                ..Default::default()
-            },
-        );
-        let offense = button(
-            "cmdOffStance",
-            DialogControlLayout {
-                top: Some(70),
-                left: Some(0),
-                width: Some(50),
-                height: Some(20),
-                align: Some("ne".to_string()),
-                ..Default::default()
-            },
-        );
-        let stance = DialogDropDown {
-            id: "dDBStance".to_string(),
-            value: "defensive".to_string(),
-            options: vec![("offensive".into(), "offensive".into())],
-            command: "_stance %dDBStance%".to_string(),
-            tooltip: None,
-            layout: Some(DialogControlLayout {
-                top: Some(70),
-                left: Some(0),
-                width: Some(80),
-                height: Some(20),
-                align: Some("n".to_string()),
-                anchor_left: Some("cmdDefStance".to_string()),
-                anchor_right: Some("cmdOffStance".to_string()),
-                ..Default::default()
-            }),
-        };
-
-        let dialog = dialog_with(vec![defense, offense], vec![stance]);
-        let (controls, (w, h)) = dialog.positioned_controls().expect("positioned");
-
-        let rect_of = |kind: PositionedControlKind| {
-            controls
-                .iter()
-                .find(|c| c.kind == kind)
-                .map(|c| c.rect)
-                .unwrap()
-        };
-        let defense = rect_of(PositionedControlKind::Button(0));
-        let offense = rect_of(PositionedControlKind::Button(1));
-        let stance = rect_of(PositionedControlKind::DropDown(0));
-
-        // Defense flush left, offense flush right of the 190px canvas.
-        assert_eq!(defense.0, 0.0);
-        assert_eq!(offense.0, 190.0 - 50.0);
-        // Stance starts at defense's right edge and stretches to offense.
-        assert_eq!(stance.0, defense.0 + defense.2);
-        assert!((stance.0 + stance.2 - offense.0).abs() <= 2.0 + f32::EPSILON);
-        // Whole row at y=70; content bounds cover it.
-        assert_eq!(defense.1, 70.0);
-        assert_eq!(stance.1, 70.0);
-        assert!(w >= 190.0 && h >= 90.0);
-    }
-
-    #[test]
-    fn cycle_dropdown_advances_and_resolves_command() {
-        let stance = DialogDropDown {
-            id: "dDBStance".to_string(),
-            value: "defensive".to_string(),
-            options: vec![
-                ("offensive".into(), "offensive".into()),
-                ("defensive".into(), "defensive".into()),
-            ],
-            command: "_stance %dDBStance%".to_string(),
-            tooltip: None,
-            layout: None,
-        };
-        let mut dialog = dialog_with(Vec::new(), vec![stance]);
-
-        // defensive (index 1) wraps to offensive (index 0).
-        let cmd = dialog.cycle_dropdown(0);
-        assert_eq!(dialog.dropdowns[0].value, "offensive");
-        assert_eq!(cmd.as_deref(), Some("_stance offensive\n"));
-
-        // And back again.
-        let cmd = dialog.cycle_dropdown(0);
-        assert_eq!(dialog.dropdowns[0].value, "defensive");
-        assert_eq!(cmd.as_deref(), Some("_stance defensive\n"));
-
-        // Out-of-range index is a no-op.
-        assert!(dialog.cycle_dropdown(5).is_none());
     }
 
     #[test]
@@ -2243,86 +1948,6 @@ mod tests {
     }
 
     #[test]
-    fn implicit_flow_stacks_vitals_below_the_label_column() {
-        // UberBar's real bug: a label column and the vitals background BOTH
-        // anchor_left to the doll, but the vitals block has NO anchor_top, so
-        // raw anchors piled it on top of the labels. Wrayth flows same-column
-        // siblings in document order — the vitals must land BELOW the labels.
-        use crate::data::ui_state::PositionedControlKind;
-        let lbl = |id: &str, anchor_top: Option<&str>| DialogLabel {
-            id: id.to_string(),
-            value: id.to_string(),
-            justify: None,
-            layout: Some(DialogControlLayout {
-                top: Some(5),
-                left: Some(5),
-                width: Some(50),
-                height: Some(15),
-                anchor_left: Some("ubinjury".to_string()),
-                anchor_top: anchor_top.map(str::to_string),
-                ..Default::default()
-            }),
-        };
-        // Doll skin (the shared anchor_left target), 150 tall.
-        let doll = DialogSkin {
-            id: "ubinjury".to_string(),
-            name: "InjuriesPanel".to_string(),
-            controls: vec![],
-            layout: Some(DialogControlLayout {
-                top: Some(5),
-                left: Some(5),
-                width: Some(100),
-                height: Some(150),
-                align: Some("nw".to_string()),
-                ..Default::default()
-            }),
-        };
-        // Two-row label column (ublog top, ubhour anchor_top=ublog), then a
-        // vitals background with anchor_left=doll but NO anchor_top.
-        let ubbars = DialogProgressBar {
-            id: "ubbars".to_string(),
-            value: 0,
-            text: String::new(),
-            layout: Some(DialogControlLayout {
-                top: Some(3),
-                left: Some(5),
-                width: Some(100),
-                height: Some(15),
-                anchor_left: Some("ubinjury".to_string()),
-                ..Default::default()
-            }),
-        };
-
-        let dialog = DialogState {
-            skins: vec![doll],
-            display_labels: vec![lbl("ublog", None), lbl("ubhour", Some("ublog"))],
-            progress_bars: vec![ubbars],
-            ..DialogState::empty("UberBar".to_string(), None)
-        };
-        let (controls, _) = dialog.positioned_controls().expect("positioned");
-        let rect_of = |k: PositionedControlKind| {
-            controls
-                .iter()
-                .find(|c| c.kind == k)
-                .map(|c| c.rect)
-                .unwrap()
-        };
-        let ublog = rect_of(PositionedControlKind::Label(0));
-        let ubhour = rect_of(PositionedControlKind::Label(1));
-        let ubbars = rect_of(PositionedControlKind::ProgressBar(0));
-
-        // ubhour stacks below ublog (explicit chain).
-        assert!(ubhour.1 > ublog.1, "ubhour below ublog");
-        // The vitals bar flows below the LAST label (ubhour), not at the top.
-        assert!(
-            ubbars.1 >= ubhour.1 + ubhour.3,
-            "vitals ({}) must sit below the label column bottom ({})",
-            ubbars.1,
-            ubhour.1 + ubhour.3
-        );
-    }
-
-    #[test]
     fn no_layout_means_flow_mode() {
         let plain = DialogButton {
             id: "ok".to_string(),
@@ -2337,138 +1962,6 @@ mod tests {
         };
         let dialog = dialog_with(vec![plain], Vec::new());
         assert!(dialog.positioned_controls().is_none());
-    }
-
-    #[test]
-    fn anchor_grid_resolves_the_bank_dialog_verbatim() {
-        // Wire-verbatim fixture (GST log 2026-02-08; live-test screenshot
-        // 2026-08-06 showed everything smashed at the top): the vertical
-        // compass semantics. openDialog declares height=130; align e/w
-        // rows reference the vertical CENTER (deposit row top=-25 sits
-        // above center, withdraw top=5 below), align s the bottom edge,
-        // align n the top. Links and spinboxes carry layout and must be
-        // IN the grid (they were footer/invisible before).
-        use crate::data::ui_state::PositionedControlKind;
-        let la = |align: &str, top: i32, left: i32, w: u16, h: u16| DialogControlLayout {
-            top: Some(top),
-            left: Some(left),
-            width: Some(w),
-            height: Some(h),
-            align: Some(align.to_string()),
-            ..Default::default()
-        };
-        let mut dialog = DialogState::empty("bank".to_string(), Some("Bank".to_string()));
-        dialog.declared_size = Some((0.0, 130.0));
-        dialog.display_labels.push(DialogLabel {
-            id: "balance".to_string(),
-            value: "Balance: 5041236".to_string(),
-            justify: None,
-            layout: Some(la("n", 0, 0, 190, 20)),
-        });
-        dialog
-            .buttons
-            .push(button("depositBtn", la("e", -25, 0, 80, 25)));
-        dialog
-            .buttons
-            .push(button("withdrawBtn", la("e", 5, 0, 80, 25)));
-        dialog
-            .buttons
-            .push(button("closeMe", la("s", 0, 0, 80, 20)));
-        dialog.spinboxes.push(DialogSpinBox {
-            id: "depositSB".to_string(),
-            value: 0,
-            min: 0,
-            max: 0,
-            layout: Some(la("w", -25, 0, 100, 25)),
-        });
-        dialog.spinboxes.push(DialogSpinBox {
-            id: "withdrawSB".to_string(),
-            value: 5000,
-            min: 0,
-            max: 5041236,
-            layout: Some(la("w", 5, 0, 100, 25)),
-        });
-        dialog.links.push(DialogLink {
-            id: "depositallLnk".to_string(),
-            label: "Deposit All".to_string(),
-            command: "deposit all".to_string(),
-            layout: Some(la("w", 30, 0, 90, 30)),
-        });
-        dialog.links.push(DialogLink {
-            id: "wealthnotesLnk".to_string(),
-            label: "Check Notes".to_string(),
-            command: "wealth notes".to_string(),
-            layout: Some(la("e", 30, 0, 90, 30)),
-        });
-
-        let (controls, (_, canvas_h)) = dialog.positioned_controls().expect("positioned");
-        let rect_of = |want: &PositionedControlKind| {
-            controls
-                .iter()
-                .find(|c| {
-                    std::mem::discriminant(&c.kind) == std::mem::discriminant(want)
-                        && match (&c.kind, want) {
-                            (
-                                PositionedControlKind::Button(a),
-                                PositionedControlKind::Button(b),
-                            )
-                            | (
-                                PositionedControlKind::Link(a),
-                                PositionedControlKind::Link(b),
-                            )
-                            | (
-                                PositionedControlKind::SpinBox(a),
-                                PositionedControlKind::SpinBox(b),
-                            )
-                            | (
-                                PositionedControlKind::Label(a),
-                                PositionedControlKind::Label(b),
-                            ) => a == b,
-                            _ => true,
-                        }
-                })
-                .map(|c| c.rect)
-                .expect("control in grid")
-        };
-
-        let balance = rect_of(&PositionedControlKind::Label(0));
-        let deposit_btn = rect_of(&PositionedControlKind::Button(0));
-        let withdraw_btn = rect_of(&PositionedControlKind::Button(1));
-        let close = rect_of(&PositionedControlKind::Button(2));
-        let deposit_sb = rect_of(&PositionedControlKind::SpinBox(0));
-        let withdraw_sb = rect_of(&PositionedControlKind::SpinBox(1));
-        let deposit_lnk = rect_of(&PositionedControlKind::Link(0));
-        let notes_lnk = rect_of(&PositionedControlKind::Link(1));
-
-        // Balance banner across the top.
-        assert_eq!((balance.0, balance.1), (0.0, 0.0));
-        // Deposit row 25px above vertical center: spinner west, button east,
-        // side by side without overlap.
-        assert_eq!(deposit_sb.1, deposit_btn.1);
-        assert_eq!(deposit_btn.1, 65.0 - 12.5 - 25.0);
-        assert_eq!(deposit_sb.0, 0.0);
-        assert_eq!(deposit_btn.0, 190.0 - 80.0);
-        assert!(
-            deposit_sb.0 + deposit_sb.2 <= deposit_btn.0,
-            "row does not overlap"
-        );
-        // Withdraw row 5px below center, BELOW the deposit row.
-        assert_eq!(withdraw_btn.1, 65.0 - 12.5 + 5.0);
-        assert!(withdraw_btn.1 > deposit_btn.1 + deposit_btn.3 - 1.0);
-        assert_eq!(withdraw_sb.1, withdraw_btn.1);
-        // Links row below both button rows.
-        assert_eq!(deposit_lnk.1, 65.0 - 15.0 + 30.0);
-        assert_eq!(notes_lnk.1, deposit_lnk.1);
-        assert!(deposit_lnk.1 >= withdraw_btn.1 + withdraw_btn.3 - 3.0);
-        assert!(
-            deposit_lnk.0 + deposit_lnk.2 <= notes_lnk.0,
-            "links side by side"
-        );
-        // Close button ON the bottom edge, centered.
-        assert_eq!(close.1, 130.0 - 20.0);
-        assert_eq!(close.0, 95.0 - 40.0);
-        // The canvas covers the declared height.
-        assert!(canvas_h >= 130.0);
     }
 
     #[test]

@@ -194,62 +194,6 @@ impl AppCore {
         tracing::info!("Showed window '{}' - added to layout and UI state", name);
     }
 
-    /// Create any window definitions this layout lacks, from a saved layout's
-    /// captured defs. Used by the GUI `.loadlayout`: a named layout saved on
-    /// one character carries the full window definitions, so loading it into a
-    /// fresh profile (which only has the default windows) recreates the missing
-    /// windows before the arrangement is reconciled. Windows already present
-    /// are left untouched — their live content (buffered text, etc.) survives.
-    /// Returns the names actually created.
-    pub fn materialize_missing_windows(
-        &mut self,
-        defs: &[crate::config::WindowDef],
-        terminal_width: u16,
-        terminal_height: u16,
-    ) -> Vec<String> {
-        let mut created = Vec::new();
-        // Append-only union into the shared catalog. This is deliberately NOT
-        // `Layout::merge_loaded`: that hides every catalog window the loaded
-        // set doesn't name, which is the TUI's *selection* — a TUI
-        // `.loadlayout` owns it, a GUI checkpoint must never touch it (the
-        // GUI keeps its own selection in `hidden_tabs`). Defs already present
-        // are left untouched so live content survives.
-        for def in defs {
-            let name = def.name().to_string();
-            if self.ui_state.windows.contains_key(&name) {
-                continue;
-            }
-            // Keep the layout's def list authoritative so a later .savelayout
-            // (or autosave) re-persists the window; add_new_window only writes
-            // ui_state.
-            if !self.layout.windows.iter().any(|w| w.name() == name) {
-                self.layout.windows.push(def.clone());
-            }
-            self.add_new_window(def, terminal_width, terminal_height);
-            created.push(name);
-        }
-        if !created.is_empty() {
-            self.needs_render = true;
-        }
-        created
-    }
-
-    /// Process pending window additions from openDialog events.
-    /// Called by the frontend each frame with terminal dimensions.
-    /// Whether a layout window equivalent to `template_name` already exists,
-    /// regardless of its display name. Dialog-driven singleton widgets
-    /// (experience/stance/encum/minivitals/injuries/buffs/…) get placed by
-    /// the user under an auto-generated `custom-*` name, so a bare
-    /// `w.name() == template_name` check misses them and the game re-adds a
-    /// duplicate on every dialog re-send. Match on the template's WIDGET
-    /// TYPE instead — plus the distinguishing data field for the two types
-    /// that legitimately allow multiple instances (Progress `id`,
-    /// ActiveEffects `category`), so a Buffs window doesn't shadow Debuffs
-    /// and a stance bar doesn't shadow an unrelated progress bar.
-    pub(super) fn layout_has_equivalent_window(&self, template_name: &str) -> bool {
-        self.layout_equivalent_window_name(template_name).is_some()
-    }
-
     /// The NAME of an existing layout window equivalent to `template_name`
     /// (see layout_has_equivalent_window for the identity rules), or None.
     pub(super) fn layout_equivalent_window_name(&self, template_name: &str) -> Option<String> {
@@ -459,70 +403,6 @@ impl AppCore {
         true
     }
 
-    /// Deleted windows the user can restore, newest first, as
-    /// `(name, display_title)`: restore by the stable `name`, show the human
-    /// `title` (falling back to the name when no title was set).
-    pub fn deleted_windows_for_restore(&self) -> Vec<(String, String)> {
-        self.layout
-            .deleted_windows
-            .iter()
-            .rev()
-            .map(|w| {
-                let name = w.name().to_string();
-                let title = w
-                    .base()
-                    .title
-                    .clone()
-                    .filter(|t| !t.trim().is_empty())
-                    .unwrap_or_else(|| name.clone());
-                (name, title)
-            })
-            .collect()
-    }
-
-    /// Just the internal names of restorable deleted windows, newest first.
-    /// (Kept for tests / callers that only need the key.)
-    pub fn deleted_window_names(&self) -> Vec<String> {
-        self.layout
-            .deleted_windows
-            .iter()
-            .rev()
-            .map(|w| w.name().to_string())
-            .collect()
-    }
-
-    /// Restore a previously deleted window by name: move its def out of the
-    /// stash and back into the layout (Shown), then materialize the live
-    /// window. Returns true if it was restored. If a live window with the same
-    /// name now exists (the name was reused), the restore is refused so it
-    /// can't clobber the current window.
-    pub fn restore_deleted_window(&mut self, name: &str, width: u16, height: u16) -> bool {
-        if self.layout.windows.iter().any(|w| w.name() == name) {
-            self.add_system_message(&format!(
-                "Can't restore '{name}': a window with that name already exists."
-            ));
-            return false;
-        }
-        let Some(pos) = self
-            .layout
-            .deleted_windows
-            .iter()
-            .position(|w| w.name() == name)
-        else {
-            return false;
-        };
-        let mut def = self.layout.deleted_windows.remove(pos);
-        // A restored window comes back visible (Ephemeral would not persist).
-        def.base_mut().placement.visibility = crate::config::WindowVisibility::Shown;
-        self.layout.windows.push(def);
-        self.mark_layout_modified();
-        // Rebuild the live windows so the restored def gets a UI window.
-        self.init_windows(width, height);
-        self.schedule_layout_autosave();
-        self.add_system_message(&format!("Restored window '{name}'."));
-        true
-    }
-
     /// Create an ephemeral container window at screen center (or saved position if available)
     pub fn create_ephemeral_container_window(
         &mut self,
@@ -576,7 +456,6 @@ impl AppCore {
             };
 
         let window = WindowState {
-            name: window_name.clone(),
             widget_type: WidgetType::Container,
             content: WindowContent::Container {
                 container_title: container_title.to_string(),
@@ -589,8 +468,6 @@ impl AppCore {
             },
             visible: true,
             focused: false,
-            content_align: None,
-            ephemeral: true,
         };
 
         self.ui_state.set_window(window_name.clone(), window);
@@ -648,7 +525,6 @@ impl AppCore {
         };
 
         let window = WindowState {
-            name: window_name.clone(),
             widget_type: WidgetType::DialogPanel,
             content: WindowContent::DialogPanel {
                 dialog_id: dialog_id.to_string(),
@@ -661,8 +537,6 @@ impl AppCore {
             },
             visible: true,
             focused: false,
-            content_align: None,
-            ephemeral: true,
         };
         self.ui_state.set_window(window_name.clone(), window);
         self.ui_state.ephemeral_windows.insert(window_name);
@@ -711,34 +585,6 @@ impl AppCore {
         } else {
             self.ui_state.shown_dialog_ids.remove(&id);
         }
-    }
-
-    /// GUI entry point for "make this named window exist and be live".
-    ///
-    /// The GUI's selection is `hidden_tabs`, so it never hides through core.
-    /// But a name that is not yet a live tab (an unmaterialized template, a
-    /// remembered binding, an ephemeral container) has to be CONJURED into
-    /// the shared catalog first — a catalog mutation, not a selection
-    /// change. This wrapper exposes exactly that half of
-    /// `set_known_window_shown`, so `frontend/gui` needs no reference to the
-    /// show/hide selection API (enforced by tests/architecture.rs).
-    pub fn conjure_known_window(&mut self, name: &str, terminal_width: u16, terminal_height: u16) {
-        self.set_known_window_shown(name, true, terminal_width, terminal_height);
-    }
-
-    /// GUI entry point for closing a window that is NOT a live layout tab —
-    /// an ephemeral container or ad-hoc panel. Layout windows are the GUI's
-    /// own `hidden_tabs` business and are deliberately ignored here.
-    pub fn close_ephemeral_known_window(
-        &mut self,
-        name: &str,
-        terminal_width: u16,
-        terminal_height: u16,
-    ) {
-        if self.layout.windows.iter().any(|w| w.name() == name) {
-            return;
-        }
-        self.set_known_window_shown(name, false, terminal_width, terminal_height);
     }
 
     pub fn set_known_window_shown(
@@ -1071,7 +917,7 @@ impl AppCore {
         // the session.
         let registry_kind = match d.kind {
             WindowDiscoveryKind::Stream => "stream",
-            WindowDiscoveryKind::DialogPanel | WindowDiscoveryKind::DialogPopup => "dialog",
+            WindowDiscoveryKind::DialogPanel => "dialog",
         };
         if self.window_registry.record(registry_kind, &d.id, &d.title) {
             self.window_registry_dirty = true;
@@ -1141,10 +987,6 @@ impl AppCore {
         let binding = match d.kind {
             WindowDiscoveryKind::Stream => WindowBinding::Stream(d.id.clone()),
             WindowDiscoveryKind::DialogPanel => WindowBinding::Dialog(d.id.clone()),
-            // Popups (bank) aren't layout widgets; they're handled by the
-            // active_dialog popup path. Skip layout registration for now
-            // (U5 gives bank a first-class row).
-            WindowDiscoveryKind::DialogPopup => return,
         };
         let template = Self::seed_template_for(&binding);
 
@@ -1294,19 +1136,13 @@ impl AppCore {
                 label: name.to_string(),
                 color: None,
                 progress_id: name.to_string(),
-                numbers_only: false,
-                current_only: false,
             }),
             WidgetType::Countdown => WindowContent::Countdown(CountdownData {
                 end_time: 0,
                 cast_end_time: 0,
-                label: name.to_string(),
                 countdown_id: name.to_string(),
-                color: None,
-                show_when_zero: false,
-                count_past_zero: false,
             }),
-            WidgetType::Map => WindowContent::Map(crate::data::MapData::default()),
+            WidgetType::Map => WindowContent::Map,
             WidgetType::Compass => WindowContent::Compass(CompassData {
                 directions: Vec::new(),
             }),
@@ -1334,10 +1170,7 @@ impl AppCore {
                 generation: 0,
             }),
             WidgetType::CommandInput => WindowContent::CommandInput {
-                text: String::new(),
-                cursor: 0,
                 history: Vec::new(),
-                history_index: None,
             },
             WidgetType::Inventory => {
                 let mut content = TextContent::new(name, 0);
@@ -1387,7 +1220,7 @@ impl AppCore {
                 bar: name.to_string(),
             },
             WidgetType::WebUi => {
-                WindowContent::WebUi(crate::data::webui::WebUiPanelContent::new(name, name))
+                WindowContent::WebUi(crate::data::webui::WebUiPanelContent::new(name))
             }
             // Name-based creation path: bind the panel to the window name.
             WidgetType::DialogPanel => WindowContent::DialogPanel {
@@ -1403,7 +1236,6 @@ impl AppCore {
 
         // Create window state
         let window = WindowState {
-            name: name.to_string(),
             widget_type: widget_type.clone(),
             content,
             position: WindowPosition {
@@ -1413,9 +1245,7 @@ impl AppCore {
                 height: crate::data::geometry::Height::new(height),
             },
             visible: true,
-            content_align: None,
             focused: false,
-            ephemeral: false,
         };
 
         // Add to UI state
@@ -1507,97 +1337,6 @@ impl AppCore {
                 }
             }
         }
-    }
-
-    /// Create (or reuse) a window bound to a Lich WebUI page. Returns the
-    /// window name (`webui:<page_id>`). The size hint is the descriptor's
-    /// preferred content size in CSS pixels, mapped to core layout cells.
-    pub fn add_webui_window(
-        &mut self,
-        page_id: &str,
-        title: &str,
-        size_hint: Option<[f32; 2]>,
-        kind: Option<String>,
-    ) -> String {
-        use crate::data::{WidgetType, WindowContent, WindowPosition, WindowState};
-
-        let name = format!("webui:{}", page_id);
-        if self.ui_state.windows.contains_key(&name) {
-            return name;
-        }
-
-        // Rough CSS-px -> layout-cell mapping (8x16 px cells), floored to a
-        // usable minimum so tiny hints still get a visible window.
-        let (width, height) = match size_hint {
-            Some([w, h]) => (
-                ((w / 8.0).ceil() as u16).clamp(20, 120),
-                ((h / 16.0).ceil() as u16).clamp(4, 60),
-            ),
-            None => (40, 12),
-        };
-
-        let mut content = crate::data::webui::WebUiPanelContent::new(page_id, title);
-        content.kind = kind;
-        let window = WindowState {
-            name: name.clone(),
-            widget_type: WidgetType::WebUi,
-            content: WindowContent::WebUi(content),
-            position: WindowPosition {
-                x: crate::data::geometry::Col::new(0),
-                y: crate::data::geometry::Row::new(0),
-                width: crate::data::geometry::Width::new(width),
-                height: crate::data::geometry::Height::new(height),
-            },
-            visible: true,
-            content_align: None,
-            focused: false,
-            ephemeral: false,
-        };
-        self.ui_state.set_window(name.clone(), window);
-
-        let base = crate::config::WindowBase {
-            name: name.clone(),
-            placement: crate::config::TuiPlacement {
-                row: crate::data::geometry::Row::new(0),
-                col: crate::data::geometry::Col::new(0),
-                rows: crate::data::geometry::Height::new(height),
-                cols: crate::data::geometry::Width::new(width),
-                min_rows: None,
-                max_rows: None,
-                min_cols: None,
-                max_cols: None,
-                visibility: crate::config::WindowVisibility::Shown,
-                show_title: true,
-                title_position: "top-left".to_string(),
-                resize: Default::default(),
-            },
-            show_border: true,
-            border_style: "single".to_string(),
-            border_sides: crate::config::BorderSides::default(),
-            border_color: None,
-            title_color: None,
-            title: Some(title.to_string()),
-            background_color: None,
-            text_color: None,
-            transparent_background: false,
-            locked: false,
-            binding: None,
-            content_align: None,
-            tts_speak: false,
-            text_size: None,
-            font_family: None,
-        };
-        self.layout.windows.insert(
-            0,
-            crate::config::WindowDef::WebUi {
-                base,
-                data: crate::config::WebUiWidgetData {
-                    page: page_id.to_string(),
-                },
-            },
-        );
-        self.needs_render = true;
-        name
     }
 
     /// Rename a window's title

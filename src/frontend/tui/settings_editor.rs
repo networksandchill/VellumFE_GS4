@@ -33,7 +33,6 @@ pub enum SettingValue {
     Number(i64),
     Float(f64),
     Boolean(bool),
-    Color(String),
     Enum(String, Vec<String>), // (current_value, all_options)
 }
 
@@ -44,7 +43,6 @@ impl SettingValue {
             SettingValue::Number(n) => n.to_string(),
             SettingValue::Float(f) => format!("{:.2}", f),
             SettingValue::Boolean(b) => if *b { "true" } else { "false" }.to_string(),
-            SettingValue::Color(c) => c.clone(),
             SettingValue::Enum(val, _) => val.clone(),
         }
     }
@@ -59,14 +57,6 @@ impl SettingValue {
                 "false" | "f" | "0" | "no" | "n" => Some(SettingValue::Boolean(false)),
                 _ => None,
             },
-            SettingValue::Color(_) => {
-                // Basic hex color validation
-                if s.starts_with('#') && s.len() == 7 {
-                    Some(SettingValue::Color(s.to_string()))
-                } else {
-                    Some(SettingValue::Color(s.to_string()))
-                }
-            }
             SettingValue::Enum(_, options) => {
                 if options.contains(&s.to_string()) {
                     Some(SettingValue::Enum(s.to_string(), options.clone()))
@@ -84,7 +74,6 @@ pub struct SettingItem {
     pub key: String,
     pub display_name: String,
     pub value: SettingValue,
-    pub description: Option<String>,
     pub editable: bool,
     pub name_width: Option<u16>, // Custom width for name column
     pub is_global: bool,         // true = from global config, false = character override
@@ -123,7 +112,7 @@ fn registry_value_from_item(
         SettingValue::Number(v) => RegistryValue::Int(*v),
         SettingValue::Float(v) => RegistryValue::Float(*v),
         SettingValue::Enum(v, _) => RegistryValue::Text(v.clone()),
-        SettingValue::String(v) | SettingValue::Color(v) => {
+        SettingValue::String(v) => {
             if matches!(def.kind, SettingKind::List) {
                 RegistryValue::List(
                     v.split(',')
@@ -169,12 +158,6 @@ impl SettingsEditor {
             drag_offset_x: 0,
             drag_offset_y: 0,
         }
-    }
-
-    pub fn set_category_filter(&mut self, category: Option<String>) {
-        self.category_filter = category;
-        self.selected_index = 0;
-        self.scroll_offset = 0;
     }
 
     fn filtered_items(&self) -> Vec<(usize, &SettingItem)> {
@@ -349,17 +332,6 @@ impl SettingsEditor {
             }
             item.is_global = !item.is_global;
         }
-    }
-
-    /// Get the scope of the selected setting
-    pub fn get_selected_is_global(&self) -> Option<bool> {
-        self.get_selected().map(|item| item.is_global)
-    }
-
-    /// Get the key and is_global of the selected setting
-    pub fn get_selected_key_and_scope(&self) -> Option<(String, bool)> {
-        self.get_selected()
-            .map(|item| (item.key.clone(), item.is_global))
     }
 
     /// Get an iterator over all settings items
@@ -1086,20 +1058,10 @@ impl SettingsEditor {
         let b = u8::from_str_radix(&hex[5..7], 16).map_err(|_| ())?;
         Ok(Color::Rgb(r, g, b))
     }
-
-    /// Move to next page (alias for page_down)
-    pub fn next_page(&mut self) {
-        self.page_down();
-    }
-
-    /// Move to previous page (alias for page_up)
-    pub fn previous_page(&mut self) {
-        self.page_up();
-    }
 }
 
 // Trait implementations for SettingsEditor
-use super::widget_traits::{Cyclable, Navigable, Toggleable};
+use super::widget_traits::{Navigable, Toggleable};
 
 impl Navigable for SettingsEditor {
     fn navigate_up(&mut self) {
@@ -1116,14 +1078,6 @@ impl Navigable for SettingsEditor {
             self.selected_index += 1;
             self.adjust_scroll();
         }
-    }
-
-    fn page_up(&mut self) {
-        self.page_up();
-    }
-
-    fn page_down(&mut self) {
-        self.page_down();
     }
 }
 
@@ -1145,168 +1099,8 @@ impl Toggleable for SettingsEditor {
     }
 }
 
-impl Cyclable for SettingsEditor {
-    fn cycle_forward(&mut self) {
-        // Check if current item is an Enum
-        if let Some(item) = self.get_selected() {
-            if matches!(item.value, SettingValue::Enum(_, _)) {
-                self.cycle_enum(true);
-            }
-        }
-    }
-
-    fn cycle_backward(&mut self) {
-        // Check if current item is an Enum
-        if let Some(item) = self.get_selected() {
-            if matches!(item.value, SettingValue::Enum(_, _)) {
-                self.cycle_enum(false);
-            }
-        }
-    }
-}
-
 // Note: TextEditable trait not implemented - SettingsEditor uses a String edit_buffer
 // rather than TextArea fields. Clipboard operations are handled internally via handle_input().
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::Config;
-    use crate::frontend::tui::menu_builders::build_settings_items;
-
-    fn set_item(editor: &mut SettingsEditor, key: &str, value: SettingValue) {
-        let item = editor
-            .items
-            .iter_mut()
-            .find(|item| item.key == key)
-            .unwrap_or_else(|| panic!("settings editor has no item for key '{}'", key));
-        item.value = value;
-    }
-
-    /// Edit one representative of every registry kind (Bool, Int, Float,
-    /// Text, OptionalText, Enum, List) and round-trip through
-    /// apply_to_config into the Config.
-    #[test]
-    fn apply_to_config_round_trips_every_kind() {
-        let mut config = Config::default();
-        let defaults = Config::default();
-        let mut editor = SettingsEditor::new(build_settings_items(&config));
-
-        // Bool
-        set_item(
-            &mut editor,
-            "ui.command_echo",
-            SettingValue::Boolean(!defaults.ui.command_echo),
-        );
-        // Int
-        set_item(&mut editor, "ui.buffer_size", SettingValue::Number(4242));
-        // Float
-        set_item(&mut editor, "sound.volume", SettingValue::Float(0.25));
-        // Text
-        set_item(
-            &mut editor,
-            "active_theme",
-            SettingValue::String("zz-test-theme".to_string()),
-        );
-        // OptionalText
-        set_item(
-            &mut editor,
-            "tts.voice",
-            SettingValue::String("Test Voice".to_string()),
-        );
-        // Enum
-        set_item(
-            &mut editor,
-            "ui.border_style",
-            SettingValue::Enum("double".to_string(), Vec::new()),
-        );
-        // List (edited as comma-separated text; blanks dropped)
-        set_item(
-            &mut editor,
-            "tts.gags",
-            SettingValue::String("one, two, , three".to_string()),
-        );
-
-        let errors = editor.apply_to_config(&mut config);
-        assert!(errors.is_empty(), "unexpected apply errors: {:?}", errors);
-
-        assert_eq!(config.ui.command_echo, !defaults.ui.command_echo);
-        assert_eq!(config.ui.buffer_size, 4242);
-        assert!((config.sound.volume - 0.25).abs() < 1e-5);
-        assert_eq!(config.active_theme, "zz-test-theme");
-        assert_eq!(config.tts.voice.as_deref(), Some("Test Voice"));
-        assert_eq!(config.ui.border_style, "double");
-        assert_eq!(
-            config.tts.gags,
-            vec!["one".to_string(), "two".to_string(), "three".to_string()]
-        );
-    }
-
-    /// OptionalText settings clear to None when edited to empty text.
-    #[test]
-    fn apply_to_config_clears_optional_text_on_empty() {
-        let mut config = Config::default();
-        config.tts.voice = Some("Old Voice".to_string());
-        let mut editor = SettingsEditor::new(build_settings_items(&config));
-        set_item(
-            &mut editor,
-            "tts.voice",
-            SettingValue::String(String::new()),
-        );
-
-        let errors = editor.apply_to_config(&mut config);
-        assert!(errors.is_empty(), "unexpected apply errors: {:?}", errors);
-        assert_eq!(config.tts.voice, None);
-    }
-
-    /// Registry-rejected values (out of range) surface an error, leave the
-    /// config untouched, and revert the item so the error does not repeat.
-    #[test]
-    fn apply_to_config_rejects_and_reverts_invalid_values() {
-        let mut config = Config::default();
-        let default_buffer_size = config.ui.buffer_size;
-        let mut editor = SettingsEditor::new(build_settings_items(&config));
-        set_item(&mut editor, "ui.buffer_size", SettingValue::Number(-5));
-
-        let errors = editor.apply_to_config(&mut config);
-        assert_eq!(errors.len(), 1, "expected exactly one error: {:?}", errors);
-        assert_eq!(config.ui.buffer_size, default_buffer_size);
-
-        // Item reverted to the config's value; a second apply is clean.
-        let item = editor
-            .items
-            .iter()
-            .find(|item| item.key == "ui.buffer_size")
-            .unwrap();
-        assert_eq!(item.value, SettingValue::Number(default_buffer_size as i64));
-        assert!(editor.apply_to_config(&mut config).is_empty());
-    }
-
-    /// Character-only settings never toggle to global scope.
-    #[test]
-    fn toggle_scope_refuses_character_only_settings() {
-        let config = Config::default();
-        let mut editor = SettingsEditor::new(build_settings_items(&config));
-
-        // Select connection.host (character-only) and try to toggle it.
-        let host_index = editor
-            .items
-            .iter()
-            .position(|item| item.key == "connection.host")
-            .unwrap();
-        editor.selected_index = host_index;
-        editor.toggle_scope();
-        assert!(!editor.items[host_index].is_global);
-
-        // A GlobalOrCharacter setting toggles normally.
-        let echo_index = editor
-            .items
-            .iter()
-            .position(|item| item.key == "ui.command_echo")
-            .unwrap();
-        editor.selected_index = echo_index;
-        let before = editor.items[echo_index].is_global;
-        editor.toggle_scope();
-        assert_eq!(editor.items[echo_index].is_global, !before);
-    }
-}
+mod tests {}

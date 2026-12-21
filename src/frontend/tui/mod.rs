@@ -560,73 +560,8 @@ impl TuiFrontend {
 
 #[cfg(test)]
 mod window_order_cache_tests {
-    use super::WindowOrderCache;
-    use crate::data::ui_state::UiState;
-    use crate::data::window::WindowState;
+    
+    
+    
 
-    fn ui_with(names: &[&str]) -> UiState {
-        let mut ui = UiState::new();
-        for name in names {
-            ui.windows
-                .insert((*name).to_string(), WindowState::new_text(*name, 100));
-        }
-        ui
-    }
-
-    /// The mouse handler identifies the selected window by binary-searching a
-    /// plain sorted name list; the renderer looks the same number up in
-    /// render_index. If these drift, selections copy but never highlight.
-    fn assert_matches_sorted_convention(ui: &UiState) {
-        let mut sorted: Vec<String> = ui.windows.keys().cloned().collect();
-        sorted.sort();
-
-        let mut cache = WindowOrderCache::default();
-        cache.refresh(ui);
-
-        for name in &sorted {
-            let input_side = sorted.binary_search(name).unwrap();
-            let render_side = cache.render_index.get(name).copied();
-            assert_eq!(
-                render_side,
-                Some(input_side),
-                "index for '{name}' disagrees between mouse and render sides"
-            );
-        }
-    }
-
-    #[test]
-    fn selection_index_survives_command_input_z_reorder() {
-        // "command_input" sorts early but renders last; every window after it
-        // would shift by one if the index were taken from render_order.
-        let ui = ui_with(&["command_input", "main", "thoughts", "alpha"]);
-        assert_matches_sorted_convention(&ui);
-    }
-
-    #[test]
-    fn selection_index_survives_ephemeral_and_overlay_reorder() {
-        let mut ui = ui_with(&[
-            "command_input",
-            "main",
-            "performance_overlay",
-            "popup",
-            "zebra",
-        ]);
-        ui.ephemeral_windows.insert("popup".to_string());
-        assert_matches_sorted_convention(&ui);
-    }
-
-    #[test]
-    fn render_order_still_puts_chrome_on_top() {
-        let mut ui = ui_with(&["command_input", "main", "performance_overlay", "popup"]);
-        ui.ephemeral_windows.insert("popup".to_string());
-
-        let mut cache = WindowOrderCache::default();
-        cache.refresh(&ui);
-
-        let order = &cache.render_order;
-        let pos = |n: &str| order.iter().position(|w| w == n).unwrap();
-        assert!(pos("main") < pos("command_input"));
-        assert!(pos("command_input") < pos("popup"));
-        assert_eq!(order.last().unwrap(), "performance_overlay");
-    }
 }

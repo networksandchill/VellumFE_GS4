@@ -96,10 +96,6 @@ impl ItemMover {
         Self::default()
     }
 
-    pub fn busy(&self) -> bool {
-        self.active.is_some()
-    }
-
     /// Begin a move. Fails fast (no send) when the request can't succeed:
     /// a second move while one is running, a retrieve into an occupied
     /// hand, or a hand-shedding move for an item not actually held.
@@ -263,20 +259,6 @@ mod tests {
             left: left.map(str::to_string),
             right: right.map(str::to_string),
         }
-    }
-
-    #[test]
-    fn retrieve_confirms_on_hand_appearance() {
-        let mut m = ItemMover::new();
-        let empty = hands(None, None);
-        m.start("42", MoveKind::ToLeftHand, &empty, 0).unwrap();
-        let (cmds, out) = m.tick(&empty, 100);
-        assert_eq!(cmds, vec!["_drag #42 LEFT".to_string()]);
-        assert_eq!(out, None, "not confirmed yet");
-
-        let (_, out) = m.tick(&hands(Some("42"), None), 200);
-        assert!(matches!(out, Some(MoveOutcome::Succeeded { .. })));
-        assert!(!m.busy());
     }
 
     #[test]

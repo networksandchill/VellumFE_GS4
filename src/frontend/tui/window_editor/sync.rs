@@ -526,18 +526,4 @@ impl WindowEditor {
     pub fn original_name(&self) -> &str {
         self.original_window_def.name()
     }
-
-    pub fn cancel(&mut self) {
-        self.window_def = self.original_window_def.clone();
-    }
-
-    /// Get the current editor window position and size for persistence
-    pub fn get_editor_geometry(&self) -> (u16, u16, u16, u16) {
-        (
-            self.popup_x,
-            self.popup_y,
-            self.popup_width,
-            self.popup_height,
-        )
-    }
 }

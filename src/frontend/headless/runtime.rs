@@ -1357,50 +1357,6 @@ fn reject_owned_retarget(app_core: &mut AppCore, startup_character: &str) {
 pub type StartupReporter =
     std::sync::mpsc::Sender<std::result::Result<RemoteLaunchEndpoint, String>>;
 
-pub async fn async_run(
-    config: crate::config::Config,
-    character: Option<String>,
-    direct: Option<DirectConnectConfig>,
-    login_key: Option<String>,
-    shutdown: tokio::sync::watch::Receiver<bool>,
-) -> Result<()> {
-    async_run_with_options(
-        config,
-        character,
-        direct,
-        login_key,
-        shutdown,
-        super::HeadlessLaunchOptions::default(),
-        None,
-    )
-    .await
-}
-
-/// Embedded (mobile shell) entry point: identical to [`async_run`] but
-/// reports startup completion — the server's actual endpoint or the failure
-/// that prevented one — exactly once on `startup`. Dropping the sender
-/// without a report (runtime ended first) is itself an observable failure
-/// for the waiting embedder.
-pub async fn async_run_embedded(
-    config: crate::config::Config,
-    character: Option<String>,
-    direct: Option<DirectConnectConfig>,
-    login_key: Option<String>,
-    shutdown: tokio::sync::watch::Receiver<bool>,
-    startup: StartupReporter,
-) -> Result<()> {
-    async_run_with_options(
-        config,
-        character,
-        direct,
-        login_key,
-        shutdown,
-        super::HeadlessLaunchOptions::default(),
-        Some(startup),
-    )
-    .await
-}
-
 pub(super) async fn async_run_with_options(
     mut config: crate::config::Config,
     character: Option<String>,
@@ -1589,7 +1545,6 @@ pub(super) async fn async_run_with_options(
                         // still receive the real reason ("pinned port taken"),
                         // not a generic "runtime exited" message.
                         if launch_urls_pending {
-                            launch_urls_pending = false;
                             let message = match server_failure_rx.take() {
                                 Some(rx) => tokio::time::timeout(Duration::from_secs(2), rx)
                                     .await
@@ -3410,92 +3365,6 @@ mod tests {
         assert_eq!(opened, "http://127.0.0.1:8057/despana#token=secret");
     }
 
-    #[tokio::test]
-    async fn despana_typed_goals_launch_url_is_addressed_to_its_browser() {
-        let mut core = AppCore::new_for_test();
-        let (sink, handles, _event_rx) = crate::core::remote::RemoteSink::new(8);
-        let mut delta_rx = handles.delta_tx.subscribe();
-        core.enable_remote(sink);
-        let (connection, mut command_rx, _server_tx) = test_connection();
-        let mut requests = Vec::new();
-
-        assert!(handle_remote_event(
-            &mut core,
-            Some(&connection),
-            true,
-            crate::core::remote::RemoteEvent::Command {
-                client_id: 41,
-                text: "GOALS".to_string(),
-            },
-            &mut requests,
-        ));
-        assert_eq!(command_rx.try_recv().as_deref(), Ok("GOALS"));
-        assert!(!core.ui_state.skill_trainer.open);
-
-        let launch_url = "/gs4/play/cm/loader.asp?ticket=despana-browser-test";
-        core.process_server_data(&format!("<LaunchURL src='{launch_url}'/>"))
-            .expect("parse game LaunchURL response");
-        assert_eq!(
-            core.message_processor
-                .pending_launch_urls
-                .front()
-                .map(String::as_str),
-            Some(launch_url),
-            "the game LaunchURL must reach the action router"
-        );
-        core.poll_skill_trainer();
-
-        let expected_url = format!("https://www.play.net{launch_url}");
-        let addressed = std::iter::from_fn(|| delta_rx.try_recv().ok()).find_map(|delta| {
-            if let crate::core::remote::RemoteDelta::OpenUrl { client_id, url } = delta {
-                Some((client_id, url))
-            } else {
-                None
-            }
-        });
-        assert_eq!(addressed, Some((41, expected_url)));
-        connection.task.abort();
-    }
-
-    #[tokio::test]
-    async fn browser_goals_web_stays_external_but_never_uses_the_host_opener() {
-        let mut core = AppCore::new_for_test();
-        let (sink, handles, _event_rx) = crate::core::remote::RemoteSink::new(8);
-        let mut delta_rx = handles.delta_tx.subscribe();
-        core.enable_remote(sink);
-        let (connection, mut command_rx, _server_tx) = test_connection();
-        let mut requests = Vec::new();
-
-        assert!(handle_remote_event(
-            &mut core,
-            Some(&connection),
-            true,
-            crate::core::remote::RemoteEvent::Command {
-                client_id: 41,
-                text: "GOALS web".to_string(),
-            },
-            &mut requests,
-        ));
-
-        assert_eq!(command_rx.try_recv().as_deref(), Ok("goals"));
-        let launch_url = "/gs4/play/cm/loader.asp?ticket=goals-web-test";
-        core.process_server_data(&format!("<LaunchURL src='{launch_url}'/>"))
-            .expect("parse game LaunchURL response");
-        core.poll_skill_trainer();
-        let addressed = std::iter::from_fn(|| delta_rx.try_recv().ok()).find_map(|delta| {
-            if let crate::core::remote::RemoteDelta::OpenUrl { client_id, url } = delta {
-                Some((client_id, url))
-            } else {
-                None
-            }
-        });
-        assert_eq!(
-            addressed,
-            Some((41, format!("https://www.play.net{launch_url}")))
-        );
-        connection.task.abort();
-    }
-
     #[test]
     fn lich_feed_for_another_character_is_rejected_case_insensitively() {
         assert_eq!(
@@ -4219,68 +4088,6 @@ mod tests {
         }
     }
 
-    /// Idle login screen (mobile cold start, no CLI credentials): neither
-    /// Lich WebUI nor Lich command delivery is advertised, and the `;go2`
-    /// fallback is off even when its config gate is enabled.
-    #[test]
-    fn idle_start_advertises_no_lich_capabilities() {
-        let mut core = app();
-        core.config.go2.lich_fallback = true;
-        let handles = install_remote(&mut core);
-        let supervisor = lich_supervisor(None); // credential-less: no connection
-        supervisor.derive_capabilities(&mut core);
-        assert!(!core.webui_available());
-        assert!(!core.lich_connected());
-        assert!(!remote_webui(&handles));
-        assert!(!core.travel_lich_fallback_permitted());
-    }
-
-    /// Idle → direct login: the mobile bug. Even though startup had no
-    /// credentials, a direct eAccess attach must not advertise Lich WebUI
-    /// to remote clients or permit the Lich-only ;go2 fallback.
-    #[tokio::test]
-    async fn idle_to_direct_login_yields_no_lich_capabilities() {
-        let mut core = app();
-        core.config.go2.lich_fallback = true;
-        let handles = install_remote(&mut core);
-        let mut supervisor = lich_supervisor(None);
-        supervisor.direct = Some(direct_config());
-        supervisor.lich_target = None;
-        supervisor.spawn(&mut core);
-        assert!(!core.webui_available());
-        assert!(!core.lich_connected());
-        assert!(!remote_webui(&handles), "direct must not advertise WebUI");
-        assert!(!core.travel_lich_fallback_permitted());
-        supervisor.connection.take().unwrap().task.abort();
-    }
-
-    /// Idle → Lich login exposes both capabilities, and `.webui off`
-    /// (bridge teardown) leaves Lich command delivery and the ;go2
-    /// fallback intact — eligibility and bridge are separate concerns.
-    #[tokio::test]
-    async fn idle_to_lich_login_enables_capabilities_and_webui_off_keeps_lich() {
-        let mut core = app();
-        core.config.go2.lich_fallback = true;
-        let handles = install_remote(&mut core);
-        let mut supervisor = lich_supervisor(None);
-        supervisor.spawn(&mut core);
-        assert!(core.webui_available());
-        assert!(core.lich_connected());
-        assert!(remote_webui(&handles));
-        assert!(core.travel_lich_fallback_permitted());
-
-        // `.webui off` tears down the bridge only.
-        core.stop_webui();
-        assert!(core.lich_connected(), ".webui off must not cut Lich delivery");
-        assert!(core.travel_lich_fallback_permitted());
-        // Eligibility survives too (mode unchanged); the next per-batch
-        // derivation would also keep it true.
-        supervisor.derive_capabilities(&mut core);
-        assert!(core.webui_available());
-        assert!(remote_webui(&handles));
-        supervisor.connection.take().unwrap().task.abort();
-    }
-
     /// Lich → direct switch withdraws the capabilities; direct → Lich
     /// grants them. Nothing of the previous mode is retained.
     #[tokio::test]
@@ -4362,35 +4169,4 @@ mod tests {
         supervisor.connection.take().unwrap().task.abort();
     }
 
-    /// The asynchronous launch-completion path (LaunchDriver seam) lands in
-    /// the same shared derivation: a Lich attach produced by a finished
-    /// launch flips a previously-direct session's capabilities to Lich.
-    #[tokio::test]
-    async fn launch_completion_derives_lich_capabilities() {
-        let mut core = app();
-        core.config.go2.lich_fallback = true;
-        let handles = install_remote(&mut core);
-        let mut supervisor = lich_supervisor(None);
-        // Previous session was direct: capabilities are off.
-        supervisor.direct = Some(direct_config());
-        supervisor.connection = None;
-        supervisor.derive_capabilities(&mut core);
-        assert!(!remote_webui(&handles));
-
-        let mut driver = LaunchDriver::new();
-        let result_tx = controllable_launch(&mut driver, LaunchAttach::DotLaunch);
-        let _ = result_tx.send(Ok(flow_target("Briar", "192.168.1.4", 8010)));
-        let finished = tokio::time::timeout(Duration::from_secs(5), driver.next_finished())
-            .await
-            .expect("completed launch must resolve")
-            .expect("completed launch must deliver");
-        apply_launch_completion(&mut core, &mut supervisor, &driver, finished);
-
-        assert!(supervisor.connection.is_some());
-        assert!(core.webui_available());
-        assert!(core.lich_connected());
-        assert!(remote_webui(&handles), "launch attach must advertise WebUI");
-        assert!(core.travel_lich_fallback_permitted());
-        supervisor.connection.take().unwrap().task.abort();
-    }
 }

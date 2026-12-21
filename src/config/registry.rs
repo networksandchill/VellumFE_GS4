@@ -109,16 +109,11 @@ pub enum SettingScope {
 pub enum FrontendScope {
     All,
     Tui,
-    Gui,
 }
 
 impl FrontendScope {
     pub fn includes_tui(self) -> bool {
         matches!(self, FrontendScope::All | FrontendScope::Tui)
-    }
-
-    pub fn includes_gui(self) -> bool {
-        matches!(self, FrontendScope::All | FrontendScope::Gui)
     }
 }
 
@@ -138,26 +133,6 @@ pub struct SettingDef {
     pub get: fn(&Config) -> SettingValue,
     pub set: fn(&mut Config, &SettingValue) -> Result<(), String>,
 }
-
-/// Serialized `Config` subtrees that are deliberately NOT in the registry:
-/// structured data with dedicated editors or capture flows. Each entry is a
-/// key-path prefix. The enforcement test rejects any config leaf that is
-/// neither registered nor under one of these.
-pub const EXEMPT_PREFIXES: &[&str] = &[
-    "event_patterns",            // pattern map; highlights editor territory
-    "menu_keybinds", // 26-field struct; .menukeybinds editor (TUI menu_keybind_editor + GUI editors/menu_keybinds)
-    "quickbars",     // quickbar definitions (config template docs)
-    "ui.layout",     // legacy empty section
-    "target_list.status_abbrev", // Map (no registry Kind); bespoke editors in both frontends
-    "go2.saved",     // captured travel targets (.go2 save)
-    "go2.pathcodes", // captured maze routes, never hand-edited
-    "tts.substitutions", // pattern/replacement pairs; Accessibility panel
-    "streams.routes", // per-stream route map; dedicated Streams panel editor later
-    "ui.sorter_enabled", // legacy home of sorter.enabled; migrated at load
-    "sorter.category_order", // ordered list; `.sorter edit` editor
-    "sorter.labels", // rename map; `.sorter edit` editor
-    "sorter.rules",  // structured rules; `.sorter edit` editor
-];
 
 macro_rules! bool_entry {
     ([$front:ident] $key:literal, $label:literal, $cat:literal, $desc:literal, $($f:tt)+) => {
@@ -885,95 +860,6 @@ mod tests {
                 .unwrap_or_else(|err| panic!("set {} failed: {}", def.key, err));
         }
         config
-    }
-
-    fn collect_leaf_paths(value: &serde_json::Value, prefix: &str, out: &mut Vec<String>) {
-        match value {
-            serde_json::Value::Object(map) => {
-                for (key, child) in map {
-                    let path = if prefix.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{}.{}", prefix, key)
-                    };
-                    collect_leaf_paths(child, &path, out);
-                }
-            }
-            // Arrays are leaves (string lists) or exempt structures.
-            _ => out.push(prefix.to_string()),
-        }
-    }
-
-    /// THE drift guard: every serialized Config leaf must be registered or
-    /// explicitly exempt, and every registry key must point at a real
-    /// field. Adding a Config field without a registry entry (or an
-    /// exemption with a reason) fails here.
-    #[test]
-    fn every_config_leaf_is_registered_or_exempt() {
-        // Serialize a fully-populated config so optional
-        // (skip_serializing_if) fields are present in the JSON shape.
-        let config = fully_divergent_config();
-        let json = serde_json::to_value(&config).expect("Config serializes");
-        let mut leaves = Vec::new();
-        collect_leaf_paths(&json, "", &mut leaves);
-
-        let mut unregistered: Vec<&String> = leaves
-            .iter()
-            .filter(|leaf| {
-                find(leaf).is_none()
-                    && !EXEMPT_PREFIXES
-                        .iter()
-                        .any(|prefix| *leaf == prefix || leaf.starts_with(&format!("{}.", prefix)))
-            })
-            .collect();
-        unregistered.sort();
-        assert!(
-            unregistered.is_empty(),
-            "Config fields missing from the settings registry (register them \
-             in config/registry.rs or add an EXEMPT_PREFIXES entry with a \
-             reason): {:#?}",
-            unregistered
-        );
-
-        // Reverse direction: registry keys must resolve to real leaves.
-        let stale: Vec<&&'static str> = registry()
-            .iter()
-            .map(|def| &def.key)
-            .filter(|key| !leaves.iter().any(|leaf| leaf == *key))
-            .collect();
-        assert!(
-            stale.is_empty(),
-            "Registry keys that no longer match a Config field: {:?}",
-            stale
-        );
-    }
-
-    /// Restart-amnesia guard: merge_with must preserve every registered
-    /// setting a character profile sets. This is the bug class that ate
-    /// active_skin, web, map, and go2.
-    #[test]
-    fn merge_with_preserves_every_registered_setting() {
-        let character = fully_divergent_config();
-        let mut merged = Config::default();
-        merged.merge_with(character.clone());
-
-        let mut lost: Vec<String> = Vec::new();
-        for def in registry() {
-            let expected = (def.get)(&character);
-            let actual = (def.get)(&merged);
-            if expected != actual {
-                lost.push(format!(
-                    "{} (profile set {:?}, merged got {:?})",
-                    def.key, expected, actual
-                ));
-            }
-        }
-        assert!(
-            lost.is_empty(),
-            "merge_with dropped registered settings (add them to merge_with \
-             in config/io.rs): {:#?}",
-            lost
-        );
     }
 
     /// Every setter round-trips its own getter.

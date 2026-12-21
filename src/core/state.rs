@@ -4,7 +4,7 @@
 //! character info, room state, inventory, etc.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 
 use super::highlight_engine::SoundTrigger;
 
@@ -71,9 +71,6 @@ pub struct GameState {
     /// Current spell being prepared
     pub spell: Option<String>,
 
-    /// Active game streams (tags like "inv", "assess", etc.)
-    pub active_streams: HashMap<String, bool>,
-
     /// Player status indicators
     pub status: StatusInfo,
 
@@ -93,9 +90,6 @@ pub struct GameState {
 
     /// Current right hand item
     pub right_hand: Option<String>,
-
-    /// Active effects/buffs
-    pub active_effects: Vec<String>,
 
     /// Active effects by category ("ActiveSpells", "Buffs", "Debuffs",
     /// "Cooldowns"), stored unconditionally so remote clients (and any
@@ -362,13 +356,6 @@ impl StatusInfo {
         self.flags.get(&Self::key(id)).copied().unwrap_or(false)
     }
 
-    /// Distinguishes "reported inactive" from "never reported". Conditions do
-    /// not need this, but a multi-account display does: an unreported
-    /// indicator should render as unknown rather than as a confident "no".
-    pub fn is_known(&self, id: &str) -> bool {
-        self.flags.contains_key(&Self::key(id))
-    }
-
     /// Every id the game has reported, with its current value.
     pub fn iter(&self) -> impl Iterator<Item = (&str, bool)> {
         self.flags.iter().map(|(k, v)| (k.as_str(), *v))
@@ -395,19 +382,11 @@ status_accessors! {
     standing,
     kneeling,
     sitting,
-    prone,
     stunned,
-    bleeding,
     hidden,
     invisible,
     webbed,
-    /// True while grouped. Before the map refactor this was never written --
-    /// the parser had no arm for it -- so any code reading it saw a permanent
-    /// `false`. It now reflects `IconJOINED`.
-    joined,
     dead,
-    poisoned,
-    diseased,
 }
 
 /// Player vitals (percentages only)
@@ -485,13 +464,6 @@ impl BountyState {
     pub fn has_data(&self) -> bool {
         !self.raw_text.is_empty()
     }
-
-    /// Clear bounty data (e.g., when bounty is completed)
-    pub fn clear(&mut self) {
-        self.raw_text.clear();
-        self.compact_lines.clear();
-        self.generation += 1;
-    }
 }
 
 /// Society state - stores society stream text for reload
@@ -511,21 +483,9 @@ impl SocietyState {
         self.generation += 1;
     }
 
-    /// Add a single line
-    pub fn add_line(&mut self, line: String) {
-        self.lines.push(line);
-        self.generation += 1;
-    }
-
     /// Check if there's any society data
     pub fn has_data(&self) -> bool {
         !self.lines.is_empty()
-    }
-
-    /// Clear society data
-    pub fn clear(&mut self) {
-        self.lines.clear();
-        self.generation += 1;
     }
 }
 
@@ -906,33 +866,6 @@ mod creature_effect_tests {
             .unwrap_or_default()
     }
 
-    /// The full lifecycle: start merges the status (crtr_status conditions
-    /// and badges see it for free), refresh re-arms and re-ranks, end
-    /// removes it — feed statuses untouched throughout.
-    #[test]
-    fn start_refresh_end_lifecycle() {
-        let mut gs = state_with_creature("607736", &["stunned"]);
-        let g0 = gs.room_creatures_generation;
-
-        gs.apply_creature_effect_event("607736", "bleeding", Some(2), 15, 1000);
-        assert_eq!(statuses(&gs, "607736"), vec!["stunned", "bleeding"]);
-        assert_eq!(gs.creature_effect_severity("607736", "bleeding"), Some(2));
-        assert!(gs.room_creatures_generation > g0);
-
-        // Refresh: severity climbs, timer re-arms, no stacking.
-        gs.apply_creature_effect_event("607736", "bleeding", Some(3), 15, 1005);
-        assert_eq!(gs.creature_effects["607736"].len(), 1);
-        assert_eq!(gs.creature_effect_severity("607736", "bleeding"), Some(3));
-        assert_eq!(gs.creature_effects["607736"][0].expires_at, 1020);
-
-        // End message: gone, feed status stays.
-        gs.apply_creature_effect_event("607736", "bleeding", None, 15, 1010);
-        assert_eq!(statuses(&gs, "607736"), vec!["stunned"]);
-        assert!(gs.creature_effects.is_empty());
-        // The creature's own flag is not removable by the derived store.
-        assert!(statuses(&gs, "607736").contains(&"stunned".to_string()));
-    }
-
     /// The timeout safety net: a missed end message can never leave a
     /// stale layer.
     #[test]
@@ -1016,13 +949,6 @@ pub struct RoomObject {
     pub id: String,
 }
 
-impl TargetListState {
-    /// Clear the current target
-    pub fn clear(&mut self) {
-        self.current_target.clear();
-    }
-}
-
 /// DragonRealms experience/skill component tracking state
 /// Stores values from `<component id='exp XXX'>` tags, ordered by `<compDef>` at login
 #[derive(Clone, Debug, Default)]
@@ -1071,12 +997,6 @@ impl DRExperienceState {
                     .map(|v| (name.as_str(), v.as_str()))
             })
             .collect()
-    }
-
-    /// Clear all values (on disconnect/login)
-    pub fn clear(&mut self) {
-        self.values.clear();
-        self.generation += 1;
     }
 }
 
@@ -1310,15 +1230,6 @@ impl ManagedInventoryItem {
     /// True when the item is a container in either orientation.
     pub fn is_container(&self) -> bool {
         self.in_capacity().is_some() || self.on_capacity().is_some()
-    }
-
-    /// False for fixed items: `encum == -1`, or `weight == -1` with no
-    /// encum override (Saga's Tc rule).
-    pub fn can_pick_up(&self) -> bool {
-        match self.encum {
-            Some(e) => e != -1,
-            None => self.weight != -1,
-        }
     }
 
     /// The wire flags the item as closed (containers only carry this when
@@ -1695,29 +1606,6 @@ impl GS4ExperienceState {
             false
         }
     }
-
-    /// Clear all values (on disconnect/login)
-    pub fn clear(&mut self) {
-        self.level_text.clear();
-        self.mind_state_value = 0;
-        self.mind_state_text.clear();
-        self.next_level_value = 0;
-        self.next_level_text.clear();
-        self.field_exp = None;
-        self.max_field_exp = None;
-        self.exp = None;
-        self.ascension_exp = None;
-        self.until_next = None;
-        self.fashlonae = None;
-        self.lumnis = None;
-        self.rpa = None;
-        self.ptps = None;
-        self.mtps = None;
-        self.atps = None;
-        self.p2m = None;
-        self.m2p = None;
-        self.generation += 1;
-    }
 }
 
 /// Encumbrance state (from `<openDialog id='encum'>`)
@@ -1756,14 +1644,6 @@ impl EncumbranceState {
         } else {
             false
         }
-    }
-
-    /// Clear all values (on disconnect/login)
-    pub fn clear(&mut self) {
-        self.value = 0;
-        self.text.clear();
-        self.blurb.clear();
-        self.generation += 1;
     }
 }
 
@@ -1809,13 +1689,6 @@ impl StanceState {
         } else {
             false
         }
-    }
-
-    /// Clear on disconnect/login.
-    pub fn clear(&mut self) {
-        self.value = 0;
-        self.text.clear();
-        self.generation += 1;
     }
 }
 
@@ -1930,16 +1803,6 @@ impl GameState {
         self.merge_creature_effect_statuses();
     }
 
-    /// Live severity (1-3) of a named derived effect on a creature — the
-    /// `{severity}` in ranked overlay art paths.
-    pub fn creature_effect_severity(&self, exist: &str, name: &str) -> Option<u8> {
-        self.creature_effects
-            .get(exist)?
-            .iter()
-            .find(|e| e.name == name)
-            .map(|e| e.severity)
-    }
-
     /// Reconcile every room creature's statuses with the derived-effect
     /// store: add missing names, drop stale ones. Only names the store has
     /// ever produced are dropped — feed statuses are never touched.
@@ -2035,13 +1898,11 @@ impl GameState {
             roundtime_end: None,
             casttime_end: None,
             spell: None,
-            active_streams: HashMap::new(),
             status: StatusInfo::default(),
             vitals: Vitals::default(),
             inventory: Vec::new(),
             left_hand: None,
             right_hand: None,
-            active_effects: Vec::new(),
             effects: HashMap::new(),
             objectives: crate::data::ObjectivesContent::default(),
             compass_dirs: Vec::new(),
@@ -2129,26 +1990,6 @@ impl GameState {
                 .unwrap_or(0)
     }
 
-    /// Check if currently in roundtime.
-    /// Compares against extrapolated game server time, not system time.
-    pub fn in_roundtime(&self) -> bool {
-        if let Some(end_time) = self.roundtime_end {
-            self.game_time_now() < end_time
-        } else {
-            false
-        }
-    }
-
-    /// Check if currently in casttime.
-    /// Compares against extrapolated game server time, not system time.
-    pub fn in_casttime(&self) -> bool {
-        if let Some(end_time) = self.casttime_end {
-            self.game_time_now() < end_time
-        } else {
-            false
-        }
-    }
-
     /// Get remaining roundtime in seconds (0 if not in roundtime)
     pub fn roundtime_remaining(&self) -> i64 {
         if let Some(end_time) = self.roundtime_end {
@@ -2156,20 +1997,6 @@ impl GameState {
         } else {
             0
         }
-    }
-
-    /// Get remaining casttime in seconds (0 if not in casttime)
-    pub fn casttime_remaining(&self) -> i64 {
-        if let Some(end_time) = self.casttime_end {
-            (end_time - self.game_time_now()).max(0)
-        } else {
-            0
-        }
-    }
-
-    /// Get estimated lag in milliseconds, if available
-    pub fn lag_ms(&self) -> Option<i64> {
-        self.estimated_lag_ms
     }
 
     /// Queue a sound trigger from highlight processing
@@ -2295,28 +2122,6 @@ mod tests {
     // ========== GameState tests ==========
 
     #[test]
-    fn test_game_state_new() {
-        let state = GameState::new();
-        assert!(!state.connected);
-        assert!(state.character_name.is_none());
-        assert!(state.room_id.is_none());
-        assert!(state.room_name.is_none());
-        assert!(state.exits.is_empty());
-        assert_eq!(state.game_time, 0);
-        assert!(state.roundtime_end.is_none());
-        assert!(state.casttime_end.is_none());
-        assert!(state.spell.is_none());
-        assert!(state.active_streams.is_empty());
-        assert!(state.inventory.is_empty());
-        assert!(state.left_hand.is_none());
-        assert!(state.right_hand.is_none());
-        assert!(state.active_effects.is_empty());
-        assert!(state.compass_dirs.is_empty());
-        assert_eq!(state.last_prompt, ">");
-        assert!(state.estimated_lag_ms.is_none());
-    }
-
-    #[test]
     fn test_game_state_default() {
         let state = GameState::default();
         assert!(!state.connected);
@@ -2331,22 +2136,6 @@ mod tests {
         assert_eq!(state.vitals.mana, 100);
         assert_eq!(state.vitals.stamina, 100);
         assert_eq!(state.vitals.spirit, 100);
-    }
-
-    #[test]
-    fn test_game_state_status_default() {
-        let state = GameState::new();
-        assert!(!state.status.standing());
-        assert!(!state.status.kneeling());
-        assert!(!state.status.sitting());
-        assert!(!state.status.prone());
-        assert!(!state.status.stunned());
-        assert!(!state.status.bleeding());
-        assert!(!state.status.hidden());
-        assert!(!state.status.invisible());
-        assert!(!state.status.webbed());
-        assert!(!state.status.joined());
-        assert!(!state.status.dead());
     }
 
     // ========== Game Time tests ==========
@@ -2399,36 +2188,6 @@ mod tests {
     // ========== Roundtime tests (using game time) ==========
 
     #[test]
-    fn test_game_state_in_roundtime_none() {
-        let state = GameState::new();
-        assert!(!state.in_roundtime());
-    }
-
-    #[test]
-    fn test_game_state_in_roundtime_future() {
-        let mut state = GameState::new();
-        let game_time = 1764905000;
-
-        // Simulate: game time is 1764905000, roundtime ends at 1764905005 (5 sec RT)
-        state.game_time = game_time;
-        state.roundtime_end = Some(game_time + 5);
-
-        assert!(state.in_roundtime());
-    }
-
-    #[test]
-    fn test_game_state_in_roundtime_past() {
-        let mut state = GameState::new();
-        let game_time = 1764905010;
-
-        // Simulate: game time is 1764905010, roundtime ended at 1764905005
-        state.game_time = game_time;
-        state.roundtime_end = Some(1764905005);
-
-        assert!(!state.in_roundtime());
-    }
-
-    #[test]
     fn test_roundtime_remaining() {
         let mut state = GameState::new();
         state.game_time = 1764905000;
@@ -2454,77 +2213,7 @@ mod tests {
 
     // ========== Casttime tests (using game time) ==========
 
-    #[test]
-    fn test_game_state_in_casttime_none() {
-        let state = GameState::new();
-        assert!(!state.in_casttime());
-    }
-
-    #[test]
-    fn test_game_state_in_casttime_future() {
-        let mut state = GameState::new();
-        let game_time = 1764905000;
-
-        // Simulate: game time is 1764905000, casttime ends at 1764905003 (3 sec cast)
-        state.game_time = game_time;
-        state.casttime_end = Some(game_time + 3);
-
-        assert!(state.in_casttime());
-    }
-
-    #[test]
-    fn test_game_state_in_casttime_past() {
-        let mut state = GameState::new();
-        let game_time = 1764905010;
-
-        // Simulate: game time is 1764905010, casttime ended at 1764905003
-        state.game_time = game_time;
-        state.casttime_end = Some(1764905003);
-
-        assert!(!state.in_casttime());
-    }
-
-    #[test]
-    fn test_casttime_remaining() {
-        let mut state = GameState::new();
-        state.game_time = 1764905000;
-        state.casttime_end = Some(1764905003);
-
-        assert_eq!(state.casttime_remaining(), 3);
-    }
-
-    #[test]
-    fn test_casttime_remaining_expired() {
-        let mut state = GameState::new();
-        state.game_time = 1764905010;
-        state.casttime_end = Some(1764905003);
-
-        assert_eq!(state.casttime_remaining(), 0);
-    }
-
     // ========== Lag tests ==========
-
-    #[test]
-    fn test_lag_ms_initially_none() {
-        let state = GameState::new();
-        assert!(state.lag_ms().is_none());
-    }
-
-    #[test]
-    fn test_lag_ms_after_update() {
-        let mut state = GameState::new();
-        let game_time = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-
-        state.update_game_time(game_time);
-
-        // Lag should be calculated and be relatively small (within a few hundred ms)
-        let lag = state.lag_ms().expect("lag should be calculated");
-        // Allow for some system timing variance (within 5 seconds = 5000ms)
-        assert!(lag.abs() < 5000, "lag {} ms is unexpectedly large", lag);
-    }
 
     // ========== Clone and other tests ==========
 
@@ -2545,34 +2234,7 @@ mod tests {
         assert_eq!(cloned.game_time, 1764905000);
     }
 
-    #[test]
-    fn test_game_state_active_streams() {
-        let mut state = GameState::new();
-        state.active_streams.insert("inv".to_string(), true);
-        state.active_streams.insert("assess".to_string(), false);
-
-        assert_eq!(state.active_streams.get("inv"), Some(&true));
-        assert_eq!(state.active_streams.get("assess"), Some(&false));
-        assert_eq!(state.active_streams.get("unknown"), None);
-    }
-
     // ========== StatusInfo tests ==========
-
-    #[test]
-    fn test_status_info_default() {
-        let status = StatusInfo::default();
-        assert!(!status.standing());
-        assert!(!status.kneeling());
-        assert!(!status.sitting());
-        assert!(!status.prone());
-        assert!(!status.stunned());
-        assert!(!status.bleeding());
-        assert!(!status.hidden());
-        assert!(!status.invisible());
-        assert!(!status.webbed());
-        assert!(!status.joined());
-        assert!(!status.dead());
-    }
 
     #[test]
     fn test_status_info_clone() {
@@ -2626,15 +2288,6 @@ mod tests {
     }
 
     #[test]
-    fn stance_clear_resets() {
-        let mut stance = StanceState::default();
-        stance.update(100, "defensive (100%)");
-        stance.clear();
-        assert_eq!(stance.value, 0);
-        assert!(stance.text.is_empty());
-    }
-
-    #[test]
     fn status_info_normalizes_case_and_icon_prefix() {
         let mut status = StatusInfo::default();
         // The game sends "IconSTUNNED"; config stores "STUNNED"; the old code
@@ -2647,28 +2300,6 @@ mod tests {
         // ...and clearing through a different casing clears the same key.
         status.set("Stunned", false);
         assert!(!status.stunned());
-    }
-
-    #[test]
-    fn status_info_stores_arbitrary_ids() {
-        let mut status = StatusInfo::default();
-        // Ids with no typed accessor still round-trip -- the whole point of
-        // the map. POISONED/DISEASED previously had nowhere to live.
-        status.set("POISONED", true);
-        status.set("SOME_FUTURE_ICON", true);
-        assert!(status.poisoned());
-        assert!(status.get("some_future_icon"));
-    }
-
-    #[test]
-    fn status_info_distinguishes_unreported_from_inactive() {
-        let mut status = StatusInfo::default();
-        assert!(!status.is_known("stunned"), "never reported");
-        assert!(!status.get("stunned"), "and reads false");
-
-        status.set("stunned", false);
-        assert!(status.is_known("stunned"), "explicitly reported inactive");
-        assert!(!status.get("stunned"));
     }
 
     #[test]
@@ -2797,42 +2428,4 @@ mod tests {
     }
 
     // ========== GS4ExperienceState exp-attrs tests ==========
-
-    #[test]
-    fn test_mindstate_exp_sticky_numbers_snapshot_bonuses() {
-        let mut exp = GS4ExperienceState::default();
-
-        assert!(exp.update_exp_attrs(
-            Some(340),
-            Some(1000),
-            Some(1_234_567),
-            Some(150_000),
-            Some(4321),
-            Some(2),
-            Some(1),
-            Some(1.5),
-        ));
-        assert_eq!(exp.field_exp, Some(340));
-        assert_eq!(exp.rpa, Some(1.5));
-
-        // A bare mindState bar (all attrs absent): the exp numbers are
-        // sticky and survive, the event bonuses are snapshot and clear
-        assert!(exp.update_exp_attrs(None, None, None, None, None, None, None, None));
-        assert_eq!(exp.field_exp, Some(340));
-        assert_eq!(exp.max_field_exp, Some(1000));
-        assert_eq!(exp.exp, Some(1_234_567));
-        assert_eq!(exp.ascension_exp, Some(150_000));
-        assert_eq!(exp.until_next, Some(4321));
-        assert_eq!(exp.fashlonae, None);
-        assert_eq!(exp.lumnis, None);
-        assert_eq!(exp.rpa, None);
-
-        // Nothing left to clear: identical update is not a change
-        assert!(!exp.update_exp_attrs(None, None, None, None, None, None, None, None));
-
-        // clear() resets the exact numbers too
-        exp.clear();
-        assert_eq!(exp.field_exp, None);
-        assert_eq!(exp.exp, None);
-    }
 }

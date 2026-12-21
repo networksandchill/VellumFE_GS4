@@ -62,8 +62,6 @@ pub mod view_resolver;
 pub mod window_style;
 
 pub use app_core::AppCore;
-pub use highlight_engine::{
-    apply_deferred_for_window, CoreHighlightEngine, DeferredReplacement, HighlightResult,
-};
+pub use highlight_engine::CoreHighlightEngine;
 pub use messages::MessageProcessor;
 pub use state::GameState;

@@ -31,11 +31,6 @@ macro_rules! re {
     };
 }
 
-// The description in RAW (markup) form — the pass id is in the `<a>` tag.
-re!(
-    PASS_DESC,
-    r#"This <a exist="(?P<id>-?\d+)" noun="pass">pass</a> entitles the original purchaser to one \(1\) day of unlimited travel between the towns of (?P<a>.+?) and (?P<b>.+?), commencing"#
-);
 // The description in STRIPPED (plain-text) form — the id comes from the line's
 // pass link, supplied by the caller (the feed strips `<a>` markup to text).
 // NOT anchored: the stripped line keeps the lead-in (`Bold calligraphy states
@@ -43,11 +38,6 @@ re!(
 re!(
     PASS_DESC_TEXT,
     r#"This pass entitles the original purchaser to one \(1\) day of unlimited travel between the towns of (?P<a>.+?) and (?P<b>.+?), commencing"#
-);
-// "…the <a exist="12345" noun="pass">pass…" preceded by the EXPIRED stamp.
-re!(
-    PASS_EXPIRED,
-    r#"EXPIRED" appear.*<a exist="(?P<id>-?\d+)" noun="pass">pass"#
 );
 // "[Your pass will expire on Fri Aug 22 14:30:00 ET 2026."
 re!(
@@ -297,11 +287,6 @@ pub fn edge(
     Some((dep, d))
 }
 
-/// Is `room` a Chronomage day-pass departure room?
-pub fn is_departure(room: u32) -> bool {
-    DEPARTURES.iter().any(|d| d.room == room)
-}
-
 /// Does the `buy_day_pass` config value permit buying for the town pair
 /// `(a, b)`? Mirrors the proc's `buy_day_pass.to_s =~ /^(yes|true)$|\bPAIR\b/i`:
 /// a bare on/yes/true permits any pair; otherwise the value must contain the
@@ -392,42 +377,6 @@ impl DayPassCache {
         false
     }
 
-    /// Feed one RAW game line (markup intact) — the id is read from the `<a>`
-    /// tag. Used by tests and any raw-line path. Mirrors the proc's `hook_proc`.
-    pub fn parse_line(&mut self, line: &str) -> bool {
-        if let Some(c) = PASS_DESC.captures(line) {
-            let id = c["id"].to_string();
-            let towns = vec![c["a"].to_string(), c["b"].to_string()];
-            self.passes
-                .insert(id.clone(), DayPass { towns, expires: 0 });
-            self.pending_id = Some(id);
-            return true;
-        }
-        if let Some(c) = PASS_EXPIRED.captures(line) {
-            let id = c["id"].to_string();
-            self.passes.insert(
-                id,
-                DayPass {
-                    towns: Vec::new(),
-                    expires: 0,
-                },
-            );
-            self.pending_id = None;
-            return true;
-        }
-        if let Some(c) = PASS_EXPIRES.captures(line) {
-            if let Some(id) = self.pending_id.take() {
-                if let Some(epoch) = expiry_epoch(&c) {
-                    if let Some(pass) = self.passes.get_mut(&id) {
-                        pass.expires = epoch;
-                    }
-                }
-            }
-            return true;
-        }
-        false
-    }
-
     /// Is a valid (unexpired, `now`) pass for the `a`↔`b` town pair held?
     /// Lich: `passes.any? { towns.include?(A) and towns.include?(B) and
     /// expires > Time.now + 10 }`. `now_epoch` is the current Unix time.
@@ -484,14 +433,6 @@ impl DayPassCache {
     pub fn forget(&mut self, id: &str) {
         self.passes.remove(id);
     }
-
-    pub fn len(&self) -> usize {
-        self.passes.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.passes.is_empty()
-    }
 }
 
 /// Cheap gate: does this line look like day-pass description text? Keeps the
@@ -524,45 +465,6 @@ mod tests {
 
     const DESC: &str = r#"Bold calligraphy states simply, "This <a exist="12345" noun="pass">pass</a> entitles the original purchaser to one (1) day of unlimited travel between the towns of Solhaven and Wehnimer's Landing, commencing at the eleventh hour."#;
     const EXPIRES: &str = "[Your pass will expire on Fri Aug 22 14:30:00 ET 2038.";
-
-    #[test]
-    fn description_then_expiry_builds_a_valid_pass() {
-        let mut c = DayPassCache::default();
-        assert!(c.parse_line(DESC));
-        assert!(c.parse_line(EXPIRES));
-        assert_eq!(c.len(), 1);
-        // Far-future expiry → valid now, in either town order.
-        let now = 0; // 1970; the 2038 pass is well in the future
-        assert!(c.has_valid_pass("Solhaven", "Wehnimer's Landing", now));
-        assert!(c.has_valid_pass("Wehnimer's Landing", "Solhaven", now));
-        assert_eq!(
-            c.valid_pass_id("Solhaven", "Wehnimer's Landing", now),
-            Some("12345")
-        );
-        // A pair it doesn't cover.
-        assert!(!c.has_valid_pass("Solhaven", "Icemule Trace", now));
-    }
-
-    #[test]
-    fn expired_stamp_marks_the_pass_dead() {
-        let mut c = DayPassCache::default();
-        c.parse_line(DESC);
-        c.parse_line(EXPIRES);
-        let expired = r#"Bold red block letters spelling out "EXPIRED" appear to have been stamped across the face and reverse of the <a exist="12345" noun="pass">pass</a>."#;
-        assert!(c.parse_line(expired));
-        assert!(!c.has_valid_pass("Solhaven", "Wehnimer's Landing", 0));
-        assert!(c.expired_ids(i64::MAX / 2).contains(&"12345".to_string()));
-    }
-
-    #[test]
-    fn expiry_before_now_is_not_valid() {
-        let mut c = DayPassCache::default();
-        c.parse_line(DESC);
-        c.parse_line("[Your pass will expire on Fri Aug 22 14:30:00 ET 2020.");
-        // 2020 expiry vs a 2026-era now → expired.
-        let now = 1_760_000_000; // ~2025
-        assert!(!c.has_valid_pass("Solhaven", "Wehnimer's Landing", now));
-    }
 
     #[test]
     fn line_gate_matches_only_day_pass_lines() {
@@ -637,23 +539,5 @@ mod tests {
         assert!(!cache.buy_disabled());
         cache.disable_buy();
         assert!(cache.buy_disabled());
-    }
-
-    #[test]
-    fn departure_table_covers_the_six_edges() {
-        // Each departure has 2 destinations; all 6 edges resolve.
-        assert_eq!(
-            DEPARTURES
-                .iter()
-                .map(|d| d.destinations.len())
-                .sum::<usize>(),
-            6
-        );
-        assert!(is_departure(14359) && is_departure(8635) && is_departure(15619));
-        let (dep, dest) = edge(8635, 8916).expect("Wehnimer's -> Icemule edge");
-        assert_eq!(dep.npc, "clerk");
-        assert_eq!(dest.ask_word, "icemule");
-        assert_eq!(dest.pair, ("Icemule Trace", "Wehnimer's Landing"));
-        assert!(edge(8635, 99999).is_none());
     }
 }

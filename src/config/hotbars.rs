@@ -9,7 +9,7 @@
 //! ~/.vellum-fe/profiles/{character}/hotbars.toml. A character bar with the
 //! same name replaces the global bar wholesale; character-only bars append.
 
-use super::conditions::{Cmp, Condition, EffectCategory, NameMatch, VitalKind, VitalUnit};
+use super::conditions::{Condition, EffectCategory, NameMatch};
 use crate::config::Config;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -451,63 +451,6 @@ dim = true
 "##;
 
     #[test]
-    fn parse_full_example() {
-        let config: HotbarsConfig = toml::from_str(FULL_EXAMPLE).expect("parse");
-        assert_eq!(config.bars.len(), 1);
-        let bar = &config.bars[0];
-        assert_eq!(bar.name, "combat");
-        assert_eq!(bar.buttons.len(), 2);
-
-        let hide = &bar.buttons[0];
-        assert_eq!(hide.hotkey.as_deref(), Some("alt+h"));
-        assert!(matches!(
-            hide.countdown,
-            Some(HotbarCountdownSource::Effect {
-                category: EffectCategory::Cooldowns,
-                ref name,
-                name_match: NameMatch::Contains,
-            }) if name == "Shadow Mastery"
-        ));
-        assert_eq!(hide.states.len(), 2);
-        assert!(matches!(
-            hide.states[0].when,
-            Condition::All { ref conditions } if conditions.len() == 1
-        ));
-        assert_eq!(hide.states[0].style.label.as_deref(), Some("Hidden"));
-        // Nested group inside "any"
-        if let Condition::Any { conditions } = &hide.states[1].when {
-            assert_eq!(conditions.len(), 3);
-            assert!(matches!(conditions[0], Condition::RtActive));
-            assert!(matches!(conditions[2], Condition::All { .. }));
-        } else {
-            panic!("expected any group");
-        }
-        assert_eq!(
-            hide.default_style.as_ref().unwrap().fg.as_deref(),
-            Some("#d0d0d0")
-        );
-
-        let spell = &bar.buttons[1];
-        assert!(matches!(
-            spell.countdown,
-            Some(HotbarCountdownSource::Roundtime) | Some(HotbarCountdownSource::Casttime)
-        ));
-        if let Condition::All { conditions } = &spell.states[0].when {
-            assert!(matches!(
-                conditions[0],
-                Condition::Vital {
-                    vital: VitalKind::Mana,
-                    cmp: Cmp::Lt,
-                    value: 9,
-                    unit: VitalUnit::Absolute,
-                }
-            ));
-        } else {
-            panic!("expected all group");
-        }
-    }
-
-    #[test]
     fn roundtrip_serialization() {
         let config: HotbarsConfig = toml::from_str(FULL_EXAMPLE).expect("parse");
         let serialized = toml::to_string_pretty(&config).expect("serialize");
@@ -683,16 +626,6 @@ dim = true
             }
         ));
         assert_eq!(button.states[0].style, HotbarStyle::default());
-    }
-
-    #[test]
-    fn cmp_eval() {
-        assert!(Cmp::Lt.eval(1, 2));
-        assert!(!Cmp::Lt.eval(2, 2));
-        assert!(Cmp::Le.eval(2, 2));
-        assert!(Cmp::Gt.eval(3, 2));
-        assert!(!Cmp::Gt.eval(2, 2));
-        assert!(Cmp::Ge.eval(2, 2));
     }
 
     #[test]

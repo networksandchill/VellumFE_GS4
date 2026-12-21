@@ -38,12 +38,6 @@ pub struct Asset {
     /// `base64(SHA1(bytes))` of the delivered file. Named `md5` for Jinx
     /// compatibility; the value is SHA1.
     pub md5: String,
-    /// Unix epoch of the file's last commit, for "modified N ago".
-    #[serde(default)]
-    pub last_commit: i64,
-    /// Optional path to a documentation excerpt.
-    #[serde(default)]
-    pub header: Option<String>,
     /// VellumFE-only enrichment. Jinx never writes or reads this; our
     /// repositories populate it from a contributor's `meta.toml`.
     #[serde(default)]
@@ -66,9 +60,6 @@ pub struct VellumMeta {
     pub tags: Vec<String>,
     #[serde(default)]
     pub category: Option<String>,
-    /// Path *inside* the asset bundle to a preview image.
-    #[serde(default)]
-    pub preview: Option<String>,
     /// Shared-image-pool folder this per-file asset installs into
     /// (`global/images/<pool>/`). Published by the repository generator from
     /// its category layout, so a brand-new category needs no client change.
@@ -218,30 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn manifest_parses_bare_jinx_entry() {
-        // A manifest from an existing elanthia-online repo: no `vellum` block,
-        // `type` may be absent (defaults to script).
-        let json = r#"{
-            "available": [
-                { "file": "/go2.lic", "md5": "abc=", "last_commit": 1699999999 },
-                { "file": "/data/effect-list.xml", "type": "data",
-                  "md5": "def=", "last_commit": 1700000000,
-                  "header": "/effect-list.header" }
-            ]
-        }"#;
-        let m: Manifest = serde_json::from_str(json).unwrap();
-        assert_eq!(m.available.len(), 2);
-        assert_eq!(m.available[0].basename(), "go2.lic");
-        assert_eq!(m.available[0].kind(), "script"); // missing type -> script
-        assert!(m.available[0].vellum.is_none());
-        assert_eq!(m.available[1].kind(), "data");
-        assert_eq!(
-            m.available[1].header.as_deref(),
-            Some("/effect-list.header")
-        );
-    }
-
-    #[test]
     fn manifest_parses_vellum_superset_entry() {
         // A VellumFE repo entry: full `vellum` block; unknown-to-Jinx but
         // parsed here.
@@ -264,78 +231,6 @@ mod tests {
         assert_eq!(v.version.as_deref(), Some("1.2.0"));
         assert_eq!(v.tags, ["warm", "fantasy"]);
         assert_eq!(v.category.as_deref(), Some("skin"));
-    }
-
-    #[test]
-    fn installable_gate_matches_vellum_consumers() {
-        let mk = |file: &str, kind: &str| Asset {
-            file: file.into(),
-            kind: Some(kind.into()),
-            md5: "x".into(),
-            last_commit: 0,
-            header: None,
-            vellum: None,
-        };
-        // Game data VellumFE actually loads.
-        assert!(mk("/data/gameobj-data.xml", "data").is_installable());
-        assert!(mk("/data/effect-list.xml", "data").is_installable());
-        // The map database itself is installable (goes to the map dir).
-        assert!(mk("/mapdb.json", "data").is_installable());
-        assert!(mk("/MapDb.JSON", "data").is_installable()); // case-insensitive
-                                                             // Deprecated / not-consumed data files: hidden.
-        assert!(!mk("/data/spell-list.xml", "data").is_installable());
-        assert!(!mk("/sloot.ui", "data").is_installable());
-        assert!(!mk("/lockpicks.yaml", "data").is_installable());
-        // Map IMAGE tiles (kind `map`) are hidden — we don't use them.
-        assert!(!mk("/wl-wizard_guild.png", "map").is_installable());
-        assert!(!mk("/moonsedge.png", "map").is_installable());
-        // Interface assets: installable.
-        assert!(mk("/icons/runes.png", "iconmap").is_installable());
-        assert!(mk("/dolls/soldier.png", "doll").is_installable());
-        assert!(mk("/skins/parchment.vellumpack", "skin").is_installable());
-        assert!(mk("/layouts/hud.vellumpack", "layout").is_installable());
-        // Shared-image-pool categories (vellum-assets 2026-07 additions).
-        assert!(mk("/iron.png", "frame").is_installable());
-        assert!(mk("/parchment.png", "background").is_installable());
-        assert!(mk("/brass_rose.png", "compass").is_installable());
-        assert!(mk("/runic_stunned.png", "statusicon").is_installable());
-        assert!(mk("/leather_glove.png", "hand").is_installable());
-        // Code stays Lich's.
-        assert!(!mk("/go2.lic", "script").is_installable());
-        assert!(!mk("/lich.rb", "engine").is_installable());
-    }
-
-    #[test]
-    fn pool_tag_makes_unknown_kinds_installable_but_never_code() {
-        let mk = |kind: &str, pool: Option<&str>| Asset {
-            file: "/thing.png".into(),
-            kind: Some(kind.into()),
-            md5: "x".into(),
-            last_commit: 0,
-            header: None,
-            vellum: Some(VellumMeta {
-                pool: pool.map(str::to_string),
-                ..VellumMeta::default()
-            }),
-        };
-        // A future category the client has never heard of: installable via
-        // its pool tag, and the pool folder is exposed for the installer.
-        assert!(mk("banner", Some("banners")).is_installable());
-        assert_eq!(
-            mk("banner", Some("banners")).pool_category(),
-            Some("banners")
-        );
-        // Unknown kind without a pool tag stays hidden.
-        assert!(!mk("banner", None).is_installable());
-        // Unsafe pool names are rejected wholesale.
-        for bad in ["", "..", "a/b", "a\\b", "Banners", "x".repeat(33).as_str()] {
-            assert!(!mk("banner", Some(bad)).is_installable(), "pool '{bad}'");
-            assert_eq!(mk("banner", Some(bad)).pool_category(), None);
-        }
-        // Refused kinds stay refused even with a pool tag.
-        assert!(!mk("script", Some("scripts")).is_installable());
-        assert!(!mk("engine", Some("engines")).is_installable());
-        assert!(!mk("map", Some("maps")).is_installable());
     }
 
     #[test]

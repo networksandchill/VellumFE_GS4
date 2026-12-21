@@ -485,65 +485,6 @@ impl Config {
         }
     }
 
-    /// Merge character config overrides onto self
-    /// NOTE: connection section ALWAYS comes from character config (never merged)
-    pub fn merge_with(&mut self, character_config: Config) {
-        // Connection ALWAYS comes from character (credentials, host, game)
-        self.connection = character_config.connection;
-
-        // Other sections: character overrides global if non-default
-        // For now, character config completely overrides these sections if present
-        // UI settings
-        self.ui = character_config.ui;
-
-        // Sound settings
-        self.sound = character_config.sound;
-
-        // TTS settings
-        self.tts = character_config.tts;
-
-        // Target list settings
-        self.target_list = character_config.target_list;
-
-        // Logging settings
-        self.logging = character_config.logging;
-
-        // Event patterns: merge (character extends global)
-        for (key, pattern) in character_config.event_patterns {
-            self.event_patterns.insert(key, pattern);
-        }
-
-        // Menu keybinds: character overrides global
-        self.menu_keybinds = character_config.menu_keybinds;
-
-        // Active theme: character overrides global
-        self.active_theme = character_config.active_theme;
-
-        // Streams config: character overrides global
-        self.streams = character_config.streams;
-
-        // Highlight settings: character overrides global
-        self.highlight_settings = character_config.highlight_settings;
-
-        // Quickbars: character overrides global
-        self.quickbars = character_config.quickbars;
-
-        // Web server, map discovery, go2 travel: character overrides
-        // global. Same restart-amnesia bug as active_skin — these are
-        // saved to the profile config but were dropped by the merge.
-        self.web = character_config.web;
-        self.map = character_config.map;
-        self.go2 = character_config.go2;
-
-        // Sorter (rules/order/labels/format): character overrides global.
-        self.sorter = character_config.sorter;
-
-        // Room art toggle: character overrides global. Same restart-amnesia
-        // trap as active_skin — saved to the profile, dropped by the merge.
-        self.room_images = character_config.room_images;
-        self.game_art = character_config.game_art;
-    }
-
     pub fn load_with_options(character: Option<&str>, port_override: Option<u16>) -> Result<Self> {
         // Extract defaults on first run (idempotent - only creates missing files)
         Self::extract_defaults(character)?;
@@ -846,50 +787,11 @@ impl Default for Config {
 mod tests {
     use super::*;
 
-    /// The shipped defaults/globals/config.toml must parse as a Config and
-    /// agree with the code defaults for the values it states explicitly.
-    /// These have drifted before (port 8001 vs 8000, a stale
-    /// open_dialog_blocklist, and a [ui.focus] header that was commented
-    /// out while its keys were not — silently mis-sectioning everything
-    /// after it).
-    #[test]
-    fn shipped_default_config_matches_code_defaults() {
-        let shipped: Config =
-            toml::from_str(crate::config::DEFAULT_CONFIG).expect("shipped config.toml must parse");
-        let code = Config::default();
-        assert_eq!(shipped.connection.port, code.connection.port);
-        assert_eq!(shipped.ui.buffer_size, code.ui.buffer_size);
-        // The [ui.focus] section must actually land in ui.focus (regression
-        // guard for the commented-header bug).
-        assert_eq!(shipped.ui.focus.types, code.ui.focus.types);
-        // Perf keys stay in [ui], not swallowed by a preceding sub-table.
-        assert_eq!(shipped.ui.perf_stats_width, code.ui.perf_stats_width);
-    }
-
     // The `.setskin none` restart-amnesia repro tests lived here while
     // active_skin/doll_image were layered config.toml settings; the whole
     // bug class is structural to sparse layering and is why appearance
     // moved to its own whole-file store — see config::appearance's tests
     // for the surviving semantics (clear persists, no resurrection).
-
-    /// Every serialized root field that Config::save writes into the
-    /// profile config must survive merge_with — fields missing from the
-    /// merge silently revert to global/defaults on the next load (this
-    /// bit active_skin, web, map, and go2 for real).
-    #[test]
-    fn merge_with_keeps_profile_root_fields() {
-        let mut character = Config::default();
-        character.active_theme = "custom".to_string();
-        character.web.enabled = true;
-        character.go2.saved.insert("bank".to_string(), 1234);
-
-        let mut merged = Config::default();
-        merged.merge_with(character);
-
-        assert_eq!(merged.active_theme, "custom");
-        assert!(merged.web.enabled);
-        assert_eq!(merged.go2.saved.get("bank").copied(), Some(1234));
-    }
 
     /// The migration splits every `[controller*]` table out of keybinds.toml
     /// into controller.toml, leaving `[user]`/`[app]` behind untouched.

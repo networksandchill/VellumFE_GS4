@@ -43,20 +43,6 @@ pub fn read_embedded_bytes(bytes: &[u8]) -> Option<String> {
     None
 }
 
-/// Write (or replace) the embedded metadata chunk in a PNG, atomically.
-/// Existing `vellum-meta` chunks are removed; the new chunk lands after
-/// IHDR so metadata-unaware tools that truncate trailing chunks still
-/// keep it. Pixels and all other chunks pass through untouched.
-pub fn write_embedded(path: &Path, meta: &str) -> anyhow::Result<()> {
-    let bytes = std::fs::read(path)
-        .map_err(|err| anyhow::anyhow!("cannot read {}: {}", path.display(), err))?;
-    let updated = write_embedded_bytes(&bytes, meta)
-        .ok_or_else(|| anyhow::anyhow!("{} is not a valid PNG", path.display()))?;
-    crate::config::write_atomic(path, updated)
-        .map_err(|err| anyhow::anyhow!("cannot write {}: {}", path.display(), err))?;
-    Ok(())
-}
-
 /// In-memory form of [`write_embedded`], for callers building archives
 /// (skin-pack export bakes each PNG's sidecar in before zipping). None
 /// when the bytes are not a valid PNG.

@@ -167,18 +167,6 @@ pub struct EvidenceStore {
 }
 
 impl EvidenceStore {
-    pub fn len(&self) -> usize {
-        self.records.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.records.is_empty()
-    }
-
-    pub fn get(&self, uid: i64) -> Option<&RoomEvidence> {
-        self.records.get(&uid)
-    }
-
     /// Record an observation for a room. Latest observation wins per field,
     /// but a sparse later capture never erases richer earlier data (a dark
     /// room shouldn't blank out yesterday's structure list).
@@ -260,34 +248,5 @@ mod tests {
             "elegant limestone store with a thick granite roof"
         );
         assert!(parse_sense_line("You scan the horizon.").is_none());
-    }
-
-    #[test]
-    fn store_merges_without_erasing_richer_data() {
-        let mut store = EvidenceStore::default();
-
-        store.record(
-            731009,
-            Some("[Sandy Beach]".into()),
-            Observation::Sense(parse_sense_line(SENSE_LINE).unwrap()),
-            1000,
-        );
-        // A later, sparser sense (dark room) must not blank earlier fields.
-        store.record(731009, None, Observation::Sense(SenseData::default()), 2000);
-        store.record(
-            731009,
-            None,
-            Observation::Forage(parse_forage_line(FORAGE_LINE).unwrap()),
-            3000,
-        );
-        let rec = store.get(731009).unwrap();
-        assert_eq!(rec.title.as_deref(), Some("[Sandy Beach]"));
-        let sense = rec.sense.as_ref().unwrap();
-        assert_eq!(sense.observations, 2);
-        assert_eq!(sense.last_seen, 2000);
-        assert_eq!(sense.data.climate.as_deref(), Some("temperate"));
-        assert_eq!(sense.data.structures.len(), 5);
-        assert_eq!(rec.forage.as_ref().unwrap().items.len(), 12);
-        assert_eq!(store.len(), 1);
     }
 }

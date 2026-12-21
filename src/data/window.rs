@@ -7,15 +7,11 @@ use super::widget::*;
 /// Window state - combines layout position with content
 #[derive(Clone, Debug)]
 pub struct WindowState {
-    pub name: String,
     pub widget_type: WidgetType,
     pub content: WindowContent,
     pub position: WindowPosition,
     pub visible: bool,
     pub focused: bool,
-    pub content_align: Option<String>,
-    /// If true, this window is ephemeral (session-only, not saved to layout)
-    pub ephemeral: bool,
 }
 
 /// Types of widgets that can be displayed
@@ -181,7 +177,7 @@ impl WidgetType {
 #[derive(Clone, Debug)]
 pub enum WindowContent {
     Text(TextContent),
-    Map(MapData),
+    Map,
     TabbedText(TabbedTextContent),
     Progress(ProgressData),
     Countdown(CountdownData),
@@ -194,10 +190,7 @@ pub enum WindowContent {
     /// by the `reserve` stream
     Reserve(TextContent),
     CommandInput {
-        text: String,
-        cursor: usize,
         history: Vec<String>,
-        history_index: Option<usize>,
     },
     Hand {
         item: Option<String>,
@@ -350,10 +343,9 @@ pub fn apply_window_drag(
 }
 
 impl WindowState {
+    /// A plain text window at a default 80x24 position.
     pub fn new_text(name: impl Into<String>, max_lines: usize) -> Self {
-        let name = name.into();
         Self {
-            name: name.clone(),
             widget_type: WidgetType::Text,
             content: WindowContent::Text(TextContent::new(name, max_lines)),
             position: WindowPosition {
@@ -364,31 +356,6 @@ impl WindowState {
             },
             visible: true,
             focused: false,
-            content_align: None,
-            ephemeral: false,
-        }
-    }
-
-    pub fn new_command_input(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            widget_type: WidgetType::CommandInput,
-            content: WindowContent::CommandInput {
-                text: String::new(),
-                cursor: 0,
-                history: Vec::new(),
-                history_index: None,
-            },
-            position: WindowPosition {
-                x: super::geometry::Col::new(0),
-                y: super::geometry::Row::new(23),
-                width: super::geometry::Width::new(80),
-                height: super::geometry::Height::new(1),
-            },
-            visible: true,
-            focused: false,
-            content_align: None,
-            ephemeral: false,
         }
     }
 }
@@ -494,115 +461,9 @@ mod tests {
     // WindowState::new_text tests
     // ===========================================
 
-    #[test]
-    fn test_new_text_window_name() {
-        let window = WindowState::new_text("main", 1000);
-        assert_eq!(window.name, "main");
-    }
-
-    #[test]
-    fn test_new_text_window_widget_type() {
-        let window = WindowState::new_text("test", 100);
-        assert_eq!(window.widget_type, WidgetType::Text);
-    }
-
-    #[test]
-    fn test_new_text_window_visible() {
-        let window = WindowState::new_text("test", 100);
-        assert!(window.visible);
-    }
-
-    #[test]
-    fn test_new_text_window_not_focused() {
-        let window = WindowState::new_text("test", 100);
-        assert!(!window.focused);
-    }
-
-    #[test]
-    fn test_new_text_window_default_position() {
-        let window = WindowState::new_text("test", 100);
-        assert_eq!(window.position.x.get(), 0);
-        assert_eq!(window.position.y.get(), 0);
-        assert_eq!(window.position.width.get(), 80);
-        assert_eq!(window.position.height.get(), 24);
-    }
-
-    #[test]
-    fn test_new_text_window_content_align_none() {
-        let window = WindowState::new_text("test", 100);
-        assert!(window.content_align.is_none());
-    }
-
-    #[test]
-    fn test_new_text_window_content_is_text() {
-        let window = WindowState::new_text("test", 100);
-        match window.content {
-            WindowContent::Text(_) => {} // Expected
-            _ => panic!("Expected Text content"),
-        }
-    }
-
-    #[test]
-    fn test_new_text_window_with_string() {
-        let window = WindowState::new_text(String::from("story"), 500);
-        assert_eq!(window.name, "story");
-    }
-
     // ===========================================
     // WindowState::new_command_input tests
     // ===========================================
-
-    #[test]
-    fn test_new_command_input_name() {
-        let window = WindowState::new_command_input("command");
-        assert_eq!(window.name, "command");
-    }
-
-    #[test]
-    fn test_new_command_input_widget_type() {
-        let window = WindowState::new_command_input("input");
-        assert_eq!(window.widget_type, WidgetType::CommandInput);
-    }
-
-    #[test]
-    fn test_new_command_input_visible() {
-        let window = WindowState::new_command_input("input");
-        assert!(window.visible);
-    }
-
-    #[test]
-    fn test_new_command_input_not_focused() {
-        let window = WindowState::new_command_input("input");
-        assert!(!window.focused);
-    }
-
-    #[test]
-    fn test_new_command_input_position() {
-        let window = WindowState::new_command_input("input");
-        assert_eq!(window.position.x.get(), 0);
-        assert_eq!(window.position.y.get(), 23);
-        assert_eq!(window.position.width.get(), 80);
-        assert_eq!(window.position.height.get(), 1);
-    }
-
-    #[test]
-    fn test_new_command_input_content() {
-        let window = WindowState::new_command_input("input");
-        match window.content {
-            WindowContent::CommandInput {
-                text,
-                cursor,
-                history,
-                history_index,
-            } => {
-                assert!(text.is_empty());
-                assert_eq!(cursor, 0);
-                assert!(history.is_empty());
-                assert!(history_index.is_none());
-            }
-            _ => panic!("Expected CommandInput content"),
-        }
-    }
 
     // ===========================================
     // WindowContent tests
@@ -671,24 +532,6 @@ mod tests {
     // ===========================================
     // WindowState clone tests
     // ===========================================
-
-    #[test]
-    fn test_window_state_clone() {
-        let window = WindowState::new_text("main", 1000);
-        let cloned = window.clone();
-        assert_eq!(cloned.name, window.name);
-        assert_eq!(cloned.widget_type, window.widget_type);
-        assert_eq!(cloned.visible, window.visible);
-        assert_eq!(cloned.focused, window.focused);
-    }
-
-    #[test]
-    fn test_window_state_debug() {
-        let window = WindowState::new_text("test", 100);
-        let debug_str = format!("{:?}", window);
-        assert!(debug_str.contains("WindowState"));
-        assert!(debug_str.contains("test"));
-    }
 
     // ========== apply_window_drag characterization ==========
     use crate::data::ui_state::DragOperation;

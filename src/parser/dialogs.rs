@@ -532,7 +532,6 @@ impl XmlParser {
                     elements.push(ParsedElement::DialogPanelOpen {
                         id,
                         title,
-                        save: save_position,
                     });
                 } else {
                     let location = Self::extract_attribute(tag_head, "location");
@@ -1180,7 +1179,6 @@ impl XmlParser {
                 links.push(crate::data::DialogLink {
                     id,
                     label: Self::extract_attribute(slice, "value").unwrap_or_default(),
-                    command: Self::extract_attribute(slice, "cmd").unwrap_or_default(),
                     layout: Self::parse_control_layout(slice),
                 });
             }
@@ -1197,9 +1195,6 @@ impl XmlParser {
             if let Some(id) = Self::extract_attribute(slice, "id") {
                 images.push(crate::data::DialogImage {
                     id,
-                    name: Self::extract_attribute(slice, "name").unwrap_or_default(),
-                    command: Self::extract_attribute(slice, "cmd").unwrap_or_default(),
-                    tooltip: Self::extract_attribute(slice, "tooltip").filter(|v| !v.is_empty()),
                     layout: Self::parse_control_layout(slice),
                 });
             }
@@ -1239,19 +1234,8 @@ impl XmlParser {
             };
             let slice = &remaining[..end];
             if let Some(id) = Self::extract_attribute(slice, "id") {
-                let name = Self::extract_attribute(slice, "name").unwrap_or_default();
-                let controls = Self::extract_attribute(slice, "controls")
-                    .map(|c| {
-                        c.split(',')
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    })
-                    .unwrap_or_default();
                 skins.push(crate::data::DialogSkin {
                     id,
-                    name,
-                    controls,
                     layout: Self::parse_control_layout(slice),
                 });
             }
@@ -1307,8 +1291,6 @@ impl XmlParser {
                     value: Self::extract_attribute(tag_slice, "value").unwrap_or_default(),
                     options,
                     command: Self::extract_attribute(tag_slice, "cmd").unwrap_or_default(),
-                    tooltip: Self::extract_attribute(tag_slice, "tooltip")
-                        .filter(|v| !v.is_empty()),
                     layout: Self::parse_control_layout(tag_slice),
                 });
             }

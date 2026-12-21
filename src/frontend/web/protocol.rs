@@ -195,17 +195,6 @@ pub fn hello(character: Option<String>, streams: Vec<String>, session: String, s
     )
 }
 
-/// Full state + scrollback (or resume replay, per `mode`); sent after the
-/// client's `resume`, and when a client lags too far behind the broadcast.
-pub fn snapshot(
-    state: &RemoteStateSnapshot,
-    lines: Vec<RemoteLine>,
-    mode: SnapshotMode,
-    seq: u64,
-) -> String {
-    snapshot_for(state, lines, mode, seq, SubscribeMode::Play)
-}
-
 /// Snapshot tailored to what the client is here for.
 ///
 /// A `Watch` client gets status only. That matters at connect: the text
@@ -1886,33 +1875,6 @@ mod tests {
     }
 
     #[test]
-    fn session_delta_and_snapshot_field() {
-        use crate::core::remote::{RemoteSessionInfo, SessionState};
-        let info = RemoteSessionInfo {
-            state: SessionState::Reconnecting,
-            character: Some("Testy".to_string()),
-            game: None,
-            attempt: Some(3),
-            error: None,
-            session_control: true,
-            webui_available: false,
-        };
-        let json: serde_json::Value =
-            serde_json::from_str(&delta(&RemoteDelta::Session(info.clone()), 5)).unwrap();
-        assert_eq!(json["t"], "session");
-        assert_eq!(json["d"]["state"], "reconnecting");
-        assert_eq!(json["d"]["attempt"], 3);
-        assert_eq!(json["d"]["session_control"], true);
-
-        let mut state = RemoteStateSnapshot::default();
-        state.session = info;
-        let json: serde_json::Value =
-            serde_json::from_str(&snapshot(&state, Vec::new(), SnapshotMode::Full, 0)).unwrap();
-        assert_eq!(json["d"]["session"]["state"], "reconnecting");
-        assert_eq!(json["d"]["session"]["character"], "Testy");
-    }
-
-    #[test]
     fn parse_wheel_pick_messages() {
         assert_eq!(
             parse_client_message(r#"{"t":"wheel_pick","d":{"key":"","path":[2]}}"#),
@@ -2249,26 +2211,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn snapshot_includes_state_and_lines() {
-        let mut state = RemoteStateSnapshot::default();
-        state.character = Some("Testy".to_string());
-        state.vitals.health = 73;
-        let lines = vec![RemoteLine {
-            seq: 7,
-            stream: "main".to_string(),
-            line: Arc::new(StyledLine {
-                segments: vec![TextSegment::plain("x")],
-                stream: "main".to_string(),
-                timestamp: None,
-            }),
-        }];
-        let json: serde_json::Value =
-            serde_json::from_str(&snapshot(&state, lines, SnapshotMode::Full, 7)).unwrap();
-        assert_eq!(json["t"], "snapshot");
-        assert_eq!(json["d"]["mode"], "full");
-        assert_eq!(json["d"]["character"], "Testy");
-        assert_eq!(json["d"]["vitals"]["health"], 73);
-        assert_eq!(json["d"]["text"][0]["seq"], 7);
-    }
 }

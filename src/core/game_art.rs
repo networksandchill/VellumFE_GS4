@@ -76,11 +76,6 @@ pub fn is_resolved(id: u32) -> bool {
     cached || missing
 }
 
-/// The on-disk path for `id`'s art, if we have it.
-pub fn cached_art(id: u32) -> Option<PathBuf> {
-    cache_path(id).filter(|p| p.exists())
-}
-
 /// True when `body` starts with the JPEG magic bytes.
 ///
 /// The endpoint answers a missing id with a redirect to an HTML error page,

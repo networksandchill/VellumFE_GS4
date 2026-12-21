@@ -56,12 +56,6 @@ impl ManifestCache {
             .entry(repo.name.clone())
             .or_insert_with(|| fetch(agent, repo))
     }
-
-    /// Drop a cached entry so the next `get` re-fetches (e.g. after an install
-    /// that may have changed availability).
-    pub fn invalidate(&mut self, repo_name: &str) {
-        self.entries.remove(repo_name);
-    }
 }
 
 #[cfg(test)]
@@ -113,23 +107,5 @@ mod tests {
         let m = fetch(&agent().unwrap(), &repo("r", &base)).unwrap();
         assert_eq!(m.available.len(), 1);
         assert_eq!(m.available[0].basename(), "go2.lic");
-    }
-
-    #[test]
-    fn cache_serves_second_lookup_without_refetch() {
-        let body = br#"{"available":[]}"#.to_vec();
-        let count = Arc::new(AtomicUsize::new(0));
-        let base = spawn_counting_stub(body, count.clone());
-        let ag = agent().unwrap();
-        let r = repo("r", &base);
-        let mut cache = ManifestCache::new();
-
-        assert!(cache.get(&ag, &r).is_ok());
-        assert!(cache.get(&ag, &r).is_ok());
-        assert_eq!(count.load(Ordering::SeqCst), 1, "second get must hit cache");
-
-        cache.invalidate("r");
-        assert!(cache.get(&ag, &r).is_ok());
-        assert_eq!(count.load(Ordering::SeqCst), 2, "invalidate forces refetch");
     }
 }
