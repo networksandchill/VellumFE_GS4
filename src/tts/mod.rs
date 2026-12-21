@@ -18,11 +18,13 @@
 //! navigation (next/previous/next-unread) always interrupts - that's the
 //! user grabbing the microphone.
 
+// Text-to-speech was removed along with the desktop GUI. This module is now a
+// no-op stub kept so core call sites compile; slated for removal.
+#![allow(dead_code, unused_variables)]
+
 use anyhow::Result;
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
-#[cfg(feature = "tts")]
-use tts::Tts;
 
 /// Events sent from TTS callbacks to the main event loop
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +69,6 @@ pub struct TtsManager {
     // Without the `tts` feature the engine field doesn't exist and
     // `ensure_initialized` never runs: every public method is a queue-only
     // no-op, which is also the behavior when TTS is disabled in config.
-    #[cfg(feature = "tts")]
-    engine: Option<Tts>,
 
     /// Speech queue in arrival order.
     queue: VecDeque<SpeechEntry>,
@@ -109,7 +109,6 @@ pub struct TtsManager {
     max_queue_size: usize,
 
     /// Event channel for TTS callbacks
-    #[cfg_attr(not(feature = "tts"), allow(dead_code))]
     event_tx: Sender<TtsEvent>,
     event_rx: Receiver<TtsEvent>,
 
@@ -127,8 +126,6 @@ impl TtsManager {
         let (event_tx, event_rx) = channel();
 
         Self {
-            #[cfg(feature = "tts")]
-            engine: None,
             queue: VecDeque::new(),
             current_index: None,
             speaking: false,
@@ -154,46 +151,6 @@ impl TtsManager {
 
     /// Initialize the TTS engine (lazy initialization)
     fn ensure_initialized(&mut self) -> Result<()> {
-        #[cfg(feature = "tts")]
-        if self.enabled && self.engine.is_none() {
-            tracing::info!("Initializing TTS engine...");
-            let mut tts = Tts::default()?;
-
-            // Query backend ranges
-            self.backend_min_rate = tts.min_rate();
-            self.backend_max_rate = tts.max_rate();
-            self.backend_normal_rate = tts.normal_rate();
-            self.backend_min_volume = tts.min_volume();
-            self.backend_max_volume = tts.max_volume();
-
-            tracing::info!(
-                "TTS backend ranges: rate={} to {} (normal {}), volume={} to {}",
-                self.backend_min_rate,
-                self.backend_max_rate,
-                self.backend_normal_rate,
-                self.backend_min_volume,
-                self.backend_max_volume
-            );
-
-            let normalized_rate = self.normalize_rate(self.rate);
-            let normalized_volume = self.normalize_volume(self.volume);
-            let _ = tts.set_rate(normalized_rate);
-            let _ = tts.set_volume(normalized_volume);
-
-            // Utterance-end drives auto-play; stop keeps `speaking` honest.
-            let end_tx = self.event_tx.clone();
-            tts.on_utterance_end(Some(Box::new(move |_id| {
-                let _ = end_tx.send(TtsEvent::UtteranceEnded);
-            })))?;
-            let stop_tx = self.event_tx.clone();
-            let _ = tts.on_utterance_stop(Some(Box::new(move |_id| {
-                let _ = stop_tx.send(TtsEvent::UtteranceStopped);
-            })));
-
-            self.engine = Some(tts);
-            self.apply_voice();
-            tracing::info!("TTS engine initialized successfully with callbacks");
-        }
         Ok(())
     }
 
@@ -318,13 +275,6 @@ impl TtsManager {
             return Ok(());
         }
         self.ensure_initialized()?;
-        #[cfg(feature = "tts")]
-        if let Some(ref mut engine) = self.engine {
-            let _ = engine.stop();
-            engine.speak(text, false)?;
-            self.speaking = true;
-            self.last_speak = Some(std::time::Instant::now());
-        }
         Ok(())
     }
 
@@ -442,20 +392,6 @@ impl TtsManager {
         if !self.enabled || self.muted {
             return;
         }
-        #[cfg(feature = "tts")]
-        if self.speaking {
-            let grace_passed = self
-                .last_speak
-                .is_none_or(|at| at.elapsed().as_millis() > 300);
-            if grace_passed {
-                if let Some(ref engine) = self.engine {
-                    if matches!(engine.is_speaking(), Ok(false)) {
-                        tracing::debug!("TTS pump: engine idle, clearing speaking flag");
-                        self.speaking = false;
-                    }
-                }
-            }
-        }
         if !self.speaking && self.queue.iter().any(|entry| !entry.spoken) {
             if let Err(err) = self.auto_play_next() {
                 tracing::warn!("TTS pump auto-play failed: {}", err);
@@ -470,7 +406,6 @@ impl TtsManager {
 
     /// Speak the entry at a specific index
     /// interrupt: if true, stops current speech before speaking (for manual navigation)
-    #[cfg_attr(not(feature = "tts"), allow(unused_variables))]
     fn speak_at_index(&mut self, index: usize, interrupt: bool) -> Result<()> {
         let Some(entry) = self.queue.get(index) else {
             return Ok(());
@@ -482,18 +417,6 @@ impl TtsManager {
             entry.text.clone()
         };
 
-        #[cfg(feature = "tts")]
-        if let Some(ref mut engine) = self.engine {
-            tracing::debug!("Speaking [{}]: {}", entry.source_window, text);
-
-            if interrupt {
-                let _ = engine.stop();
-            }
-
-            engine.speak(&text, false)?;
-            self.speaking = true;
-            self.last_speak = Some(std::time::Instant::now());
-        }
         if let Some(entry) = self.queue.get_mut(index) {
             entry.spoken = true;
         }
@@ -508,10 +431,6 @@ impl TtsManager {
     /// (which include read entries). Without the skip, the pump watchdog
     /// would resume the backlog on the next frame.
     pub fn stop(&mut self) -> Result<()> {
-        #[cfg(feature = "tts")]
-        if let Some(ref mut engine) = self.engine {
-            engine.stop()?;
-        }
         self.speaking = false;
         for entry in self.queue.iter_mut() {
             entry.spoken = true;
@@ -587,26 +506,16 @@ impl TtsManager {
     }
 
     /// Set the config-space rate directly (0.5..=3.0) and apply it.
-    #[cfg_attr(not(feature = "tts"), allow(unused_variables))]
     pub fn set_rate(&mut self, rate: f32) -> Result<()> {
         self.rate = rate.clamp(0.5, 3.0);
         let normalized = self.normalize_rate(self.rate);
-        #[cfg(feature = "tts")]
-        if let Some(ref mut engine) = self.engine {
-            engine.set_rate(normalized)?;
-        }
         Ok(())
     }
 
     /// Set the config-space volume directly (0.0..=1.0) and apply it.
-    #[cfg_attr(not(feature = "tts"), allow(unused_variables))]
     pub fn set_volume(&mut self, volume: f32) -> Result<()> {
         self.volume = volume.clamp(0.0, 1.0);
         let normalized = self.normalize_volume(self.volume);
-        #[cfg(feature = "tts")]
-        if let Some(ref mut engine) = self.engine {
-            engine.set_volume(normalized)?;
-        }
         Ok(())
     }
 
@@ -645,17 +554,6 @@ impl TtsManager {
     /// Names of the voices the backend offers (empty when the engine is off,
     /// uninitialized, or the platform doesn't enumerate voices).
     pub fn available_voices(&mut self) -> Vec<String> {
-        #[cfg(feature = "tts")]
-        {
-            if self.enabled {
-                let _ = self.ensure_initialized();
-            }
-            if let Some(ref engine) = self.engine {
-                if let Ok(voices) = engine.voices() {
-                    return voices.iter().map(|voice| voice.name()).collect();
-                }
-            }
-        }
         Vec::new()
     }
 
@@ -668,21 +566,6 @@ impl TtsManager {
 
     /// Apply the preferred voice to the live engine, if both exist.
     fn apply_voice(&mut self) {
-        #[cfg(feature = "tts")]
-        if let (Some(engine), Some(wanted)) = (self.engine.as_mut(), self.voice.as_deref()) {
-            match engine.voices() {
-                Ok(voices) => {
-                    if let Some(voice) = voices.iter().find(|v| v.name() == wanted) {
-                        if let Err(err) = engine.set_voice(voice) {
-                            tracing::warn!("TTS set_voice '{}' failed: {}", wanted, err);
-                        }
-                    } else {
-                        tracing::warn!("TTS voice '{}' not found; keeping default", wanted);
-                    }
-                }
-                Err(err) => tracing::warn!("TTS voices() failed: {}", err),
-            }
-        }
     }
 
     /// Try to receive a TTS event from the callback channel (non-blocking)

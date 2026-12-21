@@ -45,127 +45,6 @@ fn core_and_data_do_not_reference_frontend() {
 }
 
 #[test]
-fn gui_does_not_reference_tui() {
-    // The GUI and TUI are peer frontends sharing core/, data/, and
-    // frontend/common/. Anything both need belongs in one of those shared
-    // layers (e.g. parse_color_flexible lives in frontend/common/color.rs),
-    // never imported across frontends.
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut violations = Vec::new();
-    scan_dir(
-        &src.join("frontend/gui"),
-        &["crate::frontend::tui", "super::tui", "ratatui", "crossterm"],
-        &mut violations,
-    );
-    assert!(
-        violations.is_empty(),
-        "frontend/gui/ must not reference frontend/tui/ or terminal crates.\n\
-         Move shared logic to core/, data/, or frontend/common/.\n\
-         Violations:\n{}",
-        violations.join("\n")
-    );
-}
-
-#[test]
-fn gui_does_not_reference_tui_placement() {
-    // TuiPlacement (src/config/widgets.rs) is TUI-only per-window state
-    // (terminal-cell geometry, TUI show/hide selection), flattened into
-    // WindowBase's on-disk shape but split out as its own type specifically
-    // so the GUI cannot reach it — the GUI has its own selection/placement
-    // (hidden_tabs, main_window_rects/zones/groups). Reaching `.placement`
-    // or naming `TuiPlacement` from GUI code reintroduces the coupling that
-    // caused loading a layout in one frontend to wreck the other's tab set.
-    // Fields behind this boundary: row/col/rows/cols/min_rows/max_rows/
-    // min_cols/max_cols/visibility/show_title/title_position.
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut violations = Vec::new();
-    scan_dir(
-        &src.join("frontend/gui"),
-        &[".placement", "TuiPlacement"],
-        &mut violations,
-    );
-    assert!(
-        violations.is_empty(),
-        "frontend/gui/ must not reference WindowBase.placement or TuiPlacement — \
-         the GUI has its own selection/placement (hidden_tabs, main_window_rects/zones/groups).\n\
-         Violations:\n{}",
-        violations.join("\n")
-    );
-}
-
-#[test]
-fn gui_does_not_use_tui_show_hide_selection() {
-    // `placement.visibility` is the TUI's SELECTION of which catalog windows
-    // it shows; the GUI's selection is `hidden_tabs` in its own
-    // layout_v1.json. Core's `set_known_window_shown` / `hide_window` /
-    // `show_window` all write the TUI slot (plus a "Window 'X' hidden"
-    // message and the ".savelayout" tip), so GUI code must not call them —
-    // a GUI hide goes through `VellumGuiApp::gui_set_tab_shown`, and the
-    // shared dialog-popup bookkeeping through
-    // `AppCore::sync_dialog_popup_allow_set`.
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut violations = Vec::new();
-    scan_dir(
-        &src.join("frontend/gui"),
-        &["set_known_window_shown(", ".hide_window(", ".show_window("],
-        &mut violations,
-    );
-    assert!(
-        violations.is_empty(),
-        "frontend/gui/ must not drive the TUI's show/hide selection. \
-         Use VellumGuiApp::gui_set_tab_shown (hidden_tabs) instead.\nViolations:\n{}",
-        violations.join("\n")
-    );
-}
-
-#[test]
-fn gui_does_not_assign_config_active_theme() {
-    // Theme is presentation, so it is per-frontend: `config.active_theme`
-    // (per-character config.toml) is the TUI's slot; `ui_settings
-    // .active_theme` (layout_v1.json) is the GUI's. The GUI must never
-    // ASSIGN the TUI's slot. Reads are allowed only in the single
-    // first-run fallback `VellumGuiApp::gui_theme_id`, which lives in
-    // src/frontend/gui/app/theme.rs — the one allowlisted file.
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut violations = Vec::new();
-    scan_dir(
-        &src.join("frontend/gui"),
-        &["config.active_theme ="],
-        &mut violations,
-    );
-    assert!(
-        violations.is_empty(),
-        "frontend/gui/ must not assign config.active_theme (the TUI's theme slot). \
-         Write the GUI slot via VellumGuiApp::set_gui_theme_id instead.\nViolations:\n{}",
-        violations.join("\n")
-    );
-
-    // And the read side: only the documented fallback file may read it, and
-    // only in real code (prose mentions are fine anywhere).
-    let mut reads = Vec::new();
-    scan_dir(
-        &src.join("frontend/gui"),
-        &["config.active_theme"],
-        &mut reads,
-    );
-    let stray: Vec<&String> = reads
-        .iter()
-        .filter(|v| {
-            let code = v.rsplit_once(": ").map(|(_, c)| c).unwrap_or(v);
-            !code.starts_with("//")
-        })
-        .filter(|v| !v.replace(char::from(92u8), "/").contains("app/theme.rs"))
-        .collect();
-    assert!(
-        stray.is_empty(),
-        "config.active_theme may only be read in the documented first-run \
-         fallback (VellumGuiApp::gui_theme_id, src/frontend/gui/app/theme.rs).\
-         \nViolations:\n{:#?}",
-        stray
-    );
-}
-
-#[test]
 fn core_and_data_do_not_reference_egui() {
     // Rendering stays in frontends: core/, data/, and config/ must compile
     // without any UI toolkit.
@@ -251,19 +130,17 @@ fn config_root_stays_a_facade() {
 #[test]
 fn split_parents_stay_facades() {
     // The 2026-08 monolith splits moved impl blocks into submodules
-    // (frontend/gui/app/, core/app_core/state/, frontend/tui/window_editor/,
-    // core/messages/, frontend/gui/app/widgets/, parser/). The residual
+    // (core/app_core/state/, frontend/tui/window_editor/,
+    // core/messages/, parser/). The residual
     // parents hold the type definitions, dispatchers, and (for now) the test
     // modules — new methods belong in the matching submodule. Limits are the
     // current size rounded up a little; if one trips, move code down into a
     // submodule instead of raising the cap.
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let caps: &[(&str, usize)] = &[
-        ("src/frontend/gui/app.rs", 3600),
         ("src/core/app_core/state.rs", 2100),
         ("src/frontend/tui/window_editor.rs", 1700),
         ("src/core/messages.rs", 800),
-        ("src/frontend/gui/app/widgets.rs", 700),
         ("src/parser.rs", 1100),
     ];
     let mut violations = Vec::new();

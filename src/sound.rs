@@ -6,30 +6,22 @@
 //! provides helpers for seeding a default `~/.vellum-fe/sounds` directory so the
 //! application can ship bundled effects.
 
+// Audio output was removed along with the desktop GUI. This module is now a
+// no-op stub kept so core call sites compile; slated for removal.
+#![allow(dead_code, unused_variables)]
+
 use anyhow::Result;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tracing::{debug, warn};
 
-#[cfg(feature = "sound")]
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
-#[cfg(feature = "sound")]
-use std::fs::File;
-#[cfg(feature = "sound")]
-use std::io::BufReader;
 
 /// Sound player for playing audio files
 pub struct SoundPlayer {
-    #[cfg(feature = "sound")]
-    _stream: OutputStream,
-    #[cfg(feature = "sound")]
-    stream_handle: OutputStreamHandle,
     enabled: bool,
     volume: f32,
-    #[cfg_attr(not(feature = "sound"), allow(dead_code))]
     cooldown_map: Arc<Mutex<std::collections::HashMap<String, Instant>>>,
-    #[cfg_attr(not(feature = "sound"), allow(dead_code))]
     cooldown_duration: std::time::Duration,
 }
 
@@ -39,28 +31,7 @@ impl SoundPlayer {
     /// If `enabled` is false, skip audio device initialization entirely.
     /// This avoids the ~10 second timeout on systems without audio hardware.
     pub fn new(enabled: bool, volume: f32, cooldown_ms: u64) -> Result<Self> {
-        #[cfg(feature = "sound")]
-        {
-            // Skip rodio initialization if sound is disabled
-            // This avoids the ~10 second timeout on systems without audio hardware
-            if !enabled {
-                debug!("Sound system disabled - skipping audio device initialization");
-                return Err(anyhow::anyhow!("Sound disabled by configuration"));
-            }
 
-            let (stream, stream_handle) = OutputStream::try_default()?;
-
-            Ok(Self {
-                _stream: stream,
-                stream_handle,
-                enabled,
-                volume: volume.clamp(0.0, 1.0),
-                cooldown_map: Arc::new(Mutex::new(std::collections::HashMap::new())),
-                cooldown_duration: std::time::Duration::from_millis(cooldown_ms),
-            })
-        }
-
-        #[cfg(not(feature = "sound"))]
         {
             Ok(Self {
                 enabled,
@@ -94,7 +65,6 @@ impl SoundPlayer {
         debug!("Sound player cooldown set to: {} ms", cooldown_ms);
     }
 
-    #[cfg_attr(not(feature = "sound"), allow(dead_code))]
     fn lock_cooldown_map(
         &self,
     ) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, Instant>> {
@@ -108,7 +78,6 @@ impl SoundPlayer {
     }
 
     /// Check if a sound is on cooldown
-    #[cfg_attr(not(feature = "sound"), allow(dead_code))]
     fn is_on_cooldown(&self, sound_id: &str) -> bool {
         let map = self.lock_cooldown_map();
         if let Some(last_played) = map.get(sound_id) {
@@ -119,67 +88,13 @@ impl SoundPlayer {
     }
 
     /// Set the cooldown for a sound
-    #[cfg_attr(not(feature = "sound"), allow(dead_code))]
     fn set_cooldown(&self, sound_id: String) {
         let mut map = self.lock_cooldown_map();
         map.insert(sound_id, Instant::now());
     }
 
-    /// Play a sound file
-    ///
-    /// # Arguments
-    /// * `path` - Path to the sound file (supports WAV, MP3, OGG, FLAC)
-    /// * `volume_override` - Optional volume override for this sound (0.0 to 1.0)
-    /// * `sound_id` - Identifier for cooldown tracking (usually the file path)
-    #[cfg(feature = "sound")]
-    pub fn play(&self, path: &PathBuf, volume_override: Option<f32>, sound_id: &str) -> Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
-
-        // Check cooldown
-        if self.is_on_cooldown(sound_id) {
-            debug!("Sound '{}' is on cooldown, skipping", sound_id);
-            return Ok(());
-        }
-
-        // Open the file
-        let file = match File::open(path) {
-            Ok(f) => f,
-            Err(e) => {
-                warn!("Failed to open sound file {:?}: {}", path, e);
-                return Ok(()); // Don't error, just skip
-            }
-        };
-
-        // Decode the audio file
-        let source = match Decoder::new(BufReader::new(file)) {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("Failed to decode sound file {:?}: {}", path, e);
-                return Ok(());
-            }
-        };
-
-        // Calculate final volume
-        let volume = volume_override.unwrap_or(self.volume);
-        let volume = volume.clamp(0.0, 1.0);
-
-        // Create a sink and play
-        let sink = Sink::try_new(&self.stream_handle)?;
-        sink.set_volume(volume);
-        sink.append(source);
-        sink.detach(); // Play in background
-
-        // Set cooldown
-        self.set_cooldown(sound_id.to_string());
-
-        debug!("Playing sound: {:?} at volume {}", path, volume);
-        Ok(())
-    }
 
     /// Play stub for when sound feature is disabled
-    #[cfg(not(feature = "sound"))]
     pub fn play(
         &self,
         _path: &PathBuf,

@@ -68,7 +68,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libspeechd-dev libclang-dev libudev-dev
+          sudo apt-get install -y pkg-config libclang-dev libdbus-1-dev
 
       - name: Build release
         run: cargo build --release
@@ -130,12 +130,10 @@ jobs:
           
           Requirements:
             - GLIBC-based distro (Ubuntu 22.04+, Fedora 36+, etc.)
-            - ALSA runtime for audio (e.g., libasound2)
             - X11/Wayland clipboard libraries (desktop environments usually include these)
           
           Notes:
             - If you encounter GLIBC version errors on older distros, please open an issue; we can add a more portable build.
-            - Ensure your user has access to audio devices (e.g., is in the 'audio' group on some distros).
           EOF
           PKG_TGZ="vellum-fe-linux-x86_64.tar.gz"
           tar -czf "$PKG_TGZ" "$BIN_BASENAME" README-Linux.txt
@@ -211,178 +209,6 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
           if-no-files-found: error
-
-  android:
-    name: Build (Android arm64)
-    needs: version-check
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust with Android target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk
-
-      - name: Build core (arm64)
-        run: |
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs \
-            build --release -p vellum-android
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Assemble signed release APK
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          VELLUM_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          VELLUM_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          VELLUM_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.p12"
-          export VELLUM_ANDROID_KEYSTORE="$RUNNER_TEMP/release.p12"
-          gradle -p android :app:assembleRelease
-
-      - name: Package artifact
-        run: |
-          mkdir -p dist
-          cp android/app/build/outputs/apk/release/app-release.apk \
-            dist/vellum-fe-android-arm64.apk
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-apk
-          path: dist/*.apk
-          if-no-files-found: error
-
-  ios:
-    name: Build (iOS, TestFlight upload)
-    needs: version-check
-    # Pinned: App Store Connect requires the iOS 26 SDK (Xcode 26+), but
-    # macos-latest is mid-migration and can still hand out macOS 15
-    # machines whose default Xcode is 16.4 (iOS 18.5 SDK).
-    runs-on: macos-26
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust with iOS device target
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build iOS core (device slice)
-        run: cargo build --release -p vellum-ios --target aarch64-apple-ios
-
-      - name: Generate Xcode project
-        run: |
-          brew install xcodegen
-          cd ios && xcodegen generate
-
-      - name: Import distribution certificate into a temp keychain
-        env:
-          P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
-        run: |
-          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(uuidgen)"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          echo "$P12_BASE64" | base64 -d > "$RUNNER_TEMP/distribution.p12"
-          security import "$RUNNER_TEMP/distribution.p12" -k "$KEYCHAIN" \
-            -P "$P12_PASSWORD" -T /usr/bin/codesign
-          rm -f "$RUNNER_TEMP/distribution.p12"
-          # Without this, codesign hangs forever on a keychain UI prompt
-          # that a headless runner can never answer.
-          security set-key-partition-list -S apple-tool:,apple: \
-            -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
-          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
-
-      - name: Write App Store Connect API key
-        env:
-          ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/asc"
-          printf '%s\n' "$ASC_PRIVATE_KEY" > "$RUNNER_TEMP/asc/AuthKey.p8"
-
-      - name: Derive TestFlight version from tag
-        run: |
-          # CFBundleShortVersionString must be plain x.y.z — strip the
-          # leading v and any -beta.N suffix. On a non-version ref
-          # (manual dispatch from a branch) skip the override and let
-          # project.yml's MARKETING_VERSION stand.
-          REF="${{ inputs.tag || github.ref_name }}"
-          VER="${REF#v}"
-          VER="${VER%%-*}"
-          if [[ "$VER" =~ ^[0-9]+(\.[0-9]+){2}$ ]]; then
-            echo "MARKETING_VERSION_OVERRIDE=MARKETING_VERSION=$VER" >> "$GITHUB_ENV"
-          fi
-
-      - name: Install provisioning profile
-        run: |
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          cp ios/ci/VellumFE_AppStore.mobileprovision \
-            "$HOME/Library/MobileDevice/Provisioning Profiles/"
-
-      - name: Archive (manual distribution signing)
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          # Manual signing with the committed App Store profile: automatic
-          # signing archives with a *development* profile, which needs a
-          # registered device (a fresh team has none), and refuses a
-          # distribution-identity override as "conflicting".
-          # $MARKETING_VERSION_OVERRIDE stays unquoted on purpose: empty
-          # on non-version refs, a single VAR=value arg otherwise.
-          xcodebuild archive \
-            -project ios/VellumFE.xcodeproj \
-            -scheme VellumFE \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/VellumFE.xcarchive" \
-            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Manual \
-            CODE_SIGN_IDENTITY="Apple Distribution" \
-            PROVISIONING_PROFILE_SPECIFIER="VellumFE AppStore" \
-            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
-            $MARKETING_VERSION_OVERRIDE
-
-      - name: Upload to TestFlight
-        env:
-          APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
-          APPSTORE_ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
-        run: |
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/VellumFE.xcarchive" \
-            -exportOptionsPlist ios/ExportOptions.plist \
-            -exportPath "$RUNNER_TEMP/export" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey.p8" \
-            -authenticationKeyID "$APPSTORE_API_KEY_ID" \
-            -authenticationKeyIssuerID "$APPSTORE_ISSUER_ID"
-
-      - name: Delete temp keychain
-        if: always()
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
 
   macos-arm:
     name: Build (macOS arm64)
@@ -657,7 +483,7 @@ jobs:
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [build, android, ios, macos-arm, macos-intel, macos-universal]
+    needs: [build, macos-arm, macos-intel, macos-universal]
     # Publish whatever built rather than discarding every artifact because
     # one platform failed (a flaky dmg step shouldn't sink the Windows
     # build). Runs as long as at least one build job succeeded; the notes
@@ -718,16 +544,11 @@ jobs:
             fi
           }
           {
-            echo "iOS ships via TestFlight (uploaded by this run), not as a"
-            echo "downloadable asset here."
-            echo
             # Partial release: name the platforms whose builds failed so
             # missing assets are explicit, not mysterious. A later re-run of
             # the failed jobs adds their assets to this same release.
             missing=()
             [ "${{ needs.build.result }}" = "success" ] || missing+=("Windows / Linux")
-            [ "${{ needs.android.result }}" = "success" ] || missing+=("Android")
-            [ "${{ needs.ios.result }}" = "success" ] || missing+=("iOS (TestFlight upload)")
             [ "${{ needs.macos-universal.result }}" = "success" ] || missing+=("macOS")
             if [ ${#missing[@]} -gt 0 ]; then
               echo "> [!WARNING]"

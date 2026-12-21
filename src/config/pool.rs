@@ -1679,54 +1679,7 @@ mod tests {
         assert_eq!(read.scale, Some(0.5));
     }
 
-    #[cfg(feature = "gui")]
-    #[test]
-    fn embedded_metadata_hydrates_a_sidecar_on_first_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let image = dir.path().join("shared.png");
-        image::save_buffer(&image, &[0xff; 4], 1, 1, image::ExtendedColorType::Rgba8).unwrap();
 
-        // A shared image arrives with metadata inside and no sidecar file.
-        crate::config::png_meta::write_embedded(
-            &image,
-            "kind = \"creature\"\nsize = 2.0\n[anchors]\nfeet = [0.5, 0.9]\n",
-        )
-        .unwrap();
-        assert!(!dir.path().join("shared.toml").exists());
-
-        let read: CreatureSidecar = read_sidecar(&image).unwrap();
-        assert_eq!(read.size, Some(2.0));
-        assert_eq!(read.anchors["feet"], [0.5, 0.9]);
-        // First read extracted the working copy next to the art.
-        assert!(dir.path().join("shared.toml").exists());
-
-        // The sidecar file now wins: divergent edits there are what loads.
-        std::fs::write(dir.path().join("shared.toml"), "kind = \"creature\"\nsize = 3.0\n")
-            .unwrap();
-        let read: CreatureSidecar = read_sidecar(&image).unwrap();
-        assert_eq!(read.size, Some(3.0));
-    }
-
-    #[cfg(feature = "gui")]
-    #[test]
-    fn sidecar_writers_bake_embedded_metadata_into_png_images() {
-        let dir = tempfile::tempdir().unwrap();
-        let image = dir.path().join("cal.png");
-        image::save_buffer(&image, &[0xff; 4], 1, 1, image::ExtendedColorType::Rgba8).unwrap();
-
-        let mut anchors = HashMap::new();
-        anchors.insert("head".to_string(), [0.5, 0.1]);
-        write_doll_sidecar(&image, &anchors, &DollDotSpec::default()).unwrap();
-
-        // The image now carries the identical TOML inside: share the PNG
-        // alone and the calibration travels.
-        let embedded = crate::config::png_meta::read_embedded(&image).unwrap();
-        let sidecar_file = std::fs::read_to_string(dir.path().join("cal.toml")).unwrap();
-        assert_eq!(embedded, sidecar_file);
-        assert!(embedded.contains("kind = \"doll\""));
-        // And the baked PNG still decodes.
-        assert!(image::open(&image).is_ok());
-    }
 
     #[test]
     fn read_sidecar_missing_or_broken_is_none() {

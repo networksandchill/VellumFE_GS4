@@ -1,21 +1,20 @@
 [workspace]
-members = ["android/rust", "ios/rust"]
 
 [package]
 name = "vellum-fe"
 version = "0.3.0-beta.52"
 edition = "2021"
 authors = ["Nisugi"]
-description = "Modern, high-performance multi-frontend (TUI/GUI) client for GemStone IV"
+description = "Terminal (TUI) and web/PWA client for GemStone IV"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/Nisugi/VellumFE"
 
 [[bin]]
 name = "vellum-fe"
 path = "src/main.rs"
-# The desktop binary always ships both frontends; the feature split exists so
-# the library builds with --no-default-features for Android (headless + web).
-required-features = ["tui", "gui", "desktop"]
+# The binary needs the TUI and desktop OS integrations; the library still
+# builds with --no-default-features (core + parser + network + web + headless).
+required-features = ["tui", "desktop"]
 
 [dependencies]
 # Core async runtime
@@ -29,13 +28,6 @@ ratatui = { version = "0.29", optional = true }
 crossterm = { git = "https://github.com/Nisugi/crossterm.git", branch = "dev", features = ["event-stream"], optional = true }
 tui-textarea = { version = "0.7", optional = true }
 unicode-segmentation = { version = "1", optional = true }
-
-# GUI (numpad-aware fork)
-egui = { git = "https://github.com/Nisugi/egui.git", branch = "numpad-support", package = "egui", optional = true, features = ["callstack"] }
-eframe = { git = "https://github.com/Nisugi/egui.git", branch = "numpad-support", package = "eframe", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"], optional = true }
-fontdb = { version = "0.23", optional = true }  # System font discovery for per-window font selection
-skrifa = { version = "0.42", default-features = false, features = ["std"], optional = true }  # Same parser epaint uses; pre-validate picked fonts (epaint panics on unparseable font data)
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"], optional = true }  # Skin image decoding (backgrounds, icons) + custom-emoji GIF animation frames
 
 # Serialization
 serde = { version = "1", features = ["derive", "rc"] }
@@ -96,16 +88,6 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }  # .
 # + skin assets that make a UI. Deflate only — no extra codecs.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
-# Sound (optional)
-rodio = { version = "0.19", optional = true }
-
-# Gamepad input for the GUI (Windows WGI, Linux evdev, macOS IOKit).
-# Desktop-only: the mobile builds get controllers via the browser Gamepad API.
-gilrs = { version = "0.11", optional = true }
-
-# TTS - Text-to-speech (feature-gated; stub on non-desktop builds)
-tts = { version = "0.26", optional = true }
-
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -136,14 +118,10 @@ open = { version = "5", optional = true }
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "vendored"], optional = true }
 
 [features]
-# The Android build is `--no-default-features`: core + parser + network +
-# web frontend + (Phase A2) headless runtime only.
-default = ["tui", "gui", "sound", "tts", "desktop", "gamepad"]
+# `--no-default-features`: core + parser + network + web frontend +
+# headless runtime only (CI gates that this still builds).
+default = ["tui", "desktop"]
 tui = ["dep:ratatui", "dep:crossterm", "dep:tui-textarea", "dep:unicode-segmentation"]
-gui = ["dep:egui", "dep:eframe", "dep:fontdb", "dep:skrifa", "dep:image"]
-gamepad = ["dep:gilrs"]
-sound = ["dep:rodio"]
-tts = ["dep:tts"]
 # Desktop OS integrations: clipboard, browser-open, process inspection,
 # credential store, terminal password prompt.
 desktop = ["dep:arboard", "dep:open", "dep:sysinfo", "dep:keyring", "dep:rpassword"]
@@ -169,9 +147,8 @@ windows = { version = "0.58", features = [
 ]}
 
 # Optimize dependencies even in dev builds: our code stays opt-level 0 for
-# fast incremental compiles and clean debugging, but egui rendering and PNG
-# decoding (skin loads froze the debug build for ~15s unoptimized) run at
-# near-release speed.
+# fast incremental compiles and clean debugging, while regex/XML/TLS-heavy
+# dependencies run at near-release speed.
 [profile.dev.package."*"]
 opt-level = 2
 
@@ -183,6 +160,3 @@ codegen-units = 1
 [dev-dependencies]
 tempfile = "3.24.0"
 
-[patch.crates-io]
-egui = { git = "https://github.com/Nisugi/egui.git", branch = "numpad-support", package = "egui" }
-gpu-allocator = { path = "vendor/gpu-allocator-0.28.0" }

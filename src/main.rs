@@ -1,6 +1,7 @@
-//! VellumFE - Multi-frontend GemStone IV client
+//! VellumFE - GemStone IV client
 //!
-//! Supports both TUI (ratatui) and GUI (egui) frontends with shared core logic.
+//! Terminal (ratatui) frontend plus a headless core that serves the web/PWA
+//! client, sharing one core.
 
 mod clipboard;
 mod cmdlist;
@@ -31,7 +32,7 @@ use std::path::PathBuf;
 #[derive(ClapParser)]
 #[command(name = "vellum-fe")]
 #[command(version)]
-#[command(about = "Multi-frontend GemStone IV client", long_about = None)]
+#[command(about = "GemStone IV client: terminal UI plus web/PWA", long_about = None)]
 struct Cli {
     /// Configuration file path
     #[arg(short, long, value_name = "FILE")]
@@ -91,17 +92,13 @@ struct Cli {
     /// Launch a saved launcher profile by name (from launcher.toml).
     /// Connection settings come from the profile; the password is resolved
     /// from the OS credential store, or prompted for if not saved.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["direct", "key", "launcher"])]
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["direct", "key"])]
     launch_profile: Option<String>,
 
     /// Internal launcher-to-child guard against profile edits between
     /// confirmation and child startup.
     #[arg(long, value_name = "DIGEST", requires = "launch_profile", hide = true)]
     launch_target_fingerprint: Option<String>,
-
-    /// Open the graphical launcher (also the default when run with no arguments)
-    #[arg(long)]
-    launcher: bool,
 
     /// Login key for Lich proxy connections (provided by Lich as %key%)
     /// This key is sent to the game server for authentication when connecting via Lich
@@ -131,7 +128,6 @@ struct Cli {
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum FrontendType {
     Tui,
-    Gui,
     /// Core + web server only, no local UI — a browser at /play or /despana
     /// (or the Android WebView shell at /play) is the interface.
     Headless,
@@ -170,20 +166,6 @@ impl DirectGameArg {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Vellum Studio: standalone art authoring — calibrate pool frames and
-    /// creature sprites without launching the game
-    Studio {
-        /// Room uid to prefill new-scene naming with (client launch)
-        #[arg(long)]
-        room_uid: Option<i64>,
-        /// Room title to prefill new-scene naming with
-        #[arg(long)]
-        room_title: Option<String>,
-        /// Mapdb location to prefill new-scene naming with
-        #[arg(long)]
-        room_location: Option<String>,
-    },
-
     /// Validate layout configuration
     ValidateLayout {
         /// Layout file to validate
@@ -348,32 +330,6 @@ fn main() -> Result<()> {
     // Handle subcommands
     if let Some(command) = cli.command {
         match command {
-            Commands::Studio {
-                room_uid,
-                room_title,
-                room_location,
-            } => {
-                #[cfg(feature = "gui")]
-                {
-                    #[cfg(windows)]
-                    detach_exclusive_console();
-                    let context = frontend::gui::studio::StudioRoomContext {
-                        uid: room_uid,
-                        title: room_title,
-                        location: room_location,
-                    };
-                    return frontend::gui::studio::run_studio(Some(context));
-                }
-                #[cfg(not(feature = "gui"))]
-                {
-                    let _ = (room_uid, room_title, room_location);
-                    eprintln!(
-                        "✗ This build has no GUI support; Vellum Studio needs the gui feature"
-                    );
-                    std::process::exit(1);
-                }
-            }
-
             Commands::ValidateLayout { layout } => {
                 // Load the layout file
                 let layout_result = if let Some(path) = layout {
@@ -759,14 +715,6 @@ fn main() -> Result<()> {
 
     // (custom data directory was applied before subcommand dispatch)
 
-    // Launcher mode: explicit --launcher, or a bare double-click/no-args
-    // start. Sessions are spawned from there as separate processes.
-    if cli.launcher || std::env::args_os().len() <= 1 {
-        #[cfg(windows)]
-        detach_exclusive_console();
-        return frontend::gui::launcher::run_launcher();
-    }
-
     // Apply a saved launcher profile: fills the same fields the equivalent
     // CLI switches would have set (explicit CLI switches win over profile
     // values). Returns the resolved game code for direct connections.
@@ -870,11 +818,6 @@ fn main() -> Result<()> {
                 console_size_profile,
             )?
         }
-        FrontendType::Gui => {
-            #[cfg(windows)]
-            detach_exclusive_console();
-            run_gui(config, direct_config, login_key)?
-        }
         FrontendType::Headless => {
             if let Some(web_client) = applied_profile.web_client {
                 frontend::headless::run_launcher_web_client(
@@ -899,24 +842,6 @@ fn main() -> Result<()> {
     frontend::web::shutdown();
 
     Ok(())
-}
-
-/// Drop the console Windows auto-creates for a double-clicked console-
-/// subsystem exe, so no empty black window sits behind the launcher/GUI.
-/// Only detaches when this process is the console's sole owner - launching
-/// from a terminal keeps that terminal attached (count > 1), so prompts and
-/// --help output still work there.
-#[cfg(windows)]
-fn detach_exclusive_console() {
-    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
-    // SAFETY: plain Win32 queries; a 2-slot buffer suffices because only
-    // "exactly one attached process" matters.
-    unsafe {
-        let mut pids = [0u32; 2];
-        if GetConsoleProcessList(&mut pids) == 1 {
-            let _ = FreeConsole();
-        }
-    }
 }
 
 #[derive(Debug, Default)]
@@ -946,8 +871,8 @@ fn apply_profile_frontend(
         Some(web_client)
     } else {
         cli.frontend = match profile.frontend {
-            LaunchFrontend::Gui => FrontendType::Gui,
-            LaunchFrontend::Tui => FrontendType::Tui,
+            // The desktop GUI is gone; saved GUI profiles open the TUI.
+            LaunchFrontend::Gui | LaunchFrontend::Tui => FrontendType::Tui,
         };
         None
     }
@@ -1112,25 +1037,6 @@ fn apply_launch_profile(cli: &mut Cli, name: &str) -> Result<AppliedLaunchProfil
     })
 }
 
-/// Run GUI frontend
-fn run_gui(
-    config: config::Config,
-    direct: Option<network::DirectConnectConfig>,
-    login_key: Option<String>,
-) -> Result<()> {
-    use core::AppCore;
-    use frontend::EguiApp;
-
-    // Create core application state
-    let app_core = AppCore::new(config)?;
-
-    // Create and run GUI
-    let app = EguiApp::new(app_core, direct, login_key);
-    app.run()?;
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1174,7 +1080,7 @@ mod tests {
 
         profile.select_frontend(LaunchFrontend::Gui);
         assert_eq!(apply_profile_frontend(&mut cli, &profile), None);
-        assert!(matches!(cli.frontend, FrontendType::Gui));
+        assert!(matches!(cli.frontend, FrontendType::Tui));
 
         profile.select_frontend(LaunchFrontend::Tui);
         assert_eq!(apply_profile_frontend(&mut cli, &profile), None);

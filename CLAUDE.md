@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-VellumFE is a modern client for GemStone IV (text-based MUD) built in Rust, GPL-3.0-or-later. A shared core drives four frontends: TUI (ratatui), GUI (egui), web (Despana, browser JS served by the Rust binary), and headless. Android/iOS build the library `--no-default-features` (core + parser + network + web + headless).
+VellumFE is a modern client for GemStone IV (text-based MUD) built in Rust, GPL-3.0-or-later. A shared core drives three frontends: TUI (ratatui), web (Despana + the `/play` PWA, browser JS served by the Rust binary), and headless. Fork direction (2026-12-20): the desktop GUI, sound/TTS/gamepad and the native Android/iOS apps were removed. Mobile is the PWA only, and the desktop experience is the TUI, also streamed to a browser.
 
 ### Cargo features
 
-`default = ["tui", "gui", "sound", "tts", "desktop", "gamepad"]`. The `vellum-fe` binary requires `tui,gui,desktop`. The feature split exists so the library builds for Android without them — when changing `core/`, `data/`, `parser/`, or `network.rs`, check `cargo test --no-default-features` still passes (CI gates this).
+`default = ["tui", "desktop"]`. The `vellum-fe` binary requires `tui,desktop`. The feature split keeps the library building without them (core + parser + network + web + headless) — when changing `core/`, `data/`, `parser/`, or `network.rs`, check `cargo test --no-default-features` still passes (CI gates this).
 
 ## Build Commands
 
@@ -40,11 +40,9 @@ cargo test -- --nocapture
 # Run with single thread (for tests with shared state)
 cargo test -- --test-threads=1
 
-# Feature-independent suite — gates the Android/web build (CI runs this)
+# Feature-independent suite — gates the core/web build (CI runs this)
 cargo test --no-default-features
 
-# Desktop launcher + web presentation without the TUI
-cargo build --no-default-features --features gui,desktop
 ```
 
 ### Despana (web frontend) tests
@@ -98,9 +96,8 @@ src/
 └── frontend/
     ├── mod.rs        # Frontend trait definition
     ├── common/       # Shared frontend types (Color, Rect, TextInput)
-    ├── gui/          # egui desktop frontend (app.rs is a facade; see caps)
     ├── web/          # Despana: Rust server + assets/despana/*.mjs browser code
-    ├── headless/     # No-render runtime (Android/iOS host the web UI over it)
+    ├── headless/     # No-render runtime (core + web server, browser is the UI)
     └── tui/          # Ratatui terminal UI
         ├── mod.rs    # TuiFrontend struct
         ├── input.rs  # Keyboard/mouse event handling
@@ -114,13 +111,12 @@ src/
 `tests/architecture.rs` enforces these mechanically — run `cargo test --test architecture` after structural changes:
 
 1. **Core layer has NO frontend imports** - `core/` and `data/` must not import from `frontend/`, nor reference `egui` (input event types live in `data/input.rs` for this reason)
-2. **`core/` stays Android-safe** - no desktop-only APIs, so the `--no-default-features` build keeps working
-3. **`gui/` must not reference `tui/`** - the two frontends are siblings, not layers
-4. **Facade line caps** - split parents hold type definitions and dispatchers only; new methods go in the matching submodule. If a cap trips, **move code down, don't raise the cap**:
-   `gui/app.rs` 3600 · `core/app_core/state.rs` 2100 · `tui/window_editor.rs` 1700 · `core/messages.rs` 800 · `gui/app/widgets.rs` 700 · `parser.rs` 1100 · `config.rs` 700
-5. **Catalog access goes through the seams** - template enumeration, gating, and id-mapping are reachable only via `core::local_catalog` and `core::view_resolver` (or inside `config/`). The id-maps `dialog_id_to_template` / `stream_id_to_template` / `id_has_widget_template` are deleted; referencing them fails the test.
-6. **Frontend reads from data layer** - Frontends render by reading `AppCore.ui_state` and `AppCore.game_state`
-7. **Widget data vs rendering** - `data/widget.rs` defines data, `frontend/tui/*.rs` handles rendering
+2. **`core/` stays portable** - no desktop-only APIs, so the `--no-default-features` build keeps working
+3. **Facade line caps** - split parents hold type definitions and dispatchers only; new methods go in the matching submodule. If a cap trips, **move code down, don't raise the cap**:
+   `core/app_core/state.rs` 2100 · `tui/window_editor.rs` 1700 · `core/messages.rs` 800 · `parser.rs` 1100 · `config.rs` 700
+4. **Catalog access goes through the seams** - template enumeration, gating, and id-mapping are reachable only via `core::local_catalog` and `core::view_resolver` (or inside `config/`). The id-maps `dialog_id_to_template` / `stream_id_to_template` / `id_has_widget_template` are deleted; referencing them fails the test.
+5. **Frontend reads from data layer** - Frontends render by reading `AppCore.ui_state` and `AppCore.game_state`
+6. **Widget data vs rendering** - `data/widget.rs` defines data, `frontend/tui/*.rs` handles rendering
 
 ### Data Flow
 
@@ -170,7 +166,7 @@ Config files stored in `~/.vellum-fe/` (or `VELLUM_FE_DIR` env var):
 - `config.toml` - Main settings (connection, UI options)
 - `layout.toml` - Window positions and sizes
 - `keybinds.toml` - Key bindings
-- `controller.toml` - Gamepad binds, wheels, rumble, tuning (global base + per-character override)
+- `controller.toml` - Wheel/controller config used by the web PWA (gamepad support in the native GUI was removed)
 - `hotbars.toml` - Hotkey bar definitions (bars of command buttons)
 - `highlights.toml` - Text highlighting rules
 - `colors.toml` - Color palette
