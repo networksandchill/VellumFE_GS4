@@ -4,7 +4,7 @@
 // rebuilt binary always wins when the PC is reachable; the cache exists
 // so the installed app still paints its shell while reconnecting.
 
-const CACHE = "vellum-shell-v5";
+const CACHE = "vellum-shell-v6";
 const SHELL = [
   "/",
   "/play",
@@ -12,8 +12,10 @@ const SHELL = [
   "/wheel-core.js",
   "/char-core.js",
   "/webui-core.js",
+  "/webui-render.js",
   "/pairing-core.js",
   "/app.css",
+  "/webui.css",
   "/manifest.webmanifest",
   "/icon.svg",
 ];

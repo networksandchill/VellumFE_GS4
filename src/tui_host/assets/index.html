@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0d10">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>VellumFE terminal</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/term.css">
+</head>
+<body class="start">
+  <main id="start">
+    <header>
+      <h1>VellumFE</h1>
+      <p class="sub">Sessions on this machine. Each keeps running when you close the tab.</p>
+    </header>
+    <section id="pair" hidden>
+      <p>This browser isn't paired yet. Open the link that <code>vellum-fe tui-host</code> printed,
+        or paste the token from <code>~/.vellum-fe/web-token</code>:</p>
+      <form id="pair-form">
+        <input id="pair-token" autocomplete="off" spellcheck="false" placeholder="token">
+        <button type="submit">Pair</button>
+      </form>
+      <p id="pair-error" class="error" hidden>That token was refused.</p>
+    </section>
+    <ul id="sessions"></ul>
+    <p id="empty" hidden>No sessions configured. Add <code>[[session]]</code> entries to
+      <code>~/.vellum-fe/tui-host.toml</code> and restart the host.</p>
+  </main>
+  <script type="module" src="assets/start.js"></script>
+</body>
+</html>

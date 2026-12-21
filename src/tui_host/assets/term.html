@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0c0d10">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>VellumFE</title>
+  <link rel="manifest" href="../manifest.webmanifest">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/xterm.css">
+  <link rel="stylesheet" href="../assets/term.css">
+  <link rel="stylesheet" href="../assets/webui.css">
+</head>
+<body class="term">
+  <header id="bar">
+    <a id="back" href="../" title="All sessions">‹</a>
+    <span id="name"></span>
+    <span id="status" class="status"></span>
+    <span class="spacer"></span>
+    <div id="webui-menu-wrap" hidden>
+      <button type="button" id="webui-menu-btn" title="Lich WebUI pages">WebUI</button>
+      <div id="webui-menu" hidden></div>
+    </div>
+    <button type="button" id="keys-btn" title="Show the on-screen key row">Keys</button>
+    <button type="button" id="font-down" title="Smaller text">A−</button>
+    <button type="button" id="font-up" title="Larger text">A+</button>
+    <button type="button" id="fs-btn" title="Fullscreen">⛶</button>
+    <button type="button" id="hide-bar" title="Hide this bar (the tab at the top right brings it back)">▴</button>
+  </header>
+  <button type="button" id="show-bar" title="Show the toolbar" hidden>▾</button>
+  <main id="screen">
+    <div id="terminal"></div>
+    <div id="popups"></div>
+    <div id="overlay" hidden>
+      <div id="overlay-card">
+        <p id="overlay-text"></p>
+        <div id="overlay-actions"></div>
+      </div>
+    </div>
+  </main>
+  <nav id="keys" hidden>
+    <div class="row" id="keys-main">
+      <button data-k="esc">Esc</button>
+      <button data-k="tab">Tab</button>
+      <button data-mod="ctrl">Ctrl</button>
+      <button data-mod="alt">Alt</button>
+      <button data-a="left">←</button>
+      <button data-a="down">↓</button>
+      <button data-a="up">↑</button>
+      <button data-a="right">→</button>
+      <button data-k="home">Home</button>
+      <button data-k="end">End</button>
+      <button data-k="pgup">PgUp</button>
+      <button data-k="pgdn">PgDn</button>
+      <button data-toggle="fkeys">Fn</button>
+      <button data-focus>⌨</button>
+    </div>
+    <div class="row" id="keys-fn" hidden>
+      <button data-f="1">F1</button><button data-f="2">F2</button><button data-f="3">F3</button>
+      <button data-f="4">F4</button><button data-f="5">F5</button><button data-f="6">F6</button>
+      <button data-f="7">F7</button><button data-f="8">F8</button><button data-f="9">F9</button>
+      <button data-f="10">F10</button><button data-f="11">F11</button><button data-f="12">F12</button>
+      <button data-k="ins">Ins</button><button data-k="del">Del</button>
+    </div>
+  </nav>
+  <script src="../assets/webui-core.js"></script>
+  <script src="../assets/webui-render.js"></script>
+  <script type="module" src="../assets/term.js"></script>
+</body>
+</html>

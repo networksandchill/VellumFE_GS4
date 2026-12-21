@@ -147,6 +147,21 @@ impl DirectGameArg {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Serve the TUI to a browser: runs sessions (a shell, or `gs <character>`)
+    /// in pseudo-terminals on this machine and streams them to xterm.js, with
+    /// Lich WebUI pages as popups. Sessions are listed in
+    /// ~/.vellum-fe/tui-host.toml (written on first run); browsers pair with
+    /// the same token as the phone client.
+    TuiHost {
+        /// Address to listen on (default from tui-host.toml: 127.0.0.1:8070)
+        #[arg(long, value_name = "IP:PORT")]
+        bind: Option<String>,
+
+        /// Config file (default: ~/.vellum-fe/tui-host.toml)
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+    },
+
     /// Validate layout configuration
     ValidateLayout {
         /// Layout file to validate
@@ -311,6 +326,12 @@ fn main() -> Result<()> {
     // Handle subcommands
     if let Some(command) = cli.command {
         match command {
+            Commands::TuiHost { bind, config } => {
+                return vellum_fe::tui_host::run(vellum_fe::tui_host::HostOptions {
+                    bind,
+                    config_path: config,
+                });
+            }
             Commands::ValidateLayout { layout } => {
                 // Load the layout file
                 let layout_result = if let Some(path) = layout {

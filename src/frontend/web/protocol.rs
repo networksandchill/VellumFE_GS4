@@ -260,8 +260,14 @@ pub fn snapshot_for(
             })
             .collect(),
     };
-    if sub == SubscribeMode::Watch {
-        payload.strip_for_watch();
+    match sub {
+        SubscribeMode::Watch => payload.strip_for_watch(),
+        SubscribeMode::WebUi => {
+            let pages = std::mem::take(&mut payload.webui_pages);
+            payload.strip_for_watch();
+            payload.webui_pages = pages;
+        }
+        SubscribeMode::Play | SubscribeMode::Desktop => {}
     }
     encode("snapshot", seq, payload)
 }
@@ -671,12 +677,16 @@ pub enum SubscribeMode {
     Desktop,
     /// Status only: no text scrollback, no map, no room prose, no spellbook.
     Watch,
+    /// Lich WebUI only: the browser TUI's popup layer. Page list, renders,
+    /// notices and the session block; no text, map or status deltas.
+    WebUi,
 }
 
 impl SubscribeMode {
     fn from_wire(s: &str) -> Self {
         match s {
             "watch" => Self::Watch,
+            "webui" => Self::WebUi,
             "desktop" => Self::Desktop,
             // Unknown modes fall back to the full feed rather than silently
             // starving a client of the data it came for.
@@ -688,10 +698,24 @@ impl SubscribeMode {
     ///
     /// Watchers get the status set and nothing else. Addressed request/reply
     /// deltas are filtered separately by client id, so they are not listed.
+    /// Modes that never render scrollback, so the server skips gathering it.
+    pub fn skips_text(&self) -> bool {
+        matches!(self, Self::Watch | Self::WebUi)
+    }
+
     pub fn wants(&self, delta: &crate::core::remote::RemoteDelta) -> bool {
         use crate::core::remote::RemoteDelta as D;
         match self {
             Self::Play | Self::Desktop => true,
+            Self::WebUi => matches!(
+                delta,
+                D::WebUiRender { .. }
+                    | D::WebUiPages(_)
+                    | D::WebUiPageClosed { .. }
+                    | D::WebUiNotice { .. }
+                    | D::WebUiConnected { .. }
+                    | D::Session(_)
+            ),
             Self::Watch => matches!(
                 delta,
                 D::Vitals(_)
@@ -1673,6 +1697,41 @@ mod tests {
         }];
         let d = snap_json(SubscribeMode::Play, &with_prose);
         assert!(d["room"].get("description").is_some());
+    }
+
+    /// The browser TUI's popup layer: the page list and nothing bulky.
+    #[test]
+    fn webui_mode_snapshot_keeps_pages_drops_text() {
+        let mut state = RemoteStateSnapshot::default();
+        state.webui_pages = vec![crate::data::webui::WebUiPageDescriptor {
+            id: "bigshot/main".into(),
+            title: "Bigshot".into(),
+            ..Default::default()
+        }];
+        state.inventory_tree = Some(inventory_tree());
+        let d = snap_json(SubscribeMode::WebUi, &state);
+        assert!(d.get("text").is_none(), "scrollback must not ship");
+        assert!(d.get("map_scene").is_none());
+        assert!(d.get("inventory_tree").is_none());
+        assert_eq!(d["webui_pages"][0]["id"], "bigshot/main");
+        // Watch still drops the page list.
+        let w = snap_json(SubscribeMode::Watch, &state);
+        assert!(w["webui_pages"].as_array().map_or(true, |a| a.is_empty()));
+    }
+
+    #[test]
+    fn webui_mode_wants_only_webui_and_session() {
+        use crate::core::remote::RemoteDelta as D;
+        let m = SubscribeMode::WebUi;
+        assert_eq!(SubscribeMode::from_wire("webui"), m);
+        assert!(m.skips_text() && SubscribeMode::Watch.skips_text());
+        assert!(!SubscribeMode::Play.skips_text());
+        assert!(m.wants(&D::WebUiPages(Vec::new())));
+        assert!(m.wants(&D::WebUiPageClosed { page: "p".into() }));
+        assert!(m.wants(&D::WebUiConnected { connected: true }));
+        assert!(!m.wants(&D::Vitals(Default::default())));
+        assert!(!m.wants(&D::Spells(Vec::new())));
+        assert!(!m.wants(&D::InventoryReceived(true)));
     }
 
     #[test]

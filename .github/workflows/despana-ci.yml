@@ -7,6 +7,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "src/frontend/web/**"
+      - "src/tui_host/**"
       - "tests/**"
       - "examples/**"
       - ".github/workflows/despana-ci.yml"
@@ -15,6 +16,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "src/frontend/web/**"
+      - "src/tui_host/**"
       - "tests/**"
       - "examples/**"
       - ".github/workflows/despana-ci.yml"
@@ -54,6 +56,9 @@ jobs:
           src/frontend/web/assets/despana/inventory-tree.test.mjs
           src/frontend/web/assets/despana/font-scale.test.mjs
 
+      - name: Test the phone client and browser TUI modules
+        run: node --test src/frontend/web/assets/*.test.mjs src/tui_host/assets/*.test.mjs
+
   rust-tests:
     name: Rust tests (no default frontend)
     runs-on: ubuntu-latest
@@ -72,9 +77,9 @@ jobs:
         run: cargo test --no-default-features
 
   desktop-build:
-    name: Desktop launcher build
+    name: TUI + browser TUI host (default features)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -85,13 +90,11 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libspeechd-dev libclang-dev libudev-dev
-
-      - name: Build the desktop launcher and web presentation
-        run: cargo build --no-default-features --features gui,desktop
+      # Builds the vellum-fe binary and runs everything the feature-
+      # independent job can't: the TUI, the launcher and the tui-host
+      # (real pseudo-terminals against /bin/sh).
+      - name: Test with default features
+        run: cargo test
 
   firefox-smoke:
     name: Firefox browser smoke

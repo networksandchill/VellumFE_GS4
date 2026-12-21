@@ -1,0 +1,872 @@
+//! HTTP + WebSocket front of the TUI host.
+//!
+//! Terminal protocol on `/ws/<session>`:
+//! - browser → host, first frame (text): `{"t":"auth","token":…,"cols":…,"rows":…}`
+//! - host → browser: `{"t":"hello",…}`, then a binary repaint of the current
+//!   screen, then binary PTY output as it happens.
+//! - browser → host: binary = keyboard/mouse bytes for the PTY; text
+//!   `{"t":"resize","cols","rows"}`, `{"t":"start"}` (after an exit),
+//!   `{"t":"stop"}`.
+//! - host → browser: `{"t":"exit","code",…}` when the program ends,
+//!   `{"t":"error","error"}` on refusals.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, RawQuery, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use serde::Deserialize;
+use tokio::sync::broadcast::error::RecvError;
+
+use super::config::{HostConfig, SessionSpec};
+use super::pty::{PtySession, SpawnSpec};
+use super::relay;
+
+/// How long a browser gets to send its auth frame.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Output that trails the exit notification (the reader drains after the
+/// waiter fires) gets this long to reach the browser.
+const EXIT_DRAIN: Duration = Duration::from_millis(150);
+
+struct HostState {
+    cfg: HostConfig,
+    config_path: PathBuf,
+    token: String,
+    /// Live or exited sessions by lowercased name.
+    sessions: Mutex<HashMap<String, Arc<PtySession>>>,
+}
+
+type Shared = Arc<HostState>;
+
+impl HostState {
+    fn current(&self, name: &str) -> Option<Arc<PtySession>> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
+    fn running(&self, name: &str) -> Option<Arc<PtySession>> {
+        self.current(name).filter(|s| s.exit_info().is_none())
+    }
+
+    /// The running session, or a freshly started one.
+    fn ensure_started(&self, spec: &SessionSpec, cols: u16, rows: u16) -> Result<Arc<PtySession>> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let key = spec.name.to_ascii_lowercase();
+        if let Some(existing) = sessions.get(&key) {
+            if existing.exit_info().is_none() {
+                return Ok(Arc::clone(existing));
+            }
+        }
+        let (program, args) = spec.argv();
+        let spawn = SpawnSpec {
+            program,
+            args,
+            cwd: spec.cwd.clone(),
+            env: spec
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        };
+        let session = PtySession::spawn(&spawn, cols, rows)?;
+        tracing::info!(
+            "tui-host: started session '{}' (pid {:?})",
+            spec.name,
+            session.pid()
+        );
+        sessions.insert(key, Arc::clone(&session));
+        Ok(session)
+    }
+
+    fn token_ok(&self, presented: &str) -> bool {
+        token_matches(presented, &self.token)
+    }
+
+    fn endpoint_for(&self, name: &str) -> Option<relay::WebEndpoint> {
+        let spec = self.cfg.session(name)?;
+        let pid = self.running(name).and_then(|s| s.pid());
+        relay::find_endpoint(spec.character.as_deref(), pid)
+    }
+}
+
+/// Constant-time comparison (length still leaks; tokens are fixed length).
+pub(super) fn token_matches(presented: &str, expected: &str) -> bool {
+    let (a, b) = (presented.as_bytes(), expected.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub async fn serve(cfg: HostConfig, config_path: PathBuf, token: String) -> Result<()> {
+    let bind = cfg.bind.clone();
+    let state: Shared = Arc::new(HostState {
+        cfg,
+        config_path,
+        token: token.clone(),
+        sessions: Mutex::new(HashMap::new()),
+    });
+    let router = router(Arc::clone(&state));
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .with_context(|| format!("tui-host could not listen on {bind}"))?;
+    let addr = listener.local_addr()?;
+    println!("VellumFE browser TUI listening on http://{addr}/");
+    println!("Pair a browser once: http://{addr}/#token={token}");
+    println!("Config: {}", state.config_path.display());
+    tracing::info!("tui-host listening on {addr}");
+
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .context("tui-host server failed")?;
+
+    // Hang up every session, as closing their terminal windows would.
+    let sessions: Vec<_> = state
+        .sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, s)| s)
+        .collect();
+    for s in sessions {
+        s.hang_up();
+    }
+    Ok(())
+}
+
+fn router(state: Shared) -> Router {
+    Router::new()
+        .route("/", get(index_html))
+        .route("/t/{name}", get(term_html))
+        .route("/assets/{file}", get(asset))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/sw.js", get(service_worker))
+        .route("/icon.svg", get(icon))
+        .route("/health", get(|| async { "ok" }))
+        .route("/api/sessions", get(list_sessions))
+        .route("/api/sessions/{name}/stop", post(stop_session))
+        .route("/ws/{name}", get(term_ws))
+        .route("/s/{name}/ws", get(relay_ws))
+        .route("/s/{name}/{*rest}", get(relay_get))
+        .with_state(state)
+}
+
+// ---- static assets ---------------------------------------------------------
+
+const NO_CACHE: (header::HeaderName, &str) = (header::CACHE_CONTROL, "no-cache");
+
+fn static_response(content_type: &'static str, body: &'static [u8]) -> Response {
+    ([(header::CONTENT_TYPE, content_type), NO_CACHE], body).into_response()
+}
+
+async fn index_html() -> Html<&'static str> {
+    Html(include_str!("assets/index.html"))
+}
+
+async fn term_html() -> Html<&'static str> {
+    Html(include_str!("assets/term.html"))
+}
+
+async fn manifest() -> Response {
+    static_response(
+        "application/manifest+json",
+        include_bytes!("assets/manifest.webmanifest"),
+    )
+}
+
+async fn service_worker() -> Response {
+    static_response(
+        "text/javascript; charset=utf-8",
+        include_bytes!("assets/sw.js"),
+    )
+}
+
+async fn icon() -> Response {
+    static_response(
+        "image/svg+xml",
+        include_bytes!("../frontend/web/assets/icon.svg"),
+    )
+}
+
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+
+async fn asset(Path(file): Path<String>) -> Response {
+    let (content_type, body): (&'static str, &'static [u8]) = match file.as_str() {
+        "term.js" => (JS, include_bytes!("assets/term.js")),
+        "term.css" => (CSS, include_bytes!("assets/term.css")),
+        "start.js" => (JS, include_bytes!("assets/start.js")),
+        "common.js" => (JS, include_bytes!("assets/common.js")),
+        "keys.js" => (JS, include_bytes!("assets/keys.js")),
+        "popups.js" => (JS, include_bytes!("assets/popups.js")),
+        "webui-core.js" => (JS, include_bytes!("../frontend/web/assets/webui-core.js")),
+        "webui-render.js" => (JS, include_bytes!("../frontend/web/assets/webui-render.js")),
+        "webui.css" => (CSS, include_bytes!("../frontend/web/assets/webui.css")),
+        "xterm.mjs" => (JS, include_bytes!("assets/vendor/xterm.mjs")),
+        "xterm.css" => (CSS, include_bytes!("assets/vendor/xterm.css")),
+        "addon-fit.mjs" => (JS, include_bytes!("assets/vendor/addon-fit.mjs")),
+        "addon-web-links.mjs" => (JS, include_bytes!("assets/vendor/addon-web-links.mjs")),
+        "addon-clipboard.mjs" => (JS, include_bytes!("assets/vendor/addon-clipboard.mjs")),
+        "addon-unicode11.mjs" => (JS, include_bytes!("assets/vendor/addon-unicode11.mjs")),
+        "ghostty-web.js" => (JS, include_bytes!("assets/vendor/ghostty-web.js")),
+        // ghostty-web tries this Node `fs` shim before its embedded wasm.
+        "__vite-browser-external-2447137e.js" => (
+            JS,
+            include_bytes!("assets/vendor/__vite-browser-external-2447137e.js"),
+        ),
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    static_response(content_type, body)
+}
+
+// ---- session API -----------------------------------------------------------
+
+fn presented_token(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
+    if let Some(v) = headers.get("x-vellum-token").and_then(|v| v.to_str().ok()) {
+        return Some(v.to_string());
+    }
+    query?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == "token").then(|| v.to_string())
+    })
+}
+
+fn authorized(state: &HostState, headers: &HeaderMap, query: Option<&str>) -> bool {
+    presented_token(headers, query).is_some_and(|t| state.token_ok(&t))
+}
+
+async fn list_sessions(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if !authorized(&state, &headers, query.as_deref()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let state2 = Arc::clone(&state);
+    // Process-table scans for the WebUI lookup are blocking work.
+    let list = tokio::task::spawn_blocking(move || {
+        state2
+            .cfg
+            .sessions
+            .iter()
+            .map(|spec| {
+                let current = state2.current(&spec.name);
+                let running = current.as_ref().is_some_and(|s| s.exit_info().is_none());
+                let web = if running {
+                    state2.endpoint_for(&spec.name).map(|e| e.character)
+                } else {
+                    None
+                };
+                serde_json::json!({
+                    "name": spec.name,
+                    "command": spec.command.join(" "),
+                    "running": running,
+                    "pid": current.as_ref().and_then(|s| s.pid()),
+                    "started_at": current.as_ref().and_then(|s| {
+                        s.started_at().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
+                    }),
+                    "exit": current.as_ref().and_then(|s| s.exit_info()),
+                    "size": current.as_ref().map(|s| s.size()),
+                    "viewers": current.as_ref().map(|s| s.viewers()).unwrap_or(0),
+                    "title": current.as_ref().map(|s| s.title()),
+                    "web_character": web,
+                })
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    axum::Json(serde_json::json!({ "sessions": list })).into_response()
+}
+
+async fn stop_session(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if !authorized(&state, &headers, query.as_deref()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match state.running(&name) {
+        Some(session) => {
+            session.hang_up();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+// ---- terminal websocket ----------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum ClientFrame {
+    Auth {
+        token: String,
+        #[serde(default)]
+        cols: Option<u16>,
+        #[serde(default)]
+        rows: Option<u16>,
+    },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
+    Start {
+        #[serde(default)]
+        cols: Option<u16>,
+        #[serde(default)]
+        rows: Option<u16>,
+    },
+    Stop,
+    Ping,
+}
+
+fn frame(value: serde_json::Value) -> Message {
+    Message::Text(value.to_string().into())
+}
+
+async fn term_ws(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| term_socket(socket, state, name))
+}
+
+async fn term_socket(mut socket: WebSocket, state: Shared, name: String) {
+    // 1. Auth, with the browser's terminal size.
+    let first = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
+    let (cols, rows) = match first {
+        Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<ClientFrame>(&text) {
+            Ok(ClientFrame::Auth { token, cols, rows }) if state.token_ok(&token) => {
+                (cols.unwrap_or(80), rows.unwrap_or(24))
+            }
+            _ => {
+                let _ = socket
+                    .send(frame(
+                        serde_json::json!({"t":"error","error":"unauthorized"}),
+                    ))
+                    .await;
+                return;
+            }
+        },
+        _ => return,
+    };
+    let Some(spec) = state.cfg.session(&name).cloned() else {
+        let _ = socket
+            .send(frame(
+                serde_json::json!({"t":"error","error":"no such session"}),
+            ))
+            .await;
+        return;
+    };
+    if socket
+        .send(frame(serde_json::json!({"t":"hello","name":spec.name})))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    // 2. Attach (starting the session if it is not running), then pump.
+    let mut size = (cols, rows);
+    let mut session = match state.ensure_started(&spec, size.0, size.1) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = socket
+                .send(frame(
+                    serde_json::json!({"t":"error","error":format!("{e:#}")}),
+                ))
+                .await;
+            return;
+        }
+    };
+    loop {
+        match pump(&mut socket, &session, &mut size).await {
+            PumpEnd::Closed => return,
+            PumpEnd::Exited => {}
+        }
+        // Exited: wait for the browser to ask for a restart (or leave).
+        loop {
+            match socket.recv().await {
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientFrame>(&text) {
+                    Ok(ClientFrame::Start { cols, rows }) => {
+                        size = (cols.unwrap_or(size.0), rows.unwrap_or(size.1));
+                        match state.ensure_started(&spec, size.0, size.1) {
+                            Ok(s) => {
+                                session = s;
+                                break;
+                            }
+                            Err(e) => {
+                                let _ = socket
+                                    .send(frame(
+                                        serde_json::json!({"t":"error","error":format!("{e:#}")}),
+                                    ))
+                                    .await;
+                            }
+                        }
+                    }
+                    Ok(ClientFrame::Resize { cols, rows }) => size = (cols, rows),
+                    Ok(ClientFrame::Ping) => {
+                        let _ = socket.send(frame(serde_json::json!({"t":"pong"}))).await;
+                    }
+                    _ => {}
+                },
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                _ => {}
+            }
+        }
+    }
+}
+
+enum PumpEnd {
+    Closed,
+    Exited,
+}
+
+/// Stream one session to the browser until the browser leaves or the
+/// program exits.
+async fn pump(socket: &mut WebSocket, session: &Arc<PtySession>, size: &mut (u16, u16)) -> PumpEnd {
+    session.resize(size.0, size.1);
+    let (snapshot, mut rx) = session.attach();
+    let started = serde_json::json!({"t":"attached","pid":session.pid()});
+    if socket.send(frame(started)).await.is_err()
+        || socket.send(Message::Binary(snapshot.into())).await.is_err()
+    {
+        return PumpEnd::Closed;
+    }
+    let mut exit = session.exit_watch();
+    if exit.borrow().is_some() {
+        return finish_exit(socket, session, &mut rx).await;
+    }
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Binary(bytes))) => {
+                    if let Err(e) = session.write_input(&bytes) {
+                        tracing::debug!("tui-host: PTY write failed: {e}");
+                    }
+                }
+                Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientFrame>(&text) {
+                    Ok(ClientFrame::Resize { cols, rows }) => {
+                        *size = (cols, rows);
+                        session.resize(cols, rows);
+                    }
+                    Ok(ClientFrame::Stop) => session.hang_up(),
+                    Ok(ClientFrame::Ping) => {
+                        if socket.send(frame(serde_json::json!({"t":"pong"}))).await.is_err() {
+                            return PumpEnd::Closed;
+                        }
+                    }
+                    _ => {}
+                },
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return PumpEnd::Closed,
+                Some(Ok(_)) => {}
+            },
+            out = rx.recv() => match out {
+                Ok(chunk) => {
+                    if socket.send(Message::Binary(chunk.to_vec().into())).await.is_err() {
+                        return PumpEnd::Closed;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    // Too far behind to patch up byte by byte: repaint.
+                    let (snapshot, fresh) = session.attach();
+                    rx = fresh;
+                    if socket.send(Message::Binary(snapshot.into())).await.is_err() {
+                        return PumpEnd::Closed;
+                    }
+                }
+                Err(RecvError::Closed) => return finish_exit(socket, session, &mut rx).await,
+            },
+            changed = exit.changed() => {
+                if changed.is_err() || exit.borrow().is_some() {
+                    return finish_exit(socket, session, &mut rx).await;
+                }
+            }
+        }
+    }
+}
+
+async fn finish_exit(
+    socket: &mut WebSocket,
+    session: &Arc<PtySession>,
+    rx: &mut tokio::sync::broadcast::Receiver<Arc<[u8]>>,
+) -> PumpEnd {
+    let deadline = tokio::time::Instant::now() + EXIT_DRAIN;
+    while let Ok(Ok(chunk)) = tokio::time::timeout_at(deadline, rx.recv()).await {
+        if socket
+            .send(Message::Binary(chunk.to_vec().into()))
+            .await
+            .is_err()
+        {
+            return PumpEnd::Closed;
+        }
+    }
+    let info = session.exit_info();
+    let msg = serde_json::json!({
+        "t": "exit",
+        "code": info.as_ref().map(|i| i.code),
+        "signal": info.as_ref().and_then(|i| i.signal.clone()),
+    });
+    if socket.send(frame(msg)).await.is_err() {
+        return PumpEnd::Closed;
+    }
+    PumpEnd::Exited
+}
+
+// ---- relay to the session's own Vellum web server ---------------------------
+
+async fn relay_ws(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let state2 = Arc::clone(&state);
+    let name2 = name.clone();
+    let endpoint = tokio::task::spawn_blocking(move || state2.endpoint_for(&name2))
+        .await
+        .ok()
+        .flatten();
+    match endpoint {
+        Some(endpoint) => {
+            let token = state.token.clone();
+            ws.on_upgrade(move |socket| relay::pipe_websocket(socket, endpoint, token))
+        }
+        // Not (yet) running a Vellum web server, e.g. a plain shell or a
+        // client still logging in. Say so over the socket rather than with
+        // a failed handshake, which browsers log as an error every retry.
+        None => ws.on_upgrade(|mut socket| async move {
+            let _ = socket
+                .send(Message::Text(
+                    r#"{"t":"relay_unavailable","seq":0,"d":{}}"#.into(),
+                ))
+                .await;
+            let _ = socket.send(Message::Close(None)).await;
+        }),
+    }
+}
+
+async fn relay_get(
+    State(state): State<Shared>,
+    Path((name, rest)): Path<(String, String)>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    // Every relayed GET carries the host token, swapped for the upstream one.
+    let Some(query) = query.filter(|q| q.split('&').any(|p| p.starts_with("token="))) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let state2 = Arc::clone(&state);
+    let name2 = name.clone();
+    let Some(endpoint) = tokio::task::spawn_blocking(move || state2.endpoint_for(&name2))
+        .await
+        .ok()
+        .flatten()
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            "no Vellum web server for this session",
+        )
+            .into_response();
+    };
+    let upstream_token = endpoint
+        .token
+        .clone()
+        .unwrap_or_else(|| state.token.clone());
+    let Some(query) = relay::rewrite_query_token(&query, &state.token, &upstream_token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let path = format!("{rest}?{query}");
+    match relay::fetch(&endpoint, path).await {
+        Ok((status, content_type, body)) => Response::builder()
+            .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CACHE_CONTROL, "no-cache")
+            .body(Body::from(body))
+            .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_comparison() {
+        assert!(token_matches("abcd", "abcd"));
+        assert!(!token_matches("abce", "abcd"));
+        assert!(!token_matches("abc", "abcd"));
+    }
+
+    #[test]
+    fn token_from_header_or_query() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(
+            presented_token(&headers, Some("a=1&token=xyz")),
+            Some("xyz".into())
+        );
+        headers.insert("x-vellum-token", "hdr".parse().unwrap());
+        assert_eq!(
+            presented_token(&headers, Some("token=xyz")),
+            Some("hdr".into())
+        );
+        assert_eq!(presented_token(&HeaderMap::new(), None), None);
+    }
+
+    #[test]
+    fn client_frames_parse() {
+        let f: ClientFrame =
+            serde_json::from_str(r#"{"t":"auth","token":"x","cols":100,"rows":30}"#).unwrap();
+        assert!(matches!(
+            f,
+            ClientFrame::Auth {
+                cols: Some(100),
+                rows: Some(30),
+                ..
+            }
+        ));
+        let f: ClientFrame = serde_json::from_str(r#"{"t":"resize","cols":1,"rows":2}"#).unwrap();
+        assert!(matches!(f, ClientFrame::Resize { cols: 1, rows: 2 }));
+        let f: ClientFrame = serde_json::from_str(r#"{"t":"start"}"#).unwrap();
+        assert!(matches!(
+            f,
+            ClientFrame::Start {
+                cols: None,
+                rows: None
+            }
+        ));
+    }
+}
+
+#[cfg(test)]
+mod integration {
+    //! The host's router on a real socket: assets the pages reference,
+    //! auth, and the terminal protocol end to end against /bin/sh.
+
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as Tg;
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    async fn start() -> std::net::SocketAddr {
+        let cfg: HostConfig = toml::from_str(
+            r#"
+            [[session]]
+            name = "sh"
+            command = ["/bin/sh"]
+            env = { PS1 = "$ " }
+            "#,
+        )
+        .unwrap();
+        let state: Shared = Arc::new(HostState {
+            cfg,
+            config_path: PathBuf::from("/dev/null"),
+            token: TOKEN.into(),
+            sessions: Mutex::new(HashMap::new()),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(state)).await });
+        addr
+    }
+
+    async fn get(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
+        let url = format!("http://{addr}{path}");
+        tokio::task::spawn_blocking(move || match ureq::get(&url).call() {
+            Ok(r) => (r.status(), r.into_string().unwrap_or_default()),
+            Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap_or_default()),
+            Err(e) => panic!("{e}"),
+        })
+        .await
+        .unwrap()
+    }
+
+    /// Local references in an HTML page (src/href) or JS module (imports),
+    /// resolved against the page's own path.
+    fn references(base: &str, text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let re = regex::Regex::new(
+            r##"(?:src|href)="([^"#:]+)"|(?:import\(|from )\s*"(\./[^"]+)"|"(assets/[^"]+|manifest\.webmanifest|icon\.svg)""##,
+        )
+        .unwrap();
+        for cap in re.captures_iter(text) {
+            let rel = cap.get(1).or(cap.get(2)).or(cap.get(3)).unwrap().as_str();
+            let dir = &base[..=base.rfind('/').unwrap()];
+            let mut parts: Vec<&str> = dir
+                .trim_matches('/')
+                .split('/')
+                .filter(|p| !p.is_empty())
+                .collect();
+            for seg in rel.split('/') {
+                match seg {
+                    "." | "" => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    s => parts.push(s),
+                }
+            }
+            out.push(format!("/{}", parts.join("/")));
+        }
+        out
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_referenced_asset_is_served() {
+        let addr = start().await;
+        let mut queue = vec!["/".to_string(), "/t/sh".to_string(), "/sw.js".to_string()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(path) = queue.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let (status, body) = get(addr, &path).await;
+            assert_eq!(status, 200, "{path} is referenced but not served");
+            // sw.js lists its shell relative to the root.
+            let base = if path == "/sw.js" { "/" } else { path.as_str() };
+            // Pages and our own scripts; vendored .mjs bundles import nothing.
+            let page = !path.rsplit('/').next().unwrap_or("").contains('.');
+            if page || path.ends_with(".js") {
+                for r in references(base, &body) {
+                    if r != "/" {
+                        queue.push(r);
+                    }
+                }
+            }
+        }
+        for must in [
+            "/assets/xterm.mjs",
+            "/assets/popups.js",
+            "/assets/webui-render.js",
+            "/assets/webui.css",
+            "/manifest.webmanifest",
+        ] {
+            assert!(seen.contains(must), "{must} never referenced; saw {seen:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn api_and_relay_require_the_token() {
+        let addr = start().await;
+        assert_eq!(get(addr, "/api/sessions").await.0, 401);
+        assert_eq!(get(addr, "/api/sessions?token=wrong").await.0, 401);
+        let (status, body) = get(addr, &format!("/api/sessions?token={TOKEN}")).await;
+        assert_eq!(status, 200);
+        assert!(body.contains(r#""name":"sh""#), "{body}");
+        assert_eq!(get(addr, "/s/sh/health").await.0, 401);
+    }
+
+    async fn recv_until(
+        ws: &mut (impl StreamExt<Item = Result<Tg, tokio_tungstenite::tungstenite::Error>> + Unpin),
+        screen: &mut String,
+        want: &str,
+    ) -> Vec<serde_json::Value> {
+        let mut control = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !screen.contains(want) {
+            let msg = tokio::time::timeout_at(deadline, ws.next())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!("never saw {want:?}; screen {screen:?}, control {control:?}")
+                })
+                .expect("socket open")
+                .unwrap();
+            match msg {
+                Tg::Binary(b) => screen.push_str(&String::from_utf8_lossy(&b)),
+                Tg::Text(t) => control.push(serde_json::from_str(t.as_str()).unwrap()),
+                _ => {}
+            }
+        }
+        control
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn terminal_round_trip_reattach_and_exit() {
+        let addr = start().await;
+        let url = format!("ws://{addr}/ws/sh");
+
+        // Wrong token is refused.
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        ws.send(Tg::text(r#"{"t":"auth","token":"nope"}"#))
+            .await
+            .unwrap();
+        let reply = ws.next().await.unwrap().unwrap();
+        assert!(reply.to_text().unwrap().contains("unauthorized"));
+
+        // Attach, type, see output.
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        ws.send(Tg::text(format!(
+            r#"{{"t":"auth","token":"{TOKEN}","cols":60,"rows":20}}"#
+        )))
+        .await
+        .unwrap();
+        let mut screen = String::new();
+        let control = recv_until(&mut ws, &mut screen, "$ ").await;
+        assert!(control.iter().any(|c| c["t"] == "hello"));
+        assert!(control.iter().any(|c| c["t"] == "attached"));
+        ws.send(Tg::binary(b"echo mark-$((40+2))\r".to_vec()))
+            .await
+            .unwrap();
+        recv_until(&mut ws, &mut screen, "mark-42").await;
+        ws.send(Tg::text(r#"{"t":"resize","cols":70,"rows":21}"#))
+            .await
+            .unwrap();
+        drop(ws);
+
+        // Reattach: the snapshot repaints what was on screen, and the
+        // resize from the last browser stuck.
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        ws.send(Tg::text(format!(
+            r#"{{"t":"auth","token":"{TOKEN}","cols":70,"rows":21}}"#
+        )))
+        .await
+        .unwrap();
+        let mut screen = String::new();
+        recv_until(&mut ws, &mut screen, "mark-42").await;
+        ws.send(Tg::binary(b"stty size\r".to_vec())).await.unwrap();
+        recv_until(&mut ws, &mut screen, "21 70").await;
+
+        // Exit is reported; start brings it back.
+        ws.send(Tg::binary(b"exit 7\r".to_vec())).await.unwrap();
+        let mut sink = String::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let exit = loop {
+            let msg = tokio::time::timeout_at(deadline, ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            match msg {
+                Tg::Text(t) if t.as_str().contains(r#""t":"exit""#) => {
+                    break serde_json::from_str::<serde_json::Value>(t.as_str()).unwrap();
+                }
+                Tg::Binary(b) => sink.push_str(&String::from_utf8_lossy(&b)),
+                _ => {}
+            }
+        };
+        assert_eq!(exit["code"], 7);
+        ws.send(Tg::text(r#"{"t":"start"}"#)).await.unwrap();
+        let mut screen = String::new();
+        let control = recv_until(&mut ws, &mut screen, "$ ").await;
+        assert!(control.iter().any(|c| c["t"] == "attached"));
+    }
+}

@@ -279,6 +279,8 @@ fn full_router(state: Arc<WebState>) -> Router {
         .route("/wheel-core.js", get(wheel_core_js))
         .route("/char-core.js", get(char_core_js))
         .route("/webui-core.js", get(webui_core_js))
+        .route("/webui-render.js", get(webui_render_js))
+        .route("/webui.css", get(webui_css))
         .route("/pairing-core.js", get(pairing_core_js))
         .route("/app.css", get(app_css))
         .route("/manifest.webmanifest", get(manifest))
@@ -526,6 +528,26 @@ async fn webui_core_js() -> impl IntoResponse {
             (header::CACHE_CONTROL, "no-cache"),
         ],
         include_str!("assets/webui-core.js"),
+    )
+}
+
+async fn webui_css() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("assets/webui.css"),
+    )
+}
+
+async fn webui_render_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("assets/webui-render.js"),
     )
 }
 
@@ -1263,7 +1285,7 @@ fn build_resume_reply(state: &WebState, resume_seq: u64, sub: protocol::Subscrib
     // A watcher has no scrollback to resume, so skip the tail walk entirely
     // and always report Full -- there is no gap to signal when the client
     // was never rendering text.
-    let (mode, lines) = if sub == protocol::SubscribeMode::Watch {
+    let (mode, lines) = if sub.skips_text() {
         (SnapshotMode::Full, Vec::new())
     } else if resume_seq == 0 {
         (
@@ -1292,7 +1314,7 @@ async fn send_snapshot(
 ) -> Result<(), axum::Error> {
     // A watcher never renders scrollback, so do not even gather it -- that
     // walk is 300 lines per stream under the buffer lock.
-    let (lines, last_seq) = if sub == protocol::SubscribeMode::Watch {
+    let (lines, last_seq) = if sub.skips_text() {
         let buffer = state
             .handles
             .buffer

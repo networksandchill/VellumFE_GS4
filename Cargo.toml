@@ -83,6 +83,12 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }  # .
 # + skin assets that make a UI. Deflate only — no extra codecs.
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
+# Browser TUI host (`vellum-fe tui-host`): runs the real TUI in a pseudo-
+# terminal and streams it to xterm.js; vt100 keeps the screen so a browser
+# that (re)attaches gets the current frame immediately.
+portable-pty = { version = "0.9", optional = true }
+vt100 = { version = "0.15", optional = true }
+
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
@@ -119,7 +125,7 @@ default = ["tui", "desktop"]
 tui = ["dep:ratatui", "dep:crossterm", "dep:tui-textarea", "dep:unicode-segmentation"]
 # Desktop OS integrations: clipboard, browser-open, process inspection,
 # credential store, terminal password prompt, log file writer.
-desktop = ["dep:arboard", "dep:open", "dep:sysinfo", "dep:keyring", "dep:rpassword", "dep:tracing-appender", "dep:tracing-subscriber"]
+desktop = ["dep:arboard", "dep:open", "dep:sysinfo", "dep:keyring", "dep:rpassword", "dep:tracing-appender", "dep:tracing-subscriber", "dep:portable-pty", "dep:vt100"]
 
 # Linux/Android: statically link a vendored OpenSSL so binaries don't depend
 # on the system libssl (Android has none). Perl is needed to build it, but

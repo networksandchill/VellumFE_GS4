@@ -52,6 +52,8 @@ install, no package.json step:
 
 ```bash
 node --test src/frontend/web/assets/despana/*.test.mjs
+# Phone client (sw, webui-core, …) and browser TUI host modules
+node --test src/frontend/web/assets/*.test.mjs src/tui_host/assets/*.test.mjs
 
 # End-to-end smoke test; needs Firefox + geckodriver on PATH
 # (override with FIREFOX=/abs/path GECKODRIVER=/abs/path)
@@ -93,6 +95,10 @@ src/
 │   ├── input.rs      # Input event types (KeyCode, KeyEvent, MouseEvent)
 │   └── window.rs     # Window state
 │
+├── tui_host/         # `vellum-fe tui-host`: TUI in a PTY streamed to xterm.js (desktop feature)
+│                     # server.rs (axum: pages, /ws/<session>, /s/<session>/ relay),
+│                     # pty.rs (portable-pty + vt100 mirror), relay.rs, assets/ (+ vendor/)
+│
 └── frontend/
     ├── mod.rs        # Frontend trait definition
     ├── common/       # Shared frontend types (Color, Rect, TextInput)
@@ -105,6 +111,27 @@ src/
         ├── widget_manager.rs # Widget cache synchronization
         └── [widgets] # progress_bar.rs, countdown.rs, compass.rs, etc.
 ```
+
+### Browser TUI host (`vellum-fe tui-host`)
+
+The desktop experience in a browser is the real TUI, not a re-implementation:
+`src/tui_host/` runs each session from `~/.vellum-fe/tui-host.toml` (a shell,
+or `gs <character>`) in a pseudo-terminal and streams raw bytes to xterm.js
+(vendored in `assets/vendor/`, MIT; `?engine=ghostty` swaps in ghostty-web).
+
+- Sessions outlive the browser; (re)attach sends a vt100 repaint of the
+  current screen, then live bytes. Lagging viewers get a fresh repaint.
+- Auth is the shared web pairing token (`<data dir>/web-token`); default
+  bind is loopback — expose with `tailscale serve`, not by binding 0.0.0.0.
+- Lich WebUI pages render as floating popups. The page reaches the
+  character's own web server through `/s/<session>/…` (found via the session
+  registry: configured `character`, else the Vellum process inside the
+  session's process tree), subscribing with `subscribe {mode:"webui"}`.
+  The relay checks the host token and re-addresses it to the upstream one.
+- The WebUI node renderer (`frontend/web/assets/webui-render.js`) and its
+  styles (`webui.css`) are shared with the phone client — change them once.
+- `VELLUM_TUI_HOST=1` is set in sessions; `clipboard::copy` then emits OSC 52
+  (the browser's clipboard), and `paste` defers to the browser.
 
 ### Key Architectural Rules
 

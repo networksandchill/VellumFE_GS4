@@ -1,0 +1,14 @@
+{
+  "name": "VellumFE terminal",
+  "short_name": "VellumFE",
+  "description": "The VellumFE TUI, streamed from your own machine.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "background_color": "#0c0d10",
+  "theme_color": "#0c0d10",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
