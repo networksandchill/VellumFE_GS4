@@ -8,6 +8,7 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
@@ -46,6 +47,10 @@ pub struct PtySession {
     exit: watch::Receiver<Option<ExitInfo>>,
     pid: Option<u32>,
     started_at: SystemTime,
+    /// The viewer whose window sets the terminal size (0 = none). One PTY
+    /// has one size, so with several browsers attached the one that last
+    /// typed or clicked wins, as in tmux; the others see its grid.
+    size_owner: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -137,6 +142,7 @@ impl PtySession {
             exit,
             pid,
             started_at: SystemTime::now(),
+            size_owner: AtomicU64::new(0),
         }))
     }
 
@@ -171,6 +177,38 @@ impl PtySession {
             return;
         }
         lock(&self.screen).set_size(rows, cols);
+    }
+
+    /// Make `viewer` the size owner and apply its size. Returns true when
+    /// ownership changed hands.
+    pub fn claim_size(&self, viewer: u64, cols: u16, rows: u16) -> bool {
+        let previous = self.size_owner.swap(viewer, Ordering::SeqCst);
+        self.resize(cols, rows);
+        previous != viewer
+    }
+
+    /// Claim the size only if nobody holds it.
+    pub fn claim_size_if_free(&self, viewer: u64, cols: u16, rows: u16) -> bool {
+        let won = self
+            .size_owner
+            .compare_exchange(0, viewer, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok();
+        if won || self.owns_size(viewer) {
+            self.resize(cols, rows);
+            return true;
+        }
+        false
+    }
+
+    pub fn owns_size(&self, viewer: u64) -> bool {
+        self.size_owner.load(Ordering::SeqCst) == viewer
+    }
+
+    /// A departing owner frees the size for whoever acts next.
+    pub fn release_size(&self, viewer: u64) {
+        let _ = self
+            .size_owner
+            .compare_exchange(viewer, 0, Ordering::SeqCst, Ordering::SeqCst);
     }
 
     /// Hang up the session (SIGHUP), as closing a terminal window would.

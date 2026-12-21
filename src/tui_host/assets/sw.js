@@ -3,7 +3,7 @@
 // paints the shell while the host is unreachable. Network-first, shell
 // only: never the API, websockets, or relayed /s/ traffic.
 
-const CACHE = "vellum-tui-shell-v1";
+const CACHE = "vellum-tui-shell-v2";
 const SHELL = [
   "./",
   "manifest.webmanifest",
@@ -23,6 +23,8 @@ const SHELL = [
   "assets/addon-web-links.mjs",
   "assets/addon-clipboard.mjs",
   "assets/addon-unicode11.mjs",
+  "assets/addon-webgl.mjs",
+  "assets/0xproto-nerd.woff2",
 ];
 
 const scopeUrl = (p) => new URL(p, self.registration.scope).href;

@@ -22,7 +22,7 @@ document.title = `${session} · VellumFE`;
 $("name").textContent = session;
 
 const prefs = {
-  get fontSize() { return Number(localStorage.getItem("vellum-tui-font") || (matchMedia("(pointer: coarse)").matches ? 12 : 14)); },
+  get fontSize() { return Number(localStorage.getItem("vellum-tui-font") || (matchMedia("(pointer: coarse)").matches ? 12 : 15)); },
   set fontSize(v) { localStorage.setItem("vellum-tui-font", String(v)); },
   get keys() { const v = localStorage.getItem("vellum-tui-keys"); return v === null ? matchMedia("(pointer: coarse)").matches : v === "1"; },
   set keys(v) { localStorage.setItem("vellum-tui-keys", v ? "1" : "0"); },
@@ -30,11 +30,44 @@ const prefs = {
   set bar(v) { localStorage.setItem("vellum-tui-bar", v ? "1" : "0"); },
 };
 
-const FONT = '"JetBrains Mono", "SF Mono", Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", "Noto Sans Mono", monospace';
+// Nerd Font first: bars, the injury doll and other widgets use its glyphs.
+// `?font=Name` tries another installed font ahead of it.
+const FONT_PARAM = params.get("font");
+const FONT = [FONT_PARAM && JSON.stringify(FONT_PARAM), '"VellumFE Nerd Mono"', '"Symbols Nerd Font Mono"', "Menlo", "Consolas", "monospace"]
+  .filter(Boolean).join(", ");
 const THEME = {
   background: "#0c0d10", foreground: "#d6d6d6", cursor: "#d6d6d6",
   selectionBackground: "#3a4a63",
 };
+
+// xterm measures a cell once, at open: the font has to be loaded first or
+// the grid is sized for the fallback font.
+async function fontsReady() {
+  try {
+    await Promise.race([
+      document.fonts.load(`${prefs.fontSize}px "VellumFE Nerd Mono"`, "\ue0b6\uf06e\u2502A"),
+      new Promise((r) => setTimeout(r, 3000)),
+    ]);
+  } catch { /* fall through with whatever is available */ }
+}
+
+// WebGL draws box-drawing, block and Powerline glyphs itself, so borders
+// join up and pill caps are round whatever the font; the DOM renderer
+// leaves gaps between rows. Falls back to DOM when WebGL is unavailable
+// or its context is lost.
+async function useWebgl(term) {
+  if (params.get("renderer") === "dom") return "dom";
+  try {
+    const { WebglAddon } = await import("./addon-webgl.mjs");
+    const gl = new WebglAddon();
+    gl.onContextLoss(() => { gl.dispose(); });
+    term.loadAddon(gl);
+    return "webgl";
+  } catch (e) {
+    console.warn("WebGL renderer unavailable, using DOM:", e);
+    return "dom";
+  }
+}
 
 async function makeTerminal() {
   const base = { fontFamily: FONT, fontSize: prefs.fontSize, theme: THEME, scrollback: 2000, cursorBlink: false };
@@ -56,6 +89,7 @@ async function makeTerminal() {
     // Option+drag selects text even while the TUI has the mouse.
     macOptionClickForcesSelection: true,
     rightClickSelectsWord: false,
+    customGlyphs: true,
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -67,8 +101,11 @@ async function makeTerminal() {
   return { term, fit };
 }
 
+await fontsReady();
 const { term, fit } = await makeTerminal();
 term.open($("terminal"));
+const renderer = engine === "ghostty" ? "ghostty" : await useWebgl(term);
+document.body.dataset.renderer = renderer;
 
 // ---- connection -----------------------------------------------------------
 
@@ -109,6 +146,12 @@ function control(msg) {
       hideOverlay();
       setStatus("", "ok");
       term.focus();
+      break;
+    case "sizing":
+      // Another browser on this session sets the terminal size; typing
+      // here takes it over.
+      if (!msg.owner) setStatus("sized for another viewer · type to take over", "warn");
+      else if (statusEl.textContent.startsWith("sized for")) setStatus("", "ok");
       break;
     case "exit": {
       exited = true;

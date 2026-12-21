@@ -1,6 +1,16 @@
 /* VellumFE browser TUI host: start page, terminal page, WebUI popups.
  * The --bg/--fg/--border variables also theme webui.css (shared with the
  * phone client). */
+/* The TUI draws Nerd Font glyphs (Powerline pill caps on bars, icons in
+ * the injury doll). Use the installed 0xProto Nerd Font when there is one,
+ * else the bundled copy, so every device renders the same cells. */
+@font-face {
+  font-family: "VellumFE Nerd Mono";
+  src: local("0xProto Nerd Font"), local("0xProtoNerdFont-Regular"),
+       url("0xproto-nerd.woff2") format("woff2");
+  font-display: block;
+}
+
 :root {
   --bg: #0c0d10;
   --bg-panel: #1a1d24;

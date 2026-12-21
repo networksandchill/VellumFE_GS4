@@ -222,6 +222,11 @@ async fn asset(Path(file): Path<String>) -> Response {
         "addon-web-links.mjs" => (JS, include_bytes!("assets/vendor/addon-web-links.mjs")),
         "addon-clipboard.mjs" => (JS, include_bytes!("assets/vendor/addon-clipboard.mjs")),
         "addon-unicode11.mjs" => (JS, include_bytes!("assets/vendor/addon-unicode11.mjs")),
+        "addon-webgl.mjs" => (JS, include_bytes!("assets/vendor/addon-webgl.mjs")),
+        "0xproto-nerd.woff2" => (
+            "font/woff2",
+            include_bytes!("assets/vendor/0xproto-nerd.woff2"),
+        ),
         "ghostty-web.js" => (JS, include_bytes!("assets/vendor/ghostty-web.js")),
         // ghostty-web tries this Node `fs` shim before its embedded wasm.
         "__vite-browser-external-2447137e.js" => (
@@ -443,11 +448,33 @@ enum PumpEnd {
 
 /// Stream one session to the browser until the browser leaves or the
 /// program exits.
+/// Distinguishes browsers attached to the same session (size ownership).
+static NEXT_VIEWER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 async fn pump(socket: &mut WebSocket, session: &Arc<PtySession>, size: &mut (u16, u16)) -> PumpEnd {
-    session.resize(size.0, size.1);
+    let viewer = NEXT_VIEWER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let end = pump_as(viewer, socket, session, size).await;
+    session.release_size(viewer);
+    end
+}
+
+fn sizing(owner: bool) -> Message {
+    frame(serde_json::json!({"t":"sizing","owner":owner}))
+}
+
+async fn pump_as(
+    viewer: u64,
+    socket: &mut WebSocket,
+    session: &Arc<PtySession>,
+    size: &mut (u16, u16),
+) -> PumpEnd {
+    // Joining a session someone else is watching must not reflow their
+    // screen: take the size only if it is free.
+    let owner = session.claim_size_if_free(viewer, size.0, size.1);
     let (snapshot, mut rx) = session.attach();
     let started = serde_json::json!({"t":"attached","pid":session.pid()});
     if socket.send(frame(started)).await.is_err()
+        || socket.send(sizing(owner)).await.is_err()
         || socket.send(Message::Binary(snapshot.into())).await.is_err()
     {
         return PumpEnd::Closed;
@@ -460,6 +487,13 @@ async fn pump(socket: &mut WebSocket, session: &Arc<PtySession>, size: &mut (u16
         tokio::select! {
             incoming = socket.recv() => match incoming {
                 Some(Ok(Message::Binary(bytes))) => {
+                    // Typing (or clicking) here takes the size.
+                    if !session.owns_size(viewer)
+                        && session.claim_size(viewer, size.0, size.1)
+                        && socket.send(sizing(true)).await.is_err()
+                    {
+                        return PumpEnd::Closed;
+                    }
                     if let Err(e) = session.write_input(&bytes) {
                         tracing::debug!("tui-host: PTY write failed: {e}");
                     }
@@ -467,7 +501,9 @@ async fn pump(socket: &mut WebSocket, session: &Arc<PtySession>, size: &mut (u16
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<ClientFrame>(&text) {
                     Ok(ClientFrame::Resize { cols, rows }) => {
                         *size = (cols, rows);
-                        session.resize(cols, rows);
+                        if session.owns_size(viewer) || session.claim_size_if_free(viewer, cols, rows) {
+                            session.resize(cols, rows);
+                        }
                     }
                     Ok(ClientFrame::Stop) => session.hang_up(),
                     Ok(ClientFrame::Ping) => {
@@ -797,6 +833,68 @@ mod integration {
             }
         }
         control
+    }
+
+    async fn attach(
+        addr: std::net::SocketAddr,
+        cols: u16,
+        rows: u16,
+    ) -> (
+        impl SinkExt<Tg, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+        impl StreamExt<Item = Result<Tg, tokio_tungstenite::tungstenite::Error>> + Unpin,
+        bool,
+    ) {
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws/sh"))
+            .await
+            .unwrap();
+        let (mut tx, mut rx) = ws.split();
+        tx.send(Tg::text(format!(
+            r#"{{"t":"auth","token":"{TOKEN}","cols":{cols},"rows":{rows}}}"#
+        )))
+        .await
+        .unwrap();
+        let owner = loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), rx.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let Tg::Text(t) = msg {
+                let v: serde_json::Value = serde_json::from_str(t.as_str()).unwrap();
+                if v["t"] == "sizing" {
+                    break v["owner"].as_bool().unwrap();
+                }
+            }
+        };
+        (tx, rx, owner)
+    }
+
+    /// A second browser must not reflow the first one's screen; typing
+    /// takes the size, and the other gets told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn second_viewer_takes_size_only_by_typing() {
+        let addr = start().await;
+        let (mut a_tx, mut a_rx, a_owner) = attach(addr, 60, 20).await;
+        assert!(a_owner, "first viewer sizes the terminal");
+        let (mut b_tx, mut b_rx, b_owner) = attach(addr, 100, 30).await;
+        assert!(!b_owner, "joining viewer leaves the size alone");
+
+        let mut screen = String::new();
+        a_tx.send(Tg::binary(b"stty size\r".to_vec()))
+            .await
+            .unwrap();
+        recv_until(&mut a_rx, &mut screen, "20 60").await;
+
+        // B types: B now owns the size.
+        b_tx.send(Tg::binary(b"stty size\r".to_vec()))
+            .await
+            .unwrap();
+        let mut screen = String::new();
+        let control = recv_until(&mut b_rx, &mut screen, "30 100").await;
+        assert!(control
+            .iter()
+            .any(|c| c["t"] == "sizing" && c["owner"] == true));
+        drop((a_tx, a_rx));
     }
 
     #[tokio::test(flavor = "multi_thread")]
