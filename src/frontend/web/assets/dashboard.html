@@ -128,8 +128,8 @@
   </form>
   <button id="retry-net" type="button">Retry</button>
   <a id="picker-link" class="picker-link" href="vellum://remote/picker">&larr; Back to character picker</a>
-  <a id="wall-link" class="wall" href="/characters">All characters at a glance &rarr;</a>
-  <script src="/pairing-core.js"></script>
+  <a id="wall-link" class="wall" href="characters">All characters at a glance &rarr;</a>
+  <script src="pairing-core.js"></script>
   <script>
     // Session listing + in-page pairing (proposal item 9). All the
     // classification/fragment rules live in PairingCore (pairing-core.js,
@@ -240,7 +240,7 @@
       adoptToken(token);
       // Forward the (token-bearing) fragment so the wall can auth its
       // watch sockets.
-      document.getElementById("wall-link").href = "/characters" + location.hash;
+      document.getElementById("wall-link").href = "characters" + location.hash;
       const checks = await Promise.all(sessions.map(s => alive(s.port)));
       const live = sessions.filter((_, i) => checks[i]);
       box.replaceChildren();
@@ -273,7 +273,7 @@
     });
     document.getElementById("retry-net").addEventListener("click", () => load());
 
-    document.getElementById("wall-link").href = "/characters" + location.hash;
+    document.getElementById("wall-link").href = "characters" + location.hash;
     load();
     // Keep refreshing, but never while the pairing form is up.
     setInterval(() => { if (!pairingOpen) load(); }, 10000);

@@ -5,6 +5,8 @@ adoptHashToken();
 const root = rootUrl();
 const list = document.getElementById("sessions");
 const pair = document.getElementById("pair");
+// While a Phone button waits for a login, the list isn't redrawn under it.
+let waiting = false;
 
 async function load() {
   const t = token();
@@ -50,6 +52,7 @@ function row(s) {
   }
   a.append(title, detail);
   li.appendChild(a);
+  if (s.character || s.web_character) li.appendChild(phoneButton(s, detail));
   if (s.running) {
     const stop = document.createElement("button");
     stop.type = "button";
@@ -68,6 +71,51 @@ function row(s) {
   return li;
 }
 
+// The phone client (the character's own Vellum web page, relayed under
+// /s/<name>/). Starts the session first when it isn't running, then waits
+// for the character's web server to come up (Lich login takes a while).
+function phoneButton(s, detail) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "phone";
+  b.textContent = "Phone";
+  b.title = "Open the touch client for this character";
+  const open = () => {
+    location.href = new URL(`s/${encodeURIComponent(s.name)}/play`, root).href +
+      `#token=${encodeURIComponent(token())}`;
+  };
+  b.addEventListener("click", async () => {
+    if (s.running && s.web_character) return open();
+    b.disabled = true;
+    waiting = true;
+    try { await startAndWait(); } finally { waiting = false; b.disabled = false; }
+  });
+  async function startAndWait() {
+    if (!s.running) {
+      const res = await fetch(new URL(`api/sessions/${encodeURIComponent(s.name)}/start`, root), {
+        method: "POST", headers: { "x-vellum-token": token() },
+      }).catch(() => null);
+      if (!res || !res.ok) {
+        detail.textContent = "could not start";
+        return;
+      }
+    }
+    detail.textContent = "logging in…";
+    for (let i = 0; i < 90; i++) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const res = await fetch(new URL("api/sessions", root), {
+        headers: { "x-vellum-token": token() },
+      }).catch(() => null);
+      if (!res || !res.ok) continue;
+      const now = (await res.json()).sessions.find((x) => x.name === s.name);
+      if (now && now.web_character) return open();
+      if (now && !now.running) break;
+    }
+    detail.textContent = "did not come up · open the terminal to see why";
+  }
+  return b;
+}
+
 document.getElementById("pair-form").addEventListener("submit", (e) => {
   e.preventDefault();
   setToken(document.getElementById("pair-token").value.trim());
@@ -76,5 +124,5 @@ document.getElementById("pair-form").addEventListener("submit", (e) => {
 });
 
 load();
-setInterval(() => { if (!document.hidden) load(); }, 5000);
+setInterval(() => { if (!document.hidden && !waiting) load(); }, 5000);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register(new URL("sw.js", root)).catch(() => {});

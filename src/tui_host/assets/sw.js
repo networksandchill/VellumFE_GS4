@@ -3,7 +3,7 @@
 // paints the shell while the host is unreachable. Network-first, shell
 // only: never the API, websockets, or relayed /s/ traffic.
 
-const CACHE = "vellum-tui-shell-v2";
+const CACHE = "vellum-tui-shell-v3";
 const SHELL = [
   "./",
   "manifest.webmanifest",

@@ -95,7 +95,8 @@ async function loadSessions(fetchFn, token) {
   let res;
   try {
     res = await fetchFn(
-      "/sessions?token=" + encodeURIComponent(token || "")
+      // Relative: the page may be mounted under /s/<…>/.
+      "sessions?token=" + encodeURIComponent(token || "")
     );
   } catch {
     return { state: "network", sessions: [] };
@@ -126,14 +127,16 @@ async function loadSessions(fetchFn, token) {
 //    Sibling sessions live at http://<same host>:<their port>.
 //  - Single-origin proxy (https, e.g. `tailscale serve`): one origin fronts
 //    every session, each mounted at /s/<port>/ with the prefix stripped
-//    before it reaches the session. Sibling sessions MUST be addressed by
+//    before it reaches the session. `vellum-fe tui-host` mounts the same
+//    way, and also by session name (/s/<name>/). Sibling sessions MUST be addressed by
 //    path here: an http://host:port URL from an https page is mixed content
 //    (blocked), and a different https port is a different origin (an
 //    installed PWA opens it in an in-app browser sheet, not in the app).
 
-// The /s/<port> prefix this page was served under, or "" at the root.
+// The /s/<port> (or /s/<session name>) prefix this page was served under,
+// or "" at the root.
 function basePath(pathname) {
-  const m = /^\/s\/(\d+)(?=\/|$)/.exec(pathname || "");
+  const m = /^\/s\/([A-Za-z0-9._-]+)(?=\/|$)/.exec(pathname || "");
   return m ? m[0] : "";
 }
 

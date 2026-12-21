@@ -110,10 +110,15 @@ impl HostState {
         token_matches(presented, &self.token)
     }
 
+    /// The Vellum web server behind `/s/<name>/`: a configured session's,
+    /// or — for a numeric name — the registered one on that port (the phone
+    /// client addresses sibling characters as `/s/<port>`).
     fn endpoint_for(&self, name: &str) -> Option<relay::WebEndpoint> {
-        let spec = self.cfg.session(name)?;
-        let pid = self.running(name).and_then(|s| s.pid());
-        relay::find_endpoint(spec.character.as_deref(), pid)
+        if let Some(spec) = self.cfg.session(name) {
+            let pid = self.running(name).and_then(|s| s.pid());
+            return relay::find_endpoint(spec.character.as_deref(), pid);
+        }
+        relay::endpoint_on_port(name.parse().ok()?)
     }
 }
 
@@ -215,9 +220,12 @@ fn router(state: Shared) -> Router {
         .route("/icon.svg", get(icon))
         .route("/health", get(|| async { "ok" }))
         .route("/api/sessions", get(list_sessions))
+        .route("/api/sessions/{name}/start", post(start_session))
         .route("/api/sessions/{name}/stop", post(stop_session))
         .route("/ws/{name}", get(term_ws))
         .route("/s/{name}/ws", get(relay_ws))
+        .route("/s/{name}", get(relay_bare))
+        .route("/s/{name}/", get(relay_root))
         .route("/s/{name}/{*rest}", get(relay_get))
         .route("/l/{name}/{port}/ws", get(lich_ws))
         .route("/l/{name}/{port}/", get(lich_root))
@@ -349,6 +357,7 @@ async fn list_sessions(
                     "size": current.as_ref().map(|s| s.size()),
                     "viewers": current.as_ref().map(|s| s.viewers()).unwrap_or(0),
                     "title": current.as_ref().map(|s| s.title()),
+                    "character": spec.character,
                     "web_character": web,
                 })
             })
@@ -357,6 +366,30 @@ async fn list_sessions(
     .await
     .unwrap_or_default();
     axum::Json(serde_json::json!({ "sessions": list })).into_response()
+}
+
+/// Size a session started without a viewer (from the phone) gets until a
+/// terminal attaches and resizes it.
+const HEADLESS_SIZE: (u16, u16) = (120, 40);
+
+/// Start a session without opening its terminal, so the phone client can
+/// log a character in. Already running = no-op.
+async fn start_session(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if !authorized(&state, &headers, query.as_deref()) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Some(spec) = state.cfg.session(&name).cloned() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match state.ensure_started(&spec, HEADLESS_SIZE.0, HEADLESS_SIZE.1) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 async fn stop_session(
@@ -755,15 +788,29 @@ async fn lich_ws(
     lich_proxy::websocket(ws, &state.lich, &state.token, &name, port, &headers)
 }
 
+/// `/s/<name>` → `/s/<name>/`, so the page's relative URLs resolve under it.
+async fn relay_bare(Path(name): Path<String>) -> Response {
+    axum::response::Redirect::permanent(&format!("/s/{name}/")).into_response()
+}
+
+async fn relay_root(state: State<Shared>, Path(name): Path<String>, query: RawQuery) -> Response {
+    relay_get(state, Path((name, String::new())), query).await
+}
+
 async fn relay_get(
     State(state): State<Shared>,
     Path((name, rest)): Path<(String, String)>,
     RawQuery(query): RawQuery,
 ) -> Response {
-    // Every relayed GET carries the host token, swapped for the upstream one.
-    let Some(query) = query.filter(|q| q.split('&').any(|p| p.starts_with("token="))) else {
+    // A relayed GET carries the host token, swapped for the upstream one;
+    // only the phone client's public shell (which its server serves to
+    // anyone) may come without.
+    let has_token = query
+        .as_deref()
+        .is_some_and(|q| q.split('&').any(|p| p.starts_with("token=")));
+    if !has_token && !relay::is_public_path(&rest) {
         return StatusCode::UNAUTHORIZED.into_response();
-    };
+    }
     let state2 = Arc::clone(&state);
     let name2 = name.clone();
     let Some(endpoint) = tokio::task::spawn_blocking(move || state2.endpoint_for(&name2))
@@ -781,10 +828,16 @@ async fn relay_get(
         .token
         .clone()
         .unwrap_or_else(|| state.token.clone());
-    let Some(query) = relay::rewrite_query_token(&query, &state.token, &upstream_token) else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let path = match query {
+        Some(q) if has_token => {
+            let Some(q) = relay::rewrite_query_token(&q, &state.token, &upstream_token) else {
+                return StatusCode::UNAUTHORIZED.into_response();
+            };
+            format!("{rest}?{q}")
+        }
+        Some(q) => format!("{rest}?{q}"),
+        None => rest,
     };
-    let path = format!("{rest}?{query}");
     match relay::fetch(&endpoint, path).await {
         Ok((status, content_type, body)) => Response::builder()
             .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
@@ -965,7 +1018,16 @@ mod integration {
         let (status, body) = get(addr, &format!("/api/sessions?token={TOKEN}")).await;
         assert_eq!(status, 200);
         assert!(body.contains(r#""name":"sh""#), "{body}");
-        assert_eq!(get(addr, "/s/sh/health").await.0, 401);
+        // Private relayed paths need the token; the phone shell doesn't
+        // (404 here: a shell session runs no Vellum web server).
+        assert_eq!(get(addr, "/s/sh/sessions").await.0, 401);
+        assert_eq!(get(addr, "/s/sh/status?x=1").await.0, 401);
+        assert_eq!(get(addr, "/s/sh/play").await.0, 404);
+        // A port no registered Vellum server listens on reaches nothing.
+        assert_eq!(
+            get(addr, &format!("/s/1/sessions?token={TOKEN}")).await.0,
+            404
+        );
     }
 
     async fn recv_until(

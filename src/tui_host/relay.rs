@@ -46,6 +46,39 @@ pub fn find_endpoint(character: Option<&str>, session_pid: Option<u32>) -> Optio
     Some(endpoint_of(&entry))
 }
 
+/// The registered Vellum web server listening on `port`, if any. Only
+/// registry entries qualify, so `/s/<port>` can't reach arbitrary local
+/// services (Lich's own ports, say).
+pub fn endpoint_on_port(port: u16) -> Option<WebEndpoint> {
+    session_registry::list_and_gc()
+        .into_iter()
+        .find(|e| e.port == port)
+        .map(|e| endpoint_of(&e))
+}
+
+/// Paths a Vellum web server serves without a token: the phone client's
+/// shell (pages, scripts, styles, icon) and `/health`. The relay lets these
+/// through token-less because the page loads them by plain `<script src>`.
+pub fn is_public_path(path: &str) -> bool {
+    matches!(
+        path.trim_start_matches('/'),
+        "" | "play"
+            | "characters"
+            | "creatures"
+            | "app.js"
+            | "wheel-core.js"
+            | "char-core.js"
+            | "webui-core.js"
+            | "webui-render.js"
+            | "pairing-core.js"
+            | "app.css"
+            | "webui.css"
+            | "icon.svg"
+            | "manifest.webmanifest"
+            | "health"
+    )
+}
+
 fn endpoint_of(entry: &SessionEntry) -> WebEndpoint {
     let host = entry
         .control_host
@@ -270,6 +303,30 @@ mod tests {
         );
         assert!(rewrite_query_token("token=bad", "host", "up").is_none());
         assert!(rewrite_query_token("a=1", "host", "up").is_none());
+    }
+
+    #[test]
+    fn only_the_phone_shell_is_public() {
+        for p in [
+            "",
+            "play",
+            "app.js",
+            "pairing-core.js",
+            "health",
+            "characters",
+        ] {
+            assert!(is_public_path(p), "{p}");
+        }
+        for p in [
+            "sessions",
+            "status",
+            "doll.json",
+            "ws",
+            "play/../sessions",
+            "x/app.js",
+        ] {
+            assert!(!is_public_path(p), "{p}");
+        }
     }
 
     #[test]

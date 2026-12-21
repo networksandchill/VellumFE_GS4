@@ -92,7 +92,7 @@ test("token is percent-encoded onto the /sessions query", async () => {
     seen = url;
     return { ok: true, status: 200, json: async () => [] };
   }, "a&b=c");
-  assert.equal(seen, "/sessions?token=a%26b%3Dc");
+  assert.equal(seen, "sessions?token=a%26b%3Dc");
 });
 
 // ---- fragment parsing ------------------------------------------------------
@@ -157,8 +157,9 @@ test("basePath extracts the /s/<port> mount, empty at the root", () => {
   assert.equal(PairingCore.basePath("/s/8041"), "/s/8041");
   assert.equal(PairingCore.basePath("/play"), "");
   assert.equal(PairingCore.basePath("/"), "");
-  assert.equal(PairingCore.basePath("/s/abc/play"), "");
-  assert.equal(PairingCore.basePath("/s/80411x/play"), "");
+  assert.equal(PairingCore.basePath("/s/Irim/play"), "/s/Irim");
+  assert.equal(PairingCore.basePath("/s//play"), "");
+  assert.equal(PairingCore.basePath("/x/s/8041/play"), "");
 });
 
 test("direct pages address siblings by host:port", () => {

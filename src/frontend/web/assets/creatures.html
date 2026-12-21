@@ -36,8 +36,8 @@
 <body>
   <header>
     <h1>Creatures</h1>
-    <a id="back" href="/">&larr; play</a>
-    <a id="wall" href="/characters">wall</a>
+    <a id="back" href="./">&larr; play</a>
+    <a id="wall" href="characters">wall</a>
     <span id="who"></span>
   </header>
   <div id="stage-wrap">
@@ -64,8 +64,8 @@
       const m = location.hash.match(/token=([^&]+)/);
       return m ? decodeURIComponent(m[1]) : "";
     }
-    document.getElementById("back").href = "/" + location.hash;
-    document.getElementById("wall").href = "/characters" + location.hash;
+    document.getElementById("back").href = "./" + location.hash;
+    document.getElementById("wall").href = "characters" + location.hash;
 
     let field = [];
     let animTimer = null;
