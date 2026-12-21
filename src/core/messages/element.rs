@@ -303,6 +303,23 @@ impl MessageProcessor {
         room_subtitle: &mut Option<String>,
         mut tts_manager: Option<&mut crate::tts::TtsManager>,
     ) {
+        if self.awaiting_webui_reply {
+            match element {
+                ParsedElement::LichWebUI(_) => self.awaiting_webui_reply = false,
+                // Our automatic handshake, answered by a Lich without the
+                // `;ui` script: swallow the reply instead of showing it.
+                ParsedElement::Text { content, .. }
+                    if content.contains("could not find script 'ui'") =>
+                {
+                    self.awaiting_webui_reply = false;
+                    self.webui_script_missing = true;
+                    self.chunk_has_silent_updates = true;
+                    tracing::info!("Lich has no ;ui script; WebUI bridge disabled for this connection");
+                    return;
+                }
+                _ => {}
+            }
+        }
         match element {
             ParsedElement::StreamWindow {
                 id,

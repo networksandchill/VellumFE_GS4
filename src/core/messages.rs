@@ -363,6 +363,12 @@ pub struct MessageProcessor {
     /// Latest Lich WebUI handshake reply (`;ui handshake` -> `<LichWebUI/>`).
     /// Set on parse; the frontend takes it and connects the WebUI bridge.
     pub pending_webui_handshake: Option<crate::data::webui::WebUiHandshake>,
+    /// A `;ui handshake` is out and its reply not yet seen.
+    pub awaiting_webui_reply: bool,
+    /// Lich answered the handshake with "could not find script 'ui'":
+    /// this Lich (e.g. stock 5.28, whose WebUI opens its own windows) has
+    /// no `;ui` bridge. Don't ask again this connection.
+    pub webui_script_missing: bool,
 
     /// Ordered `<LaunchURL src=.../>` messages from the game, drained by
     /// AppCore each frame. Multiple GOALS replies can land in one frontend
@@ -507,6 +513,8 @@ impl MessageProcessor {
             seen_streams: std::collections::BTreeMap::new(),
             newly_registered_container: None,
             pending_webui_handshake: None,
+            awaiting_webui_reply: false,
+            webui_script_missing: false,
             pending_launch_urls: std::collections::VecDeque::new(),
             pending_sounds: Vec::new(),
             pending_status_actions: Vec::new(),

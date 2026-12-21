@@ -453,6 +453,12 @@ impl Config {
             fs::create_dir_all(parent)?;
         }
         write_atomic(&path, &token).context("Failed to write web-token")?;
+        // It is a credential: owner-only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
         tracing::info!("Generated web pairing token at {:?}", path);
         Ok(token)
     }

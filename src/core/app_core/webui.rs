@@ -24,6 +24,9 @@ impl AppCore {
     /// this once the connection mode is known.
     pub fn set_webui_available(&mut self, available: bool) {
         self.webui_available = available;
+        // A new connection may reach a different Lich.
+        self.message_processor.webui_script_missing = false;
+        self.message_processor.awaiting_webui_reply = false;
         // Advertise to phone clients so they show the WebUI affordance only
         // when Lich is attached.
         if let Some(remote) = self.message_processor.remote.as_mut() {
@@ -61,10 +64,14 @@ impl AppCore {
     /// processor; `take_webui_handshake` + `start_webui` complete the setup.
     /// No-op when WebUI is unavailable (direct connection) or already sent.
     pub fn request_webui_handshake(&mut self) -> bool {
-        if !self.webui_available || self.webui_handshake_sent {
+        if !self.webui_available
+            || self.webui_handshake_sent
+            || self.message_processor.webui_script_missing
+        {
             return false;
         }
         self.webui_handshake_sent = true;
+        self.message_processor.awaiting_webui_reply = true;
         // The `;ui handshake` line goes to Lich on the game socket; the reply
         // is one <LichWebUI .../> line parsed into pending_webui_handshake.
         // AppCore has no game socket (runtime lives in the frontend), so queue

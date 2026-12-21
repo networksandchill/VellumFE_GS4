@@ -4007,6 +4007,28 @@ mod tests {
         assert!(requests.is_empty());
     }
 
+    /// A Lich without the `;ui` script (stock 5.28, whose WebUI opens its
+    /// own windows) answers the handshake with an error line: it is not
+    /// shown, and the handshake is not sent again on that connection.
+    #[test]
+    fn missing_ui_script_stops_the_handshake() {
+        let mut core = app();
+        core.set_webui_available(true);
+        assert!(core.webui_connect());
+        assert_eq!(core.take_webui_pending_raw(), vec![";ui handshake".to_string()]);
+        core.process_server_data(
+            "--- Lich: could not find script 'ui' in directory /data/lich/scripts or /data/lich/scripts/custom\n",
+        )
+        .unwrap();
+        assert!(core.message_processor.webui_script_missing);
+        assert!(!core.webui_connect(), "no second handshake");
+        assert!(core.take_webui_pending_raw().is_empty());
+        // A new connection asks again.
+        core.set_webui_available(false);
+        core.set_webui_available(true);
+        assert!(core.webui_connect());
+    }
+
     /// `webui_connect` (browser TUI popups, phone panel) re-sends the
     /// handshake while the bridge is down, so `;ui on` after connecting is
     /// picked up; a `disabled` reply leaves it retryable.
