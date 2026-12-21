@@ -28,7 +28,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::config::{HostConfig, SessionSpec};
 use super::pty::{PtySession, SpawnSpec};
-use super::relay;
+use super::{lich, lich_proxy, relay};
 
 /// How long a browser gets to send its auth frame.
 const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,6 +42,10 @@ struct HostState {
     token: String,
     /// Live or exited sessions by lowercased name.
     sessions: Mutex<HashMap<String, Arc<PtySession>>>,
+    /// Lich 5.28+ WebUI windows open in each session.
+    lich: Arc<lich::Windows>,
+    /// Where Lich's "browser" (vellum-fe as opener) reports windows.
+    opener_socket: Option<PathBuf>,
 }
 
 type Shared = Arc<HostState>;
@@ -69,15 +73,28 @@ impl HostState {
             }
         }
         let (program, args) = spec.argv();
+        let mut env: Vec<(String, String)> = spec
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if let Some(socket) = &self.opener_socket {
+            env.push((lich::SOCKET_ENV.into(), socket.display().to_string()));
+            env.push((lich::SESSION_ENV.into(), spec.name.clone()));
+            // Lich opens its WebUI windows with us, unless told otherwise.
+            let overridden = spec.env.contains_key(lich::BROWSER_ENV)
+                || std::env::var_os(lich::BROWSER_ENV).is_some();
+            if !overridden {
+                if let Ok(exe) = std::env::current_exe() {
+                    env.push((lich::BROWSER_ENV.into(), exe.display().to_string()));
+                }
+            }
+        }
         let spawn = SpawnSpec {
             program,
             args,
             cwd: spec.cwd.clone(),
-            env: spec
-                .env
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
+            env,
         };
         let session = PtySession::spawn(&spawn, cols, rows)?;
         tracing::info!(
@@ -111,26 +128,48 @@ pub(super) fn token_matches(presented: &str, expected: &str) -> bool {
 
 pub async fn serve(cfg: HostConfig, config_path: PathBuf, token: String) -> Result<()> {
     let bind = cfg.bind.clone();
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .with_context(|| format!("tui-host could not listen on {bind}"))?;
+    let addr = listener.local_addr()?;
+    // One socket per listening port, beside the config.
+    let opener_socket = cfg!(unix).then(|| {
+        config_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join(format!("tui-host-{}.sock", addr.port()))
+    });
+    let lich_windows = Arc::new(lich::Windows::default());
     let state: Shared = Arc::new(HostState {
         cfg,
         config_path,
         token: token.clone(),
         sessions: Mutex::new(HashMap::new()),
+        lich: Arc::clone(&lich_windows),
+        opener_socket: opener_socket.clone(),
     });
+    #[cfg(unix)]
+    if let Some(path) = opener_socket.clone() {
+        let known = Arc::clone(&state);
+        tokio::spawn(async move {
+            let shown = path.display().to_string();
+            if let Err(e) = lich::serve_openers(path, lich_windows, move |name| {
+                known.cfg.session(name).is_some()
+            })
+            .await
+            {
+                tracing::warn!("tui-host: Lich window socket {shown} failed: {e}");
+            }
+        });
+    }
     let router = router(Arc::clone(&state));
-    let listener = tokio::net::TcpListener::bind(&bind)
-        .await
-        .with_context(|| format!("tui-host could not listen on {bind}"))?;
-    let addr = listener.local_addr()?;
     println!("VellumFE browser TUI listening on http://{addr}/");
     println!("Pair a browser once: http://{addr}/#token={token}");
     println!("Config: {}", state.config_path.display());
     tracing::info!("tui-host listening on {addr}");
 
     axum::serve(listener, router)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .context("tui-host server failed")?;
 
@@ -145,7 +184,25 @@ pub async fn serve(cfg: HostConfig, config_path: PathBuf, token: String) -> Resu
     for s in sessions {
         s.hang_up();
     }
+    if let Some(path) = &state.opener_socket {
+        let _ = std::fs::remove_file(path);
+    }
     Ok(())
+}
+
+/// Ctrl-C, or SIGTERM (`podman stop`, systemd).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 fn router(state: Shared) -> Router {
@@ -162,6 +219,9 @@ fn router(state: Shared) -> Router {
         .route("/ws/{name}", get(term_ws))
         .route("/s/{name}/ws", get(relay_ws))
         .route("/s/{name}/{*rest}", get(relay_get))
+        .route("/l/{name}/{port}/ws", get(lich_ws))
+        .route("/l/{name}/{port}/", get(lich_root))
+        .route("/l/{name}/{port}/{*rest}", get(lich_get))
         .with_state(state)
 }
 
@@ -341,6 +401,10 @@ enum ClientFrame {
     },
     Stop,
     Ping,
+    /// The user closed a Lich window's popup.
+    LichClose {
+        id: u64,
+    },
 }
 
 fn frame(value: serde_json::Value) -> Message {
@@ -404,7 +468,7 @@ async fn term_socket(mut socket: WebSocket, state: Shared, name: String) {
         }
     };
     loop {
-        match pump(&mut socket, &session, &mut size).await {
+        match pump(&mut socket, &state, &spec.name, &session, &mut size).await {
             PumpEnd::Closed => return,
             PumpEnd::Exited => {}
         }
@@ -451,9 +515,15 @@ enum PumpEnd {
 /// Distinguishes browsers attached to the same session (size ownership).
 static NEXT_VIEWER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-async fn pump(socket: &mut WebSocket, session: &Arc<PtySession>, size: &mut (u16, u16)) -> PumpEnd {
+async fn pump(
+    socket: &mut WebSocket,
+    state: &Shared,
+    name: &str,
+    session: &Arc<PtySession>,
+    size: &mut (u16, u16),
+) -> PumpEnd {
     let viewer = NEXT_VIEWER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let end = pump_as(viewer, socket, session, size).await;
+    let end = pump_as(viewer, socket, state, name, session, size).await;
     session.release_size(viewer);
     end
 }
@@ -462,12 +532,30 @@ fn sizing(owner: bool) -> Message {
     frame(serde_json::json!({"t":"sizing","owner":owner}))
 }
 
+fn lich_frame(name: &str, event: &lich::Event) -> Message {
+    match event {
+        lich::Event::Opened(w) => frame(serde_json::json!({
+            "t": "lich_window",
+            "id": w.id,
+            "key": w.key,
+            // Relative to the host root.
+            "src": format!("{}{}", lich::prefix(name, w.port), w.auth).trim_start_matches('/'),
+            "w": w.w,
+            "h": w.h,
+        })),
+        lich::Event::Closed(id) => frame(serde_json::json!({"t":"lich_window_closed","id":id})),
+    }
+}
+
 async fn pump_as(
     viewer: u64,
     socket: &mut WebSocket,
+    state: &Shared,
+    name: &str,
     session: &Arc<PtySession>,
     size: &mut (u16, u16),
 ) -> PumpEnd {
+    let (open_windows, mut lich_rx) = state.lich.subscribe(name);
     // Joining a session someone else is watching must not reflow their
     // screen: take the size only if it is free.
     let owner = session.claim_size_if_free(viewer, size.0, size.1);
@@ -478,6 +566,15 @@ async fn pump_as(
         || socket.send(Message::Binary(snapshot.into())).await.is_err()
     {
         return PumpEnd::Closed;
+    }
+    for w in open_windows {
+        if socket
+            .send(lich_frame(name, &lich::Event::Opened(w)))
+            .await
+            .is_err()
+        {
+            return PumpEnd::Closed;
+        }
     }
     let mut exit = session.exit_watch();
     if exit.borrow().is_some() {
@@ -506,6 +603,7 @@ async fn pump_as(
                         }
                     }
                     Ok(ClientFrame::Stop) => session.hang_up(),
+                    Ok(ClientFrame::LichClose { id }) => state.lich.request_close(id),
                     Ok(ClientFrame::Ping) => {
                         if socket.send(frame(serde_json::json!({"t":"pong"}))).await.is_err() {
                             return PumpEnd::Closed;
@@ -515,6 +613,15 @@ async fn pump_as(
                 },
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return PumpEnd::Closed,
                 Some(Ok(_)) => {}
+            },
+            event = lich_rx.recv() => match event {
+                Ok(event) => {
+                    if socket.send(lich_frame(name, &event)).await.is_err() {
+                        return PumpEnd::Closed;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => {}
             },
             out = rx.recv() => match out {
                 Ok(chunk) => {
@@ -598,6 +705,54 @@ async fn relay_ws(
             let _ = socket.send(Message::Close(None)).await;
         }),
     }
+}
+
+// ---- Lich 5.28+ WebUI windows ---------------------------------------------
+
+async fn lich_root(
+    State(state): State<Shared>,
+    Path((name, port)): Path<(String, u16)>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    lich_proxy::get(
+        &state.lich,
+        &state.token,
+        &name,
+        port,
+        "/".into(),
+        query,
+        &headers,
+    )
+    .await
+}
+
+async fn lich_get(
+    State(state): State<Shared>,
+    Path((name, port, rest)): Path<(String, u16, String)>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/{rest}");
+    lich_proxy::get(
+        &state.lich,
+        &state.token,
+        &name,
+        port,
+        path,
+        query,
+        &headers,
+    )
+    .await
+}
+
+async fn lich_ws(
+    State(state): State<Shared>,
+    Path((name, port)): Path<(String, u16)>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    lich_proxy::websocket(ws, &state.lich, &state.token, &name, port, &headers)
 }
 
 async fn relay_get(
@@ -718,6 +873,8 @@ mod integration {
             config_path: PathBuf::from("/dev/null"),
             token: TOKEN.into(),
             sessions: Mutex::new(HashMap::new()),
+            lich: Arc::new(lich::Windows::default()),
+            opener_socket: None,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

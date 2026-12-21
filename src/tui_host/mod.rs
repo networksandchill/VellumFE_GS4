@@ -17,6 +17,8 @@
 //! `tailscale serve` in front for HTTPS; the default bind is loopback.
 
 pub mod config;
+pub mod lich;
+mod lich_proxy;
 pub mod pty;
 mod relay;
 mod server;

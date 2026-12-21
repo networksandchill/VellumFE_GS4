@@ -3,8 +3,8 @@
 //! Terminal (ratatui) frontend plus a headless core that serves the web/PWA
 //! client, sharing one core.
 
-use vellum_fe::{config, core, frontend, launcher, network};
 use vellum_fe::migrate;
+use vellum_fe::{config, core, frontend, launcher, network};
 
 use anyhow::{Context, Result};
 use clap::{Parser as ClapParser, Subcommand};
@@ -271,6 +271,14 @@ enum Commands {
 }
 
 fn main() -> Result<()> {
+    // Inside a browser-TUI session, Lich 5.28+ opens its WebUI windows by
+    // running us as its browser (`--new-window … --app=…`).
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if vellum_fe::tui_host::lich::is_browser_launch(&args) {
+            std::process::exit(vellum_fe::tui_host::lich::opener_main(&args));
+        }
+    }
     // Initialize logging to file (use RUST_LOG env var to control level, e.g. RUST_LOG=debug)
     // TUI apps can't log to stdout, so we write to a file in the config directory (~/.vellum-fe/)
     let log_dir = config::Config::base_dir()?;
@@ -1075,5 +1083,4 @@ mod tests {
             }
         );
     }
-
 }

@@ -160,6 +160,19 @@ function control(msg) {
       if (!msg.owner) setStatus("sized for another viewer · type to take over", "warn");
       else if (statusEl.textContent.startsWith("sized for")) setStatus("", "ok");
       break;
+    case "lich_window":
+      // Lich 5.28+ WebUI window, served through the host. Its iframe sends
+      // the host token as a cookie (iframes carry no headers).
+      document.cookie = `vellum_tui=${encodeURIComponent(token() || "")}; path=/l/; SameSite=Strict`
+        + (location.protocol === "https:" ? "; Secure" : "");
+      popups.openFrame({
+        id: msg.id, key: msg.key, src: msg.src, w: msg.w, h: msg.h,
+        onClose: (id) => sendControl({ t: "lich_close", id }),
+      });
+      break;
+    case "lich_window_closed":
+      popups.closeFrame(msg.id);
+      break;
     case "exit": {
       exited = true;
       popups.clear();

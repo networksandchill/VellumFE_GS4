@@ -115,3 +115,6 @@ body.term { display: flex; flex-direction: column; height: var(--vvh); overflow:
 }
 .webui-toast.error { border-color: var(--bad); }
 .webui-toast.warn { border-color: var(--warn); }
+/* Lich 5.28+ WebUI window: the page itself, edge to edge. */
+.webui-popup.lich-window .webui-popup-body { padding: 0; overflow: hidden; }
+.lich-frame { flex: 1; width: 100%; border: 0; background: var(--bg); }

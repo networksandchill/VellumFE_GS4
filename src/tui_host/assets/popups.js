@@ -10,6 +10,10 @@
 //
 // Node rendering is shared with the phone client (webui-render.js, loaded
 // as a classic script before this module).
+//
+// Lich 5.28+ serves its WebUI windows itself; the host announces each one
+// on the terminal socket and we show it in an iframe popup ("frame") with
+// the same chrome, menu entry and remembered geometry.
 
 // ---- pure planning (tested under node) ---------------------------------
 
@@ -78,6 +82,7 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
     trees: new Map(), // page -> { seq, tree }
     seqs: new Map(),
     popups: new Map(), // page -> { el, body, titleEl }
+    frames: new Map(), // "lich:<id>" -> { entry, title, minimized }
     dismissed: new Set(),
     minimized: new Set(),
     z: 10,
@@ -133,8 +138,7 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
     el.style.height = `${r.h}px`;
   }
 
-  function createPopup(id) {
-    const page = describe(id);
+  function createPopup(id, page = describe(id), handlers = {}) {
     const el = document.createElement("section");
     el.className = "webui-popup" + (page.bare ? " bare" : "");
     el.setAttribute("role", "dialog");
@@ -168,8 +172,8 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
     raise(entry);
 
     el.addEventListener("pointerdown", () => raise(entry), true);
-    close.addEventListener("click", () => hidePage(id, true));
-    min.addEventListener("click", () => minimize(id));
+    close.addEventListener("click", handlers.onClose || (() => hidePage(id, true)));
+    min.addEventListener("click", handlers.onMinimize || (() => minimize(id)));
     dragOnBar(el, bar, id);
     // Remember resizes (CSS resize handle).
     new ResizeObserver(() => {
@@ -268,12 +272,71 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
   function changed() {
     onPagesChanged?.({
       connected: state.connected,
-      pages: state.pages.map((p) => ({
-        id: p.id,
-        title: p.title || p.id,
-        open: state.popups.has(p.id) && !state.minimized.has(p.id),
-      })),
+      pages: [
+        ...state.pages.map((p) => ({
+          id: p.id,
+          title: p.title || p.id,
+          open: state.popups.has(p.id) && !state.minimized.has(p.id),
+        })),
+        ...[...state.frames].map(([id, f]) => ({ id, title: f.title, open: !f.minimized })),
+      ],
     });
+  }
+
+  // ---- Lich 5.28+ windows (iframes) ----
+
+  function openFrame({ id, key, src, w, h, onClose }) {
+    const fid = `lich:${id}`;
+    if (state.frames.has(fid)) return;
+    // Geometry is remembered per page the window shows, not per window.
+    const geoId = `lich:${key || "/"}`;
+    const page = { id: geoId, title: "Lich", size: w && h ? [w, h] : [560, 440] };
+    const frame = { entry: null, title: "Lich", minimized: false };
+    frame.entry = createPopup(geoId, page, {
+      onClose: () => { closeFrame(id); onClose?.(id); },
+      onMinimize: () => { frame.minimized = true; frame.entry.el.style.display = "none"; changed(); },
+    });
+    frame.entry.el.classList.add("lich-window");
+    const iframe = document.createElement("iframe");
+    iframe.className = "lich-frame";
+    iframe.src = new URL(src, root).href;
+    iframe.addEventListener("load", () => {
+      // Same origin through the host: follow the page's own title.
+      let doc = null;
+      try { doc = iframe.contentDocument; } catch { /* cross-origin */ }
+      const follow = () => {
+        const t = doc?.title?.trim();
+        if (t && t !== frame.title) {
+          frame.title = t;
+          frame.entry.titleEl.textContent = t;
+          frame.entry.el.setAttribute("aria-label", t);
+          changed();
+        }
+      };
+      follow();
+      if (doc?.head) new MutationObserver(follow).observe(doc.head, { subtree: true, childList: true, characterData: true });
+    });
+    frame.entry.body.replaceChildren(iframe);
+    state.frames.set(fid, frame);
+    changed();
+  }
+
+  function closeFrame(id) {
+    const fid = `lich:${id}`;
+    const frame = state.frames.get(fid);
+    if (!frame) return;
+    frame.entry.el.remove();
+    state.frames.delete(fid);
+    changed();
+  }
+
+  function toggleFrame(fid) {
+    const frame = state.frames.get(fid);
+    if (!frame) return;
+    frame.minimized = !frame.minimized;
+    frame.entry.el.style.display = frame.minimized ? "none" : "";
+    if (!frame.minimized) raise(frame.entry);
+    changed();
   }
 
   function setPages(pages) {
@@ -381,7 +444,7 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
 
   // Keep popups on screen when the window shrinks.
   addEventListener("resize", () => {
-    for (const [, entry] of state.popups) {
+    for (const entry of [...state.popups.values(), ...[...state.frames.values()].map((f) => f.entry)]) {
       const el = entry.el;
       if (el.style.display === "none") continue;
       applyRect(el, clampRect({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }, viewport()));
@@ -395,12 +458,16 @@ export function startPopups({ root, session, token, layer, onPagesChanged, wsUrl
 
   return {
     toggle(id) {
+      if (state.frames.has(id)) return toggleFrame(id);
       if (state.popups.has(id) && !state.minimized.has(id)) minimize(id);
       else showPage(id, true);
     },
+    openFrame,
+    closeFrame,
     // The session ended: its pages are gone with it.
     clear() {
       setPages([]);
+      for (const fid of [...state.frames.keys()]) closeFrame(fid.slice(5));
     },
   };
 }

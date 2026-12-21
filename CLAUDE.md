@@ -128,6 +128,13 @@ or `gs <character>`) in a pseudo-terminal and streams raw bytes to xterm.js
   registry: configured `character`, else the Vellum process inside the
   session's process tree), subscribing with `subscribe {mode:"webui"}`.
   The relay checks the host token and re-addresses it to the upstream one.
+- Lich 5.28+ (EO's WebUI, own loopback server per Lich) opens windows by
+  running a browser; sessions get `LICH_WEBUI_BROWSER=<vellum-fe>`, which
+  then acts as an opener (`tui_host/lich.rs`): reads the auth URL from
+  Lich's launch file, reports it on `tui-host-<port>.sock`, and lives as
+  long as the window. Browsers show it as an iframe popup through
+  `/l/<session>/<port>/…` (`lich_proxy.rs`: re-addresses Host/Origin,
+  rewrites `/assets`, `/ws`, `/files`, CSP frame-ancestors, cookie path).
 - The WebUI node renderer (`frontend/web/assets/webui-render.js`) and its
   styles (`webui.css`) are shared with the phone client — change them once.
 - `VELLUM_TUI_HOST=1` is set in sessions; `clipboard::copy` then emits OSC 52
