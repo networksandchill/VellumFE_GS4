@@ -147,3 +147,26 @@ test("tokenUpdateUrl is null without a sid (web-side ownership)", () => {
   assert.equal(PairingCore.tokenUpdateUrl(null, "tok"), null);
   assert.equal(PairingCore.tokenUpdateUrl("id", ""), null);
 });
+
+// ---- session addressing (direct ports vs the single-origin /s/<port> proxy)
+const direct = { protocol: "http:", hostname: "10.4.0.116", origin: "http://10.4.0.116:8040" };
+const proxied = { protocol: "https:", hostname: "mac.ts.net", origin: "https://mac.ts.net" };
+
+test("basePath extracts the /s/<port> mount, empty at the root", () => {
+  assert.equal(PairingCore.basePath("/s/8041/play"), "/s/8041");
+  assert.equal(PairingCore.basePath("/s/8041"), "/s/8041");
+  assert.equal(PairingCore.basePath("/play"), "");
+  assert.equal(PairingCore.basePath("/"), "");
+  assert.equal(PairingCore.basePath("/s/abc/play"), "");
+  assert.equal(PairingCore.basePath("/s/80411x/play"), "");
+});
+
+test("direct pages address siblings by host:port", () => {
+  assert.equal(PairingCore.sessionHttpBase(direct, 8042), "http://10.4.0.116:8042");
+  assert.equal(PairingCore.sessionWsUrl(direct, 8042), "ws://10.4.0.116:8042/ws");
+});
+
+test("proxied pages address siblings by same-origin path (no mixed content)", () => {
+  assert.equal(PairingCore.sessionHttpBase(proxied, 8042), "https://mac.ts.net/s/8042");
+  assert.equal(PairingCore.sessionWsUrl(proxied, 8042), "wss://mac.ts.net/s/8042/ws");
+});

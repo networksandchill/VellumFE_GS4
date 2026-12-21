@@ -364,6 +364,78 @@ pub struct TuiPlacement {
     pub show_title: bool,
     #[serde(default = "default_title_position")]
     pub title_position: String,
+    /// How this window behaves when the terminal is resized (fork; see
+    /// RESIZE.md). Every field is optional and unset means "as before".
+    #[serde(default)]
+    pub resize: ResizeIntent,
+}
+
+/// Per-window resize intent, stored flat in layout.toml next to the other
+/// placement keys (`scale_cols`, `scale_rows`, `pin`, `attach_to`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResizeIntent {
+    /// `"fixed"` or `"proportional"` per axis; unset = decided from the
+    /// widget type.
+    #[serde(default)]
+    pub scale_cols: Option<String>,
+    #[serde(default)]
+    pub scale_rows: Option<String>,
+    /// Float at a fixed size, keeping the distance to the named terminal
+    /// edge(s): any of `top`, `bottom`, `left`, `right` (e.g. `"bottom-right"`).
+    #[serde(default)]
+    pub pin: Option<String>,
+    /// Ride on another window (by name) instead of taking part in the
+    /// layout grid. `"none"` opts out of the automatic command-line attach.
+    #[serde(default)]
+    pub attach_to: Option<String>,
+}
+
+impl ResizeIntent {
+    /// Compact one-line form used by the TUI window editor:
+    /// `w=fixed h=prop pin=bottom-right on=<window>`. Empty = all unset.
+    pub fn to_spec(&self) -> String {
+        let short = |v: &str| if v.eq_ignore_ascii_case("proportional") { "prop".to_string() } else { v.to_string() };
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(v) = &self.scale_cols {
+            parts.push(format!("w={}", short(v)));
+        }
+        if let Some(v) = &self.scale_rows {
+            parts.push(format!("h={}", short(v)));
+        }
+        if let Some(v) = &self.pin {
+            parts.push(format!("pin={v}"));
+        }
+        if let Some(v) = &self.attach_to {
+            parts.push(format!("on={v}"));
+        }
+        parts.join(" ")
+    }
+
+    /// Inverse of [`to_spec`]. Unknown tokens are ignored.
+    pub fn from_spec(spec: &str) -> Self {
+        let scale = |v: &str| match v.to_ascii_lowercase().as_str() {
+            "fixed" | "fix" => Some("fixed".to_string()),
+            "prop" | "proportional" => Some("proportional".to_string()),
+            _ => None,
+        };
+        let mut out = Self::default();
+        for token in spec.split_whitespace() {
+            let Some((key, value)) = token.split_once('=') else {
+                continue;
+            };
+            if value.is_empty() {
+                continue;
+            }
+            match key.to_ascii_lowercase().as_str() {
+                "w" | "cols" | "scale_cols" => out.scale_cols = scale(value),
+                "h" | "rows" | "scale_rows" => out.scale_rows = scale(value),
+                "pin" => out.pin = Some(value.to_ascii_lowercase()),
+                "on" | "attach" | "attach_to" => out.attach_to = Some(value.to_string()),
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 impl Default for TuiPlacement {
@@ -380,6 +452,7 @@ impl Default for TuiPlacement {
             visibility: WindowVisibility::default(),
             show_title: default_show_title(),
             title_position: default_title_position(),
+            resize: ResizeIntent::default(),
         }
     }
 }
@@ -487,6 +560,14 @@ struct WindowBaseShadow {
     text_size: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_cols: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_rows: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attach_to: Option<String>,
 }
 
 impl From<&WindowBase> for WindowBaseShadow {
@@ -519,6 +600,10 @@ impl From<&WindowBase> for WindowBaseShadow {
             tts_speak: b.tts_speak,
             text_size: b.text_size,
             font_family: b.font_family.clone(),
+            scale_cols: b.placement.resize.scale_cols.clone(),
+            scale_rows: b.placement.resize.scale_rows.clone(),
+            pin: b.placement.resize.pin.clone(),
+            attach_to: b.placement.resize.attach_to.clone(),
         }
     }
 }
@@ -539,6 +624,12 @@ impl From<WindowBaseShadow> for WindowBase {
                 visibility: s.visibility,
                 show_title: s.show_title,
                 title_position: s.title_position,
+                resize: ResizeIntent {
+                    scale_cols: s.scale_cols,
+                    scale_rows: s.scale_rows,
+                    pin: s.pin,
+                    attach_to: s.attach_to,
+                },
             },
             show_border: s.show_border,
             border_style: s.border_style,

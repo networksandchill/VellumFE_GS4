@@ -120,7 +120,45 @@ async function loadSessions(fetchFn, token) {
   return { state: "network", sessions: [] };
 }
 
+// ---- Session addressing ----------------------------------------------------
+// Two ways the pages are reached:
+//  - Direct: plain http on each session's own port (http://mac:8041/play).
+//    Sibling sessions live at http://<same host>:<their port>.
+//  - Single-origin proxy (https, e.g. `tailscale serve`): one origin fronts
+//    every session, each mounted at /s/<port>/ with the prefix stripped
+//    before it reaches the session. Sibling sessions MUST be addressed by
+//    path here: an http://host:port URL from an https page is mixed content
+//    (blocked), and a different https port is a different origin (an
+//    installed PWA opens it in an in-app browser sheet, not in the app).
+
+// The /s/<port> prefix this page was served under, or "" at the root.
+function basePath(pathname) {
+  const m = /^\/s\/(\d+)(?=\/|$)/.exec(pathname || "");
+  return m ? m[0] : "";
+}
+
+// True when sessions are reached through the single-origin proxy.
+function isProxied(loc) {
+  return loc.protocol === "https:";
+}
+
+// Absolute http(s) URL prefix of the session on `port` (no trailing slash).
+function sessionHttpBase(loc, port) {
+  return isProxied(loc)
+    ? `${loc.origin}/s/${port}`
+    : `${loc.protocol}//${loc.hostname}:${port}`;
+}
+
+// The session's WebSocket endpoint.
+function sessionWsUrl(loc, port) {
+  return sessionHttpBase(loc, port).replace(/^http/, "ws") + "/ws";
+}
+
 const PairingCore = {
+  basePath,
+  isProxied,
+  sessionHttpBase,
+  sessionWsUrl,
   pairingToken,
   shellSid,
   isAppShell,

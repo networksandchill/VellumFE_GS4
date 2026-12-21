@@ -32,6 +32,23 @@ pub struct ProgressBar {
     /// Pill style: rounded end caps with a visible track. Effect-list rows
     /// (ScrollableContainer) turn this off — they pad text to full width.
     pill: bool,
+    /// Fork (RESIZE.md): the current value alone, shown when the full text
+    /// does not fit, and which of the three forms to draw.
+    compact_text: Option<String>,
+    text_fit: TextFit,
+}
+
+/// How much of a bar's text is drawn. The four vitals bars always share one
+/// setting so they match (see `sync_progress_bars`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextFit {
+    /// The configured text ("Health 87/120").
+    #[default]
+    Full,
+    /// The current value only ("87").
+    Compact,
+    /// No text, bar only.
+    Blank,
 }
 
 impl ProgressBar {
@@ -53,7 +70,56 @@ impl ProgressBar {
             text_color: Some(Color::White),
             text_align_left: false,
             pill: true,
+            compact_text: None,
+            text_fit: TextFit::Full,
         }
+    }
+
+    pub fn set_compact_text(&mut self, text: Option<String>) {
+        self.compact_text = text;
+    }
+
+    pub fn set_text_fit(&mut self, fit: TextFit) {
+        self.text_fit = fit;
+    }
+
+    /// Characters of text a bar `width` cells wide can show.
+    pub fn text_capacity(&self, width: u16) -> usize {
+        let mut inner = width;
+        if self.show_border {
+            if self.border_sides.left {
+                inner = inner.saturating_sub(1);
+            }
+            if self.border_sides.right {
+                inner = inner.saturating_sub(1);
+            }
+        }
+        if self.pill && inner >= 3 {
+            inner -= 2; // the rounded end caps
+        }
+        inner as usize
+    }
+
+    /// Percentage remaining, rounded to the nearest whole percent.
+    pub fn percent(&self) -> u32 {
+        if self.max == 0 {
+            return 0;
+        }
+        ((self.current as u64 * 100 + self.max as u64 / 2) / self.max as u64).min(100) as u32
+    }
+
+    /// Lengths of the full text and of the compact (current value) text.
+    pub fn text_lengths(&self) -> (usize, usize) {
+        let full = match &self.custom_text {
+            Some(custom) => custom.chars().count(),
+            None => format!("{}/{}", self.current, self.max).chars().count(),
+        };
+        let compact = self
+            .compact_text
+            .as_ref()
+            .map(|t| t.chars().count())
+            .unwrap_or(full);
+        (full, compact)
     }
 
     pub fn set_pill(&mut self, pill: bool) {
@@ -275,6 +341,11 @@ impl ProgressBar {
         } else {
             format!("{}/{}", self.current, self.max)
         };
+        let display_text = match self.text_fit {
+            TextFit::Full => display_text,
+            TextFit::Compact => self.compact_text.clone().unwrap_or(display_text),
+            TextFit::Blank => String::new(),
+        };
 
         let text_width = display_text.len() as u16;
         let available_width = inner_area.width;
@@ -487,6 +558,42 @@ mod tests {
 
         assert_eq!(buf[(0, 0)].symbol(), "│");
         assert_eq!(buf[(5, 0)].symbol(), "│");
+    }
+
+    #[test]
+    fn text_fit_switches_between_full_value_and_blank() {
+        let mut bar = ProgressBar::new("");
+        bar.set_border_config(false, None, None, crate::config::BorderSides::default());
+        bar.set_pill(true);
+        bar.set_value_with_text(87, 120, Some("Health 87/120".to_string()));
+        bar.set_compact_text(Some("87".to_string()));
+        assert_eq!(bar.text_lengths(), (13, 2));
+        assert_eq!(bar.text_capacity(15), 13, "pill caps take two cells");
+        assert_eq!(bar.text_capacity(14), 12);
+
+        let draw = |bar: &ProgressBar| {
+            let area = Rect::new(0, 0, 20, 1);
+            let mut buf = Buffer::empty(area);
+            bar.render(area, &mut buf);
+            buffer_line(&buf, 0, 20)
+        };
+        assert!(draw(&bar).contains("Health 87/120"));
+        bar.set_text_fit(TextFit::Compact);
+        let line = draw(&bar);
+        assert!(line.contains("87") && !line.contains("Health") && !line.contains("120"));
+        bar.set_text_fit(TextFit::Blank);
+        assert!(!draw(&bar).contains("87"));
+    }
+
+    #[test]
+    fn percent_rounds_and_handles_zero_max() {
+        let mut bar = ProgressBar::new("Health");
+        bar.set_value(87, 120);
+        assert_eq!(bar.percent(), 73);
+        bar.set_value(120, 120);
+        assert_eq!(bar.percent(), 100);
+        bar.set_value(0, 0);
+        assert_eq!(bar.percent(), 0);
     }
 
     #[test]

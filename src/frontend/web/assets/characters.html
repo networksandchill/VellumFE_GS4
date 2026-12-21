@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#111318">
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
   <title>VellumFE — Characters</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -73,6 +73,9 @@
       transition: opacity .3s;
     }
     .card.stale { opacity: .45; }
+    /* Tap a card to play that character. */
+    .card { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+    .card:active { border-color: #d9b44f; }
     .card-head { display: flex; align-items: baseline; gap: 6px; }
     .card-head .name { font-weight: bold; font-size: 15px; }
     .card-head .room { margin-left: auto; font-size: 11px; color: #8a8f98; cursor: default; }
@@ -129,8 +132,14 @@
   <div id="config"></div>
   <div id="wall"><div class="empty">Looking for sessions&hellip;</div></div>
 
+  <!-- Relative on purpose: this page is served at /characters (direct) or
+       /s/<port>/characters (single-origin proxy). -->
+  <script src="pairing-core.js"></script>
   <script>
     "use strict";
+    // This page's own /s/<port> mount ("" at the root); siblings are
+    // addressed through PairingCore.sessionHttpBase/sessionWsUrl.
+    const BASE = PairingCore.basePath(location.pathname);
     // ---- constants mirrored from the native client -------------------
     const LEVEL_COLORS = {
       1: "#aa5500", 2: "#ff8800", 3: "#ff0000",
@@ -284,11 +293,25 @@
     // port -> WebSocket, so a session list refresh does not double-connect.
     const sockets = new Map();
 
+    // Fragment first (dashboard link / QR); else whatever the play page or
+    // dashboard stored on this origin, so the wheel can link here bare.
     function pairingToken() {
       const m = location.hash.match(/token=([^&]+)/);
-      return m ? decodeURIComponent(m[1]) : "";
+      if (m) return decodeURIComponent(m[1]);
+      try {
+        return localStorage.getItem("vellum-token") ||
+          localStorage.getItem("vellum-dashboard-token") || "";
+      } catch { return ""; }
     }
-    document.getElementById("back").href = "/" + location.hash;
+    document.getElementById("back").href = BASE + "/" + location.hash;
+
+    // Open a character's play page. Same origin under the proxy, so an
+    // installed PWA stays in its own window.
+    function playCharacter(port) {
+      const token = pairingToken();
+      location.href = `${PairingCore.sessionHttpBase(location, port)}/play` +
+        (token ? `#token=${encodeURIComponent(token)}` : "");
+    }
 
     function newPeer(port, name) {
       return {
@@ -307,7 +330,7 @@
 
     // ---- per-peer doll skin (each session serves its own art) -----------
     function dollImageUrl(peer, kind, part, level, variant) {
-      let url = `http://${location.hostname}:${peer.port}/doll/image` +
+      let url = `${PairingCore.sessionHttpBase(location, peer.port)}/doll/image` +
         `?kind=${kind}&token=${encodeURIComponent(pairingToken())}`;
       if (part) url += `&part=${encodeURIComponent(part)}&level=${level}`;
       if (variant) url += `&variant=${encodeURIComponent(variant)}`;
@@ -316,7 +339,7 @@
     function fetchDollSkin(peer) {
       if (peer.dollSkin !== undefined) return; // fetched (or in flight)
       peer.dollSkin = null;
-      fetch(`http://${location.hostname}:${peer.port}/doll.json?token=${encodeURIComponent(pairingToken())}`)
+      fetch(`${PairingCore.sessionHttpBase(location, peer.port)}/doll.json?token=${encodeURIComponent(pairingToken())}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           peer.dollSkin = d && d.base ? d : null;
@@ -668,6 +691,7 @@
     function renderCard(peer, now) {
       const card = el("div", "card");
       if (!peer.connected) card.classList.add("stale");
+      card.addEventListener("click", () => playCharacter(peer.port));
 
       const head = el("div", "card-head");
       head.appendChild(el("span", "name", peer.character || "(unnamed)"));
@@ -800,7 +824,7 @@
     function connect(session) {
       const port = session.port;
       if (sockets.has(port)) return;
-      const ws = new WebSocket(`ws://${location.hostname}:${port}/ws`);
+      const ws = new WebSocket(PairingCore.sessionWsUrl(location, port));
       sockets.set(port, ws);
       ws.onopen = () => {
         // Auth first, declare watch BEFORE resume so the snapshot comes
@@ -839,7 +863,7 @@
       let sessions = [];
       try {
         const token = encodeURIComponent(pairingToken());
-        sessions = await (await fetch(`/sessions?token=${token}`)).json();
+        sessions = await (await fetch(`${BASE}/sessions?token=${token}`)).json();
         if (!Array.isArray(sessions)) sessions = [];
       } catch { /* keep whatever is connected */ }
       for (const s of sessions) connect(s);

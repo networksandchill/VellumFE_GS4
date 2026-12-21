@@ -68,11 +68,7 @@ impl TuiFrontend {
                         );
 
                         if let Some(def) = window_def {
-                            let colors = resolve_window_colors(
-                                def.base(),
-                                &app_core.config.colors.ui,
-                                theme,
-                            );
+                            let colors = window_colors(app_core, def.base(), theme);
                             tw.set_border_config(
                                 def.base().show_border,
                                 Some(def.base().border_style.clone()),
@@ -117,7 +113,7 @@ impl TuiFrontend {
                 if self.config_sync_needed {
                     if let Some(def) = window_def {
                         let colors =
-                            resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                            window_colors(app_core, def.base(), theme);
                         text_window.set_border_config(
                             def.base().show_border,
                             Some(def.base().border_style.clone()),
@@ -359,8 +355,9 @@ impl TuiFrontend {
                     &base.placement.title_position,
                 ));
                 cmd_input.set_show_title(base.placement.show_title);
-                let border_color = normalize_color(&base.border_color)
-                    .or_else(|| color_to_hex_string(&theme.window_border));
+                // Same precedence as every other window (def, colors.toml
+                // ui.border_color, theme) plus the death override.
+                let border_color = window_colors(app_core, base, theme).border;
                 cmd_input.set_border_config(
                     base.show_border,
                     Some(base.border_style.clone()),
@@ -468,7 +465,7 @@ impl TuiFrontend {
                     inv_window.set_title(text_content.title.clone());
                     if let Some(def) = window_def {
                         let colors =
-                            resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                            window_colors(app_core, def.base(), theme);
                         inv_window.set_border_config(def.base().show_border, colors.border.clone());
                         inv_window.set_title_color(colors.title.clone());
                         inv_window.set_transparent_background(def.base().transparent_background);
@@ -574,7 +571,7 @@ impl TuiFrontend {
                 if let Some(spells_window) = self.widget_manager.spells_windows.get_mut(name) {
                     if let Some(def) = window_def {
                         let colors =
-                            resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                            window_colors(app_core, def.base(), theme);
                         spells_window.set_border_config(
                             def.base().show_border,
                             Some(def.base().border_style.clone()),
@@ -678,6 +675,8 @@ impl TuiFrontend {
                 // Update configuration and value
                 if let Some(progress_bar) = self.widget_manager.progress_bars.get_mut(name) {
                     progress_bar.set_pill(app_core.config.ui.progress_bar_style != "flat");
+                    progress_bar.set_text_fit(progress_bar::TextFit::Full);
+                    progress_bar.set_compact_text(Some(progress_data.value.to_string()));
                     // Set value from game data
                     if let Some(ref custom_text) = progress_data.color {
                         // color field is being used as custom text (e.g., "clear as a bell")
@@ -693,7 +692,7 @@ impl TuiFrontend {
                     // Apply window config from WindowDef
                     if let Some(def) = window_def {
                         let colors =
-                            resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                            window_colors(app_core, def.base(), theme);
                         progress_bar.set_border_config(
                             def.base().show_border,
                             Some(def.base().border_style.clone()),
@@ -781,6 +780,72 @@ impl TuiFrontend {
                 }
             }
         }
+
+        // Fork (RESIZE.md): the four vitals bars compact together. If any
+        // one's text would spill, all show the current value only; if even
+        // that does not fit somewhere, all go blank.
+        let vitals: Vec<&str> = window_defs
+            .iter()
+            .filter_map(|(name, def)| match def {
+                crate::config::WindowDef::Progress { data, .. }
+                    if matches!(
+                        data.id.as_deref().unwrap_or(name),
+                        "health" | "mana" | "stamina" | "spirit"
+                    ) =>
+                {
+                    Some(*name)
+                }
+                _ => None,
+            })
+            .filter(|name| {
+                app_core
+                    .ui_state
+                    .windows
+                    .get(*name)
+                    .is_some_and(|w| w.visible)
+            })
+            .collect();
+        // Fork: in narrow mode the vitals drop their labels and show only
+        // the percentage remaining ("87%"), still blanking if even that
+        // does not fit.
+        let narrow =
+            app_core.display_mode() == crate::core::app_core::resolve::DisplayMode::Narrow;
+        if narrow {
+            for name in &vitals {
+                if let Some(bar) = self.widget_manager.progress_bars.get_mut(*name) {
+                    bar.set_compact_text(Some(format!("{}%", bar.percent())));
+                }
+            }
+        }
+        let mut fit = if narrow {
+            progress_bar::TextFit::Compact
+        } else {
+            progress_bar::TextFit::Full
+        };
+        for name in &vitals {
+            let (Some(bar), Some(window)) = (
+                self.widget_manager.progress_bars.get(*name),
+                app_core.ui_state.windows.get(*name),
+            ) else {
+                continue;
+            };
+            let capacity = bar.text_capacity(window.position.width.get());
+            let (full, compact) = bar.text_lengths();
+            if compact > capacity {
+                fit = progress_bar::TextFit::Blank;
+                break;
+            }
+            if full > capacity {
+                fit = progress_bar::TextFit::Compact;
+            }
+        }
+        if fit != progress_bar::TextFit::Full {
+            for name in &vitals {
+                if let Some(bar) = self.widget_manager.progress_bars.get_mut(*name) {
+                    bar.set_text_fit(fit);
+                }
+            }
+        }
     }
 
     /// Sync countdown data - create/configure countdown widgets
@@ -825,7 +890,7 @@ impl TuiFrontend {
                     // Apply window config from WindowDef
                     if let Some(def) = window_def {
                         let colors =
-                            resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                            window_colors(app_core, def.base(), theme);
                         countdown_widget.set_border_config(
                             def.base().show_border,
                             Some(def.base().border_style.clone()),
@@ -964,7 +1029,7 @@ impl TuiFrontend {
                     // Apply window config from WindowDef
                     if let Some(def) = window_def {
                         let colors =
-                            resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                            window_colors(app_core, def.base(), theme);
                         widget.set_border_config(
                             def.base().show_border,
                             Some(def.base().border_style.clone()),
@@ -1014,11 +1079,7 @@ impl TuiFrontend {
                 if let Some(spacer_widget) = self.widget_manager.spacer_widgets.get_mut(name) {
                     // Apply window configuration from layout
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         spacer_widget.set_background_color(colors.background.clone());
                         spacer_widget
                             .set_transparent_background(window_def.base().transparent_background);
@@ -1064,7 +1125,7 @@ impl TuiFrontend {
 
                 if let Some(def) = window_def {
                     let colors =
-                        resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                        window_colors(app_core, def.base(), theme);
                     quickbar_widget.set_border_config(
                         def.base().show_border,
                         Some(def.base().border_style.clone()),
@@ -1140,7 +1201,7 @@ impl TuiFrontend {
                         bar_widget.set_vertical(data.orientation == "vertical");
                     }
                     let colors =
-                        resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                        window_colors(app_core, def.base(), theme);
                     bar_widget.set_border_config(
                         def.base().show_border,
                         Some(def.base().border_style.clone()),
@@ -1198,11 +1259,7 @@ impl TuiFrontend {
 
                     // Apply window configuration from layout
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         indicator_widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -1316,11 +1373,7 @@ impl TuiFrontend {
 
                     // Apply configuration
                     if let Some(window_def) = window_def {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -1412,11 +1465,7 @@ impl TuiFrontend {
                     }
 
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -1517,11 +1566,7 @@ impl TuiFrontend {
 
                     // Apply configuration
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         widget.set_border_config(
                             window_def.base().show_border,
                             colors.border.clone(),
@@ -1642,11 +1687,7 @@ impl TuiFrontend {
 
                     // Apply configuration (borders, colors, title)
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -1708,11 +1749,7 @@ impl TuiFrontend {
 
                     // Apply configuration (borders, colors, title)
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -1763,11 +1800,7 @@ impl TuiFrontend {
                 if let Some(widget) = self.widget_manager.dashboard_widgets.get_mut(name) {
                     // Apply configuration
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -1880,11 +1913,7 @@ impl TuiFrontend {
                 if let Some(widget) = self.widget_manager.tabbed_text_windows.get_mut(name) {
                     if self.config_sync_needed {
                         if let Some(def) = window_def {
-                            let colors = resolve_window_colors(
-                                def.base(),
-                                &app_core.config.colors.ui,
-                                theme,
-                            );
+                            let colors = window_colors(app_core, def.base(), theme);
                             widget.set_border_config(
                                 def.base().show_border,
                                 Some(def.base().border_style.clone()),
@@ -2053,11 +2082,7 @@ impl TuiFrontend {
 
                     // Apply configuration
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -2130,11 +2155,7 @@ impl TuiFrontend {
 
                     // Apply configuration
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -2239,7 +2260,7 @@ impl TuiFrontend {
                 });
 
             if let Some(base) = base.as_ref() {
-                let colors = resolve_window_colors(base, &app_core.config.colors.ui, theme);
+                let colors = window_colors(app_core, base, theme);
                 let title = if base.placement.show_title {
                     base.title.clone().unwrap_or_default()
                 } else {
@@ -2303,11 +2324,7 @@ impl TuiFrontend {
 
                     // Apply window configuration from layout
                     if let Some(window_def) = window_defs.get(name.as_str()).copied() {
-                        let colors = resolve_window_colors(
-                            window_def.base(),
-                            &app_core.config.colors.ui,
-                            theme,
-                        );
+                        let colors = window_colors(app_core, window_def.base(), theme);
                         hand_widget.set_border_config(
                             window_def.base().show_border,
                             Some(window_def.base().border_style.clone()),
@@ -2431,7 +2448,7 @@ impl TuiFrontend {
                 }
 
                 let colors =
-                    resolve_window_colors(window_def.base(), &app_core.config.colors.ui, theme);
+                    window_colors(app_core, window_def.base(), theme);
                 room_window.set_border_config(
                     window_def.base().show_border,
                     Some(window_def.base().border_style.clone()),
@@ -2675,7 +2692,7 @@ impl TuiFrontend {
                 {
                     if let Some(def) = window_def {
                         let colors =
-                            resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                            window_colors(app_core, def.base(), theme);
                         perception_window.set_show_border(def.base().show_border);
                         perception_window.set_border_color(colors.border.clone());
                         perception_window.set_title_color(colors.title.clone());
@@ -2802,7 +2819,7 @@ impl TuiFrontend {
                 // Apply theme colors
                 if let Some(def) = window_def {
                     let colors =
-                        resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                        window_colors(app_core, def.base(), theme);
                     if let Some(border_color) = &colors.border {
                         if let Ok(c) = parse_hex_color(border_color) {
                             experience_widget.set_border_color(c);
@@ -2870,11 +2887,7 @@ impl TuiFrontend {
 
                 // Apply theme colors and config toggles
                 if let Some(crate::config::WindowDef::GS4Experience { data, .. }) = window_def {
-                    let colors = resolve_window_colors(
-                        window_def.unwrap().base(),
-                        &app_core.config.colors.ui,
-                        theme,
-                    );
+                    let colors = window_colors(app_core, window_def.unwrap().base(), theme);
                     if let Some(border_color) = &colors.border {
                         if let Ok(c) = parse_hex_color(border_color) {
                             gs4_exp_widget.set_border_color(c);
@@ -2979,7 +2992,7 @@ impl TuiFrontend {
                 // Apply theme colors
                 if let Some(def) = window_def {
                     let colors =
-                        resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                        window_colors(app_core, def.base(), theme);
                     if let Some(border_color) = &colors.border {
                         if let Ok(c) = parse_hex_color(border_color) {
                             enc_widget.set_border_color(c);
@@ -3104,7 +3117,7 @@ impl TuiFrontend {
                 // Apply theme colors
                 if let Some(def) = window_def {
                     let colors =
-                        resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                        window_colors(app_core, def.base(), theme);
                     if let Some(border_color) = &colors.border {
                         if let Ok(c) = parse_hex_color(border_color) {
                             mv_widget.set_border_color(c);
@@ -3201,7 +3214,7 @@ impl TuiFrontend {
                 // Apply theme colors
                 if let Some(def) = window_def {
                     let colors =
-                        resolve_window_colors(def.base(), &app_core.config.colors.ui, theme);
+                        window_colors(app_core, def.base(), theme);
                     if let Some(border_color) = &colors.border {
                         if let Ok(c) = parse_hex_color(border_color) {
                             betrayer_widget.set_border_color(c);
@@ -3228,4 +3241,22 @@ impl TuiFrontend {
             }
         }
     }
+}
+
+/// Fork: border color every window switches to while the character is dead.
+pub(crate) const DEAD_BORDER_COLOR: &str = "#ff0000";
+
+/// Per-window colors for the TUI, with the fork's death override: while the
+/// character is dead every border (and any title that follows its border)
+/// turns red. Config sync re-runs when death toggles (`ConfigSyncSnapshot`).
+fn window_colors(
+    app_core: &crate::core::AppCore,
+    base: &crate::config::WindowBase,
+    theme: &crate::theme::AppTheme,
+) -> super::colors::WindowColors {
+    let mut colors = resolve_window_colors(base, &app_core.config.colors.ui, theme);
+    if app_core.game_state.status.dead() {
+        colors.border = Some(DEAD_BORDER_COLOR.to_string());
+    }
+    colors
 }

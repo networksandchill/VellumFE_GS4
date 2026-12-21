@@ -1,8 +1,9 @@
 //! Layout persistence and manipulation.
 //!
-//! `Layout` is the saved window arrangement (layout.toml); `LayoutMapping`
-//! maps terminal size ranges to named layouts. Loading, saving, scaling,
-//! and window add/hide/remove live here.
+//! `Layout` is the saved window arrangement (layout.toml): window cells at
+//! the layout's design size (`terminal_width` x `terminal_height`). Loading,
+//! saving, and window add/hide/remove live here. Fitting the layout to the
+//! current terminal is done at display time by `core::app_core::resolve`.
 
 use super::*;
 use std::collections::HashSet;
@@ -190,7 +191,9 @@ impl Layout {
         Ok(layout)
     }
 
-    /// Load layout with terminal size for auto-selection
+    /// Load the startup layout. The stored cells are returned as authored;
+    /// fitting them to the real terminal size is the TUI display resolver's
+    /// job (`core::app_core::resolve`), never a rewrite of the stored layout.
     /// Returns (layout, base_layout_name) where base_layout_name is the source layout file name (without .toml)
     ///
     /// Priority:
@@ -200,7 +203,7 @@ impl Layout {
     /// 4. Embedded default
     pub fn load_with_terminal_size(
         character: Option<&str>,
-        terminal_size: Option<(u16, u16)>,
+        _terminal_size: Option<(u16, u16)>,
     ) -> Result<(Self, Option<String>)> {
         let profile_dir = Config::profile_dir(character)?;
         let default_profile_dir = Config::profile_dir(None)?; // ~/.vellum-fe/profiles/default/
@@ -209,33 +212,11 @@ impl Layout {
         let auto_layout_path = profile_dir.join("layout.toml");
         if auto_layout_path.exists() {
             tracing::info!("Loading auto-save layout from {:?}", auto_layout_path);
-            let mut layout = Self::load_from_file(&auto_layout_path)?;
+            let layout = Self::load_from_file(&auto_layout_path)?;
             let base_name = layout
                 .base_layout
                 .clone()
                 .unwrap_or_else(|| "default".to_string());
-
-            // Check if we need to scale from base layout
-            if let Some((curr_width, curr_height)) = terminal_size {
-                if let (Some(layout_width), Some(layout_height)) =
-                    (layout.terminal_width, layout.terminal_height)
-                {
-                    if curr_width != layout_width || curr_height != layout_height {
-                        tracing::info!(
-                            "Terminal size changed from {}x{} to {}x{}, scaling current layout (preserving user customizations like spacers)",
-                            layout_width,
-                            layout_height,
-                            curr_width,
-                            curr_height
-                        );
-
-                        // DO NOT load base layout - it would overwrite user customizations!
-                        // The current layout (with spacers and other customizations) is the correct baseline
-                        // Scale the CURRENT layout to the new terminal size
-                        layout.scale_to_terminal_size(curr_width, curr_height);
-                    }
-                }
-            }
 
             return Ok((layout, Some(base_name)));
         }
@@ -247,20 +228,11 @@ impl Layout {
         if let Ok(checkpoint_path) = Config::layout_path("default") {
             if checkpoint_path.exists() {
                 match Self::load_from_file(&checkpoint_path) {
-                    Ok(mut layout) => {
+                    Ok(layout) => {
                         tracing::info!(
                             "No auto-save layout; loading saved 'default' checkpoint from {:?}",
                             checkpoint_path
                         );
-                        if let Some((curr_width, curr_height)) = terminal_size {
-                            if let (Some(layout_width), Some(layout_height)) =
-                                (layout.terminal_width, layout.terminal_height)
-                            {
-                                if curr_width != layout_width || curr_height != layout_height {
-                                    layout.scale_to_terminal_size(curr_width, curr_height);
-                                }
-                            }
-                        }
                         return Ok((layout, Some("default".to_string())));
                     }
                     Err(e) => {
@@ -290,107 +262,6 @@ impl Layout {
             "No layout found, using embedded default (this should have been extracted!)"
         );
         Ok((Self::embedded_default_layout()?, Some("layout".to_string())))
-    }
-
-    /// Scale all windows proportionally to fit new terminal size
-    pub fn scale_to_terminal_size(&mut self, new_width: u16, new_height: u16) {
-        let base_width = self.terminal_width.unwrap_or(new_width);
-        let base_height = self.terminal_height.unwrap_or(new_height);
-
-        if base_width == 0 || base_height == 0 {
-            tracing::warn!(
-                "Invalid base terminal size ({}x{}), skipping scale",
-                base_width,
-                base_height
-            );
-            return;
-        }
-
-        let scale_x = new_width as f32 / base_width as f32;
-        let scale_y = new_height as f32 / base_height as f32;
-
-        tracing::info!(
-            "Scaling layout from {}x{} to {}x{} (scale: {:.2}x, {:.2}y)",
-            base_width,
-            base_height,
-            new_width,
-            new_height,
-            scale_x,
-            scale_y
-        );
-
-        for window in &mut self.windows {
-            // Capture name and type before mutable borrow
-            let window_name = window.name().to_string();
-            let window_type = window.widget_type().to_string();
-
-            let base = window.base_mut();
-            let old_col = base.placement.col;
-            let old_row = base.placement.row;
-            let old_cols = base.placement.cols;
-            let old_rows = base.placement.rows;
-
-            base.placement.col = crate::data::geometry::Col::new(
-                (base.placement.col.get() as f32 * scale_x).round() as u16,
-            );
-            base.placement.row = crate::data::geometry::Row::new(
-                (base.placement.row.get() as f32 * scale_y).round() as u16,
-            );
-            base.placement.cols = crate::data::geometry::Width::new(
-                (base.placement.cols.get() as f32 * scale_x).round() as u16,
-            );
-            base.placement.rows = crate::data::geometry::Height::new(
-                (base.placement.rows.get() as f32 * scale_y).round() as u16,
-            );
-
-            // Ensure minimum sizes
-            if base.placement.cols.get() < 1 {
-                base.placement.cols = crate::data::geometry::Width::new(1);
-            }
-            if base.placement.rows.get() < 1 {
-                base.placement.rows = crate::data::geometry::Height::new(1);
-            }
-
-            // Respect min/max constraints if set
-            if let Some(min_cols) = base.placement.min_cols {
-                if base.placement.cols.get() < min_cols {
-                    base.placement.cols = crate::data::geometry::Width::new(min_cols);
-                }
-            }
-            if let Some(max_cols) = base.placement.max_cols {
-                if base.placement.cols.get() > max_cols {
-                    base.placement.cols = crate::data::geometry::Width::new(max_cols);
-                }
-            }
-            if let Some(min_rows) = base.placement.min_rows {
-                if base.placement.rows.get() < min_rows {
-                    base.placement.rows = crate::data::geometry::Height::new(min_rows);
-                }
-            }
-            if let Some(max_rows) = base.placement.max_rows {
-                if base.placement.rows.get() > max_rows {
-                    base.placement.rows = crate::data::geometry::Height::new(max_rows);
-                }
-            }
-
-            tracing::debug!(
-                "  {} [{}]: pos {}x{} -> {}x{}, size {}x{} -> {}x{}",
-                window_name,
-                window_type,
-                old_col.get(),
-                old_row.get(),
-                base.placement.col.get(),
-                base.placement.row.get(),
-                old_cols.get(),
-                old_rows.get(),
-                base.placement.cols.get(),
-                base.placement.rows.get()
-            );
-        }
-
-        // Update terminal size to new size
-        self.terminal_width = Some(new_width);
-        self.terminal_height = Some(new_height);
     }
 
     /// Parse a layout, tolerating window entries this build can't
@@ -1695,14 +1566,7 @@ border_color = "#807f80"
         }
     }
 
-    // ========== scale_to_terminal_size characterization ==========
-    // scale_to_terminal_size is a THIRD, distinct scaling algorithm (used by
-    // the load path in load_with_terminal_size): multiplicative per-window
-    // scaling (col*scale_x, rounded), NOT the delta-based conserving cascade of
-    // resize_windows. It scales each window independently, so it neither
-    // conserves total size nor prevents overlap — pin that behavior so a future
-    // geometry newtype (or a well-meaning "unify the scalers" refactor) can't
-    // silently change it.
+    // Layout fixture helpers for the tests below.
 
     fn scale_text_def(name: &str, col: u16, row: u16, cols: u16, rows: u16) -> WindowDef {
         WindowDef::Text {
@@ -1720,6 +1584,7 @@ border_color = "#807f80"
                     visibility: crate::config::WindowVisibility::Shown,
                     show_title: false,
                     title_position: "top-left".to_string(),
+                    resize: Default::default(),
                 },
                 show_border: false,
                 border_style: "single".to_string(),
@@ -1821,79 +1686,9 @@ border_color = "#807f80"
         assert_eq!(layout.windows, before, "second heal pass must be a no-op");
     }
 
-    /// 2x scale doubles every coordinate and size.
-    #[test]
-    fn scale_to_terminal_size_doubles_geometry() {
-        let mut layout = scale_layout(
-            vec![
-                scale_text_def("a", 0, 0, 40, 12),
-                scale_text_def("b", 40, 12, 40, 12),
-            ],
-            80,
-            24,
-        );
-        layout.scale_to_terminal_size(160, 48); // 2x both axes
 
-        let b = layout.windows[1].base();
-        assert_eq!(
-            (
-                b.placement.col.get(),
-                b.placement.row.get(),
-                b.placement.cols.get(),
-                b.placement.rows.get()
-            ),
-            (80, 24, 80, 24)
-        );
-        assert_eq!(layout.terminal_width, Some(160));
-        assert_eq!(layout.terminal_height, Some(48));
-    }
 
-    /// Scaling rounds to the nearest cell (0.5 rounds up via f32::round).
-    #[test]
-    fn scale_to_terminal_size_rounds_to_nearest() {
-        // 80 -> 100 is 1.25x. A window of cols=10 -> 12.5 -> 13 (round half up).
-        let mut layout = scale_layout(vec![scale_text_def("w", 8, 0, 10, 24)], 80, 24);
-        layout.scale_to_terminal_size(100, 24);
 
-        let b = layout.windows[0].base();
-        assert_eq!(b.placement.cols.get(), 13); // 10 * 1.25 = 12.5 -> 13
-        assert_eq!(b.placement.col.get(), 10); // 8 * 1.25 = 10.0 -> 10
-        assert_eq!(b.placement.rows.get(), 24); // height unchanged (1.0x)
-    }
-
-    /// Shrinking never produces a zero-size window: cols/rows floor at 1.
-    #[test]
-    fn scale_to_terminal_size_floors_size_at_one() {
-        // 0.1x scale would round a 2-wide window to 0; must floor to 1.
-        let mut layout = scale_layout(vec![scale_text_def("tiny", 0, 0, 2, 2)], 100, 100);
-        layout.scale_to_terminal_size(10, 10);
-
-        let b = layout.windows[0].base();
-        assert!(
-            b.placement.cols.get() >= 1,
-            "cols floored at 1, got {}",
-            b.placement.cols.get()
-        );
-        assert!(
-            b.placement.rows.get() >= 1,
-            "rows floored at 1, got {}",
-            b.placement.rows.get()
-        );
-    }
-
-    /// min/max constraints override the scaled result.
-    #[test]
-    fn scale_to_terminal_size_respects_min_max_constraints() {
-        let mut def = scale_text_def("clamped", 0, 0, 40, 10);
-        def.base_mut().placement.max_cols = Some(50); // cap growth
-        def.base_mut().placement.min_rows = Some(15); // floor shrink
-        let mut layout = scale_layout(vec![def], 80, 24);
-        layout.scale_to_terminal_size(160, 12); // 2x width, 0.5x height
-
-        let b = layout.windows[0].base();
-        assert_eq!(b.placement.cols.get(), 50); // 40*2=80 capped at max_cols 50
-        assert_eq!(b.placement.rows.get(), 15); // 10*0.5=5 raised to min_rows 15
-    }
 
     // ==================== Redesign Phase 2: binding backfill ====================
 

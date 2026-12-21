@@ -5,6 +5,30 @@ use super::*;
 
 impl WindowEditor {
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, theme: &EditorTheme) {
+        // Fork: the popup is a fixed size and its drawing code assumes all of
+        // it is on screen. On a smaller terminal (easy to reach in narrow
+        // mode) it would write outside the buffer and panic every frame, so
+        // show a notice instead; Esc still closes the editor.
+        if area.width < self.popup_width || area.height < self.popup_height {
+            let msg = format!(
+                " Window editor needs {}x{} (Esc to close) ",
+                self.popup_width, self.popup_height
+            );
+            if area.width > 0 && area.height > 0 {
+                let len = msg.chars().count() as u16;
+                let x = area.x + area.width.saturating_sub(len) / 2;
+                let y = area.y + area.height / 2;
+                buf.set_stringn(
+                    x,
+                    y,
+                    &msg,
+                    area.width as usize,
+                    Style::default().fg(Color::Black).bg(Color::Yellow),
+                );
+            }
+            return;
+        }
+
         // Center the popup on first render
         if self.popup_x == 0 && self.popup_y == 0 {
             self.popup_x = (area.width.saturating_sub(self.popup_width)) / 2;
@@ -900,7 +924,23 @@ impl WindowEditor {
         );
         self.field_click_areas
             .push((left_y, geom_x2, FieldRef::MaxCols));
-        left_y += 2;
+        left_y += 1;
+
+        // Fork: resize intent, e.g. `w=fixed h=prop pin=bottom-right on=main`
+        self.render_textarea_compact(
+            FieldRef::ResizeIntent.legacy_field_id(),
+            "Resize:",
+            &self.resize_intent_input,
+            left_x,
+            left_y,
+            24,
+            buf,
+            theme,
+            is_focus(FieldRef::ResizeIntent, self.focused_field),
+        );
+        self.field_click_areas
+            .push((left_y, left_x, FieldRef::ResizeIntent));
+        left_y += 1;
 
         // Right column: appearance
         self.render_checkbox_compact(

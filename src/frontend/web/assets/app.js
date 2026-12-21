@@ -112,6 +112,12 @@ function setConnected(up) {
 
 const TOKEN_KEY = "vellum-token";
 
+// The /s/<port> mount this page is served under behind the single-origin
+// https proxy (`tailscale serve`), "" when served directly on the session's
+// own port. Every same-session URL (ws, sounds, emoji, doll, webui) is
+// prefixed with it; see PairingCore.basePath.
+const BASE = PairingCore.basePath(location.pathname);
+
 // A vellum://lich?host=…&port=… deep link (QR scan / tapped link) arrives
 // from the native shells as #lich=host:port&name=… alongside the boot
 // token. Captured here, before loadToken scrubs the fragment; applied to
@@ -385,7 +391,7 @@ function renderLine(line) {
     if (seg.custom_emoji) {
       const img = document.createElement("img");
       img.className = "custom-emoji";
-      img.src = `/emoji/${encodeURIComponent(seg.custom_emoji)}?token=${encodeURIComponent(pairingToken)}`;
+      img.src = `${BASE}/emoji/${encodeURIComponent(seg.custom_emoji)}?token=${encodeURIComponent(pairingToken)}`;
       const label = seg.text || `:${seg.custom_emoji}:`;
       img.alt = label;
       img.title = label;
@@ -403,7 +409,7 @@ function renderLine(line) {
       const img = document.createElement("img");
       img.className = "inline-image";
       const info = seg.inline_image;
-      img.src = `/image/${encodeURIComponent(info.name)}?token=${encodeURIComponent(pairingToken)}`;
+      img.src = `${BASE}/image/${encodeURIComponent(info.name)}?token=${encodeURIComponent(pairingToken)}`;
       // Clamp to the same 8-row cap the GUI applies (INLINE_IMAGE_MAX_ROWS in
       // data/widget.rs): the parser itself allows up to 64, and an unclamped
       // rows='40' would fill a phone screen while the GUI shows 8 rows.
@@ -980,7 +986,7 @@ function connect() {
     return;
   }
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const ws = new WebSocket(`${proto}//${location.host}${BASE}/ws`);
   state.ws = ws;
 
   ws.onopen = () => {
@@ -1676,12 +1682,11 @@ const TOUCH_WHEEL_DEFAULT = [
   { label: "Map", client: "open:map" },
   { label: "Commands", slices: "@default" },
   // In the app shell the Characters slice is a folder of the native
-  // picker's saved sessions; a plain browser has no shell to switch with,
-  // so the default ring omits it there (a host-pushed wheel may still
-  // include it — it degrades to a toast).
-  ...(inShell && nativePicker
-    ? [{ label: "Characters", client: "shell:characters" }]
-    : []),
+  // picker's saved sessions; in a plain browser / installed PWA it opens
+  // the characters-at-a-glance wall, whose cards switch character.
+  ...(inShell && !nativePicker
+    ? []
+    : [{ label: "Characters", client: "shell:characters" }]),
   { label: "Type", client: "focus:input" },
 ];
 
@@ -1866,10 +1871,23 @@ function runWheelClientAction(action) {
   return false;
 }
 
+// Plain browser / PWA character switching: the characters-at-a-glance wall,
+// served by this same session (so it works on the /s/<port> proxy mount and
+// keeps an installed PWA in its own window). Its cards open /play for the
+// tapped character; the token rides the fragment for direct-port origins.
+function openCharacterWall() {
+  location.href = `${BASE}/characters` +
+    (pairingToken ? `#token=${encodeURIComponent(pairingToken)}` : "");
+}
+
 // Character-switch wheel actions (the shell:* vocabulary). Every branch
 // ends the gesture locally; navigation hands off to the native shell via
 // the vellum:// routes it already intercepts.
 function runShellWheelAction(rest) {
+  if (!inShell && rest === "characters") {
+    openCharacterWall();
+    return;
+  }
   if (!inShell || !nativePicker) {
     shellToast("Character switching needs the phone app.");
     return;
@@ -3638,6 +3656,8 @@ function openSettingsSheet() {
     sheetButton("Characters", () => {
       location.href = "vellum://remote/picker";
     });
+  } else if (!inShell) {
+    sheetButton("Characters", openCharacterWall);
   } else if (inShell && location.hostname !== "127.0.0.1") {
     sheetButton("Leave this server (app login)", () => {
       location.href = "vellum://local";
@@ -4008,7 +4028,7 @@ try {
 
 function playRemoteSound(d) {
   if (soundMuted || !d.file) return;
-  const url = `/sounds/${encodeURIComponent(d.file)}?token=${encodeURIComponent(pairingToken)}`;
+  const url = `${BASE}/sounds/${encodeURIComponent(d.file)}?token=${encodeURIComponent(pairingToken)}`;
   const audio = new Audio(url);
   if (typeof d.volume === "number") {
     audio.volume = Math.max(0, Math.min(1, d.volume));
@@ -4064,7 +4084,7 @@ function setMusicOff(off) {
 function maybePlayLoginMusic() {
   if (musicPlayed || musicOff || soundMuted) return;
   musicPlayed = true;
-  const audio = new Audio(`/sounds/wizard_music?token=${encodeURIComponent(pairingToken)}`);
+  const audio = new Audio(`${BASE}/sounds/wizard_music?token=${encodeURIComponent(pairingToken)}`);
   audio.addEventListener("ended", stopLoginMusic);
   audio.play().then(() => {
     loginMusic = audio;
@@ -4919,6 +4939,7 @@ const cmdSuggestion = document.getElementById("cmd-suggestion");
 const cmdSuggestionPrefix = document.getElementById("cmd-suggestion-prefix");
 const cmdSuggestionSuffix = document.getElementById("cmd-suggestion-suffix");
 const repeatBtn = document.getElementById("repeat-btn");
+const tabBtn = document.getElementById("tab-btn");
 
 let cmdHistory = [];
 try {
@@ -4940,6 +4961,7 @@ function updateCommandSuggestion() {
     ? commandCompletion.slice(input.length)
     : "";
   cmdSuggestion.scrollLeft = cmdInput.scrollLeft;
+  tabBtn.classList.toggle("no-completion", !commandCompletion);
 }
 
 function recordHistory(text) {
@@ -5000,20 +5022,24 @@ repeatBtn.addEventListener("click", () => {
 // Hardware keyboard: Tab accepts the visible completion; up/down browse
 // command history in the input field.
 let historyIndex = -1;
-cmdInput.addEventListener("keydown", (ev) => {
-  if (ev.key === "Tab" && commandCompletion && !uiPrefs.hide.suggest
-      && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
-    cmdInput.value = commandCompletion;
-    cmdInput.setSelectionRange(commandCompletion.length, commandCompletion.length);
-    historyIndex = -1;
-    updateCommandSuggestion();
-    ev.preventDefault();
-  } else if (ev.key === "ArrowUp") {
+
+// Accept the ghost completion (hardware Tab and the touch Tab button).
+function acceptCompletion() {
+  if (!commandCompletion || uiPrefs.hide.suggest) return false;
+  cmdInput.value = commandCompletion;
+  cmdInput.setSelectionRange(commandCompletion.length, commandCompletion.length);
+  historyIndex = -1;
+  updateCommandSuggestion();
+  return true;
+}
+
+// Step command history: -1 = older (up), +1 = newer (down, past the
+// newest clears the input).
+function historyStep(dir) {
+  if (dir < 0) {
     if (historyIndex < cmdHistory.length - 1) historyIndex += 1;
     if (cmdHistory[historyIndex]) cmdInput.value = cmdHistory[historyIndex];
-    updateCommandSuggestion();
-    ev.preventDefault();
-  } else if (ev.key === "ArrowDown") {
+  } else {
     historyIndex -= 1;
     if (historyIndex < 0) {
       historyIndex = -1;
@@ -5021,13 +5047,68 @@ cmdInput.addEventListener("keydown", (ev) => {
     } else {
       cmdInput.value = cmdHistory[historyIndex] || "";
     }
-    updateCommandSuggestion();
+  }
+  const end = cmdInput.value.length;
+  try { cmdInput.setSelectionRange(end, end); } catch { /* not focused */ }
+  updateCommandSuggestion();
+}
+
+cmdInput.addEventListener("keydown", (ev) => {
+  if (ev.key === "Tab" && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+    // Tab never leaves the input (it would land on a kb-sentinel and read
+    // as an accessory-arrow history step); it only accepts a completion.
+    if (!ev.shiftKey) acceptCompletion();
+    ev.preventDefault();
+  } else if (ev.key === "ArrowUp") {
+    historyStep(-1);
+    ev.preventDefault();
+  } else if (ev.key === "ArrowDown") {
+    historyStep(1);
     ev.preventDefault();
   } else {
     historyIndex = -1;
   }
 });
 cmdInput.addEventListener("input", updateCommandSuggestion);
+
+// Touch Tab button: visible only while the command input is focused (the
+// keyboard is up). pointerdown/mousedown preventDefault keeps focus — and
+// the keyboard — on the input when the button is tapped.
+let tabBtnHideTimer = null;
+cmdInput.addEventListener("focus", () => {
+  clearTimeout(tabBtnHideTimer);
+  tabBtn.hidden = !!uiPrefs.hide.suggest;
+});
+cmdInput.addEventListener("blur", () => {
+  // Deferred: a sentinel hop (below) blurs and refocuses within a tick.
+  tabBtnHideTimer = setTimeout(() => {
+    if (document.activeElement !== cmdInput) tabBtn.hidden = true;
+  }, 150);
+});
+for (const type of ["pointerdown", "mousedown", "touchstart"]) {
+  tabBtn.addEventListener(type, (ev) => ev.preventDefault(), { passive: false });
+}
+tabBtn.addEventListener("touchend", (ev) => {
+  // touchstart preventDefault suppresses the synthetic click on iOS.
+  ev.preventDefault();
+  acceptCompletion();
+});
+tabBtn.addEventListener("click", () => {
+  acceptCompletion();
+  cmdInput.focus();
+});
+
+// Keyboard accessory arrows (iOS): the ↑/↓ above the keyboard move focus
+// to the previous/next form field and can't be intercepted directly. The
+// two invisible sentinels flanking the input catch that hop: step history
+// and return focus to the input without dropping the keyboard.
+for (const [id, dir] of [["kb-prev", -1], ["kb-next", 1]]) {
+  const sentinel = document.getElementById(id);
+  sentinel.addEventListener("focus", () => {
+    cmdInput.focus();
+    historyStep(dir);
+  });
+}
 cmdInput.addEventListener("click", updateCommandSuggestion);
 cmdInput.addEventListener("keyup", updateCommandSuggestion);
 cmdInput.addEventListener("scroll", updateCommandSuggestion);
@@ -5473,7 +5554,7 @@ let dollVariantName = null;
 let dollHidden = new Set();
 
 function dollImageUrl(kind, part, level, variant) {
-  let url = `/doll/image?kind=${kind}&token=${encodeURIComponent(pairingToken)}`;
+  let url = `${BASE}/doll/image?kind=${kind}&token=${encodeURIComponent(pairingToken)}`;
   if (part) url += `&part=${encodeURIComponent(part)}&level=${level}`;
   if (variant) url += `&variant=${encodeURIComponent(variant)}`;
   return url;
@@ -5515,7 +5596,7 @@ function setDollState(d) {
 }
 
 function fetchDollSkin() {
-  fetch(`/doll.json?token=${encodeURIComponent(pairingToken)}`)
+  fetch(`${BASE}/doll.json?token=${encodeURIComponent(pairingToken)}`)
     .then((r) => (r.ok ? r.json() : null))
     .then((d) => {
       dollSkin = d && d.base ? d : null;
@@ -7792,7 +7873,7 @@ function webuiImageSrc(src) {
   if (src.startsWith("data:")) return src;
   if (src.startsWith("/files/")) {
     const sep = src.includes("?") ? "&" : "?";
-    return `/webui${src}${sep}token=${encodeURIComponent(pairingToken)}`;
+    return `${BASE}/webui${src}${sep}token=${encodeURIComponent(pairingToken)}`;
   }
   return src;
 }

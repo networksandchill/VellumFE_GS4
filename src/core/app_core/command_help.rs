@@ -173,7 +173,7 @@ pub(crate) const COMMAND_HELP: &[CommandHelpSection] = &[
             entry!(
                 &["resize"],
                 "[name]",
-                "Refit windows to the current size; with a layout name, adopt just its geometry (GUI)"
+                "Refit windows to the current size (automatic in the TUI; this forces it); with a layout name, adopt just its geometry (GUI)"
             ),
             entry!(
                 &["anchorinfer"],

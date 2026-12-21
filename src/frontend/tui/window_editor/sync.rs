@@ -35,6 +35,8 @@ impl WindowEditor {
         self.window_def.base_mut().placement.min_cols = self.min_cols_input.lines()[0].parse().ok();
         self.window_def.base_mut().placement.max_rows = self.max_rows_input.lines()[0].parse().ok();
         self.window_def.base_mut().placement.max_cols = self.max_cols_input.lines()[0].parse().ok();
+        self.window_def.base_mut().placement.resize =
+            crate::config::ResizeIntent::from_spec(&self.resize_intent_input.lines()[0]);
         self.window_def.base_mut().background_color =
             Some(self.bg_color_input.lines()[0].to_string()).filter(|s| !s.is_empty());
         self.window_def.base_mut().border_color =

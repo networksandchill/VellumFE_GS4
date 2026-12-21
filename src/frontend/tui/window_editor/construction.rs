@@ -156,6 +156,7 @@ impl WindowEditor {
             FieldRef::MinCols,
             FieldRef::MaxRows,
             FieldRef::MaxCols,
+            FieldRef::ResizeIntent,
             // Appearance (right column)
             FieldRef::Locked,
             FieldRef::ShowTitle,
@@ -370,6 +371,9 @@ impl WindowEditor {
         if let Some(max_rows) = self.window_def.base().placement.max_rows {
             self.max_rows_input.insert_str(max_rows.to_string());
         }
+        self.resize_intent_input = Self::create_textarea();
+        self.resize_intent_input
+            .insert_str(self.window_def.base().placement.resize.to_spec());
         self.max_cols_input = Self::create_textarea();
         if let Some(max_cols) = self.window_def.base().placement.max_cols {
             self.max_cols_input.insert_str(max_cols.to_string());
@@ -443,6 +447,8 @@ impl WindowEditor {
         if let Some(ref border_color) = window_def.base().border_color {
             border_color_input.insert_str(border_color);
         }
+        let mut resize_intent_input = Self::create_textarea();
+        resize_intent_input.insert_str(window_def.base().placement.resize.to_spec());
         let mut title_color_input = Self::create_textarea();
         if let Some(ref title_color) = window_def.base().title_color {
             title_color_input.insert_str(title_color);
@@ -917,6 +923,7 @@ impl WindowEditor {
             bg_color_input,
             border_color_input,
             title_color_input,
+            resize_intent_input,
             streams_input,
             buffer_size_input,
             text_wordwrap,
@@ -1062,6 +1069,7 @@ impl WindowEditor {
                 visibility: crate::config::WindowVisibility::Shown,
                 show_title: false,
                 title_position: "top-left".to_string(),
+                resize: Default::default(),
             },
             show_border: true,
             border_style: "single".to_string(),
@@ -1150,6 +1158,7 @@ impl WindowEditor {
         let bg_color_input = Self::create_textarea();
         let border_color_input = Self::create_textarea();
         let title_color_input = Self::create_textarea();
+        let resize_intent_input = Self::create_textarea();
         let streams_input = Self::create_textarea();
         let mut buffer_size_input = Self::create_textarea();
         buffer_size_input.insert_str("10000");
@@ -1258,6 +1267,7 @@ impl WindowEditor {
             bg_color_input,
             border_color_input,
             title_color_input,
+            resize_intent_input,
             streams_input,
             buffer_size_input,
             text_wordwrap,

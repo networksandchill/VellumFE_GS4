@@ -160,6 +160,11 @@ pub(crate) struct ConfigSyncSnapshot {
     theme_version: Option<u64>,
     windows: Vec<crate::config::WindowDef>,
     timestamp_position: Option<crate::config::TimestampPosition>,
+    /// Fork: borders turn red while dead, so a death toggle re-syncs config.
+    dead: Option<bool>,
+    /// colors.toml [ui] (border/title/text defaults), so `.reload colors`
+    /// repaints existing windows.
+    ui_colors: Option<crate::config::UiColors>,
 }
 
 impl ConfigSyncSnapshot {
@@ -168,14 +173,19 @@ impl ConfigSyncSnapshot {
     /// clone happens only when something actually changed.
     fn refresh(&mut self, app_core: &crate::core::AppCore, theme_version: u64) -> bool {
         let ts = app_core.config.ui.timestamp_position;
+        let dead = app_core.game_state.status.dead();
         if self.theme_version == Some(theme_version)
             && self.timestamp_position == Some(ts)
+            && self.dead == Some(dead)
+            && self.ui_colors.as_ref() == Some(&app_core.config.colors.ui)
             && self.windows == app_core.layout.windows
         {
             return false;
         }
         self.theme_version = Some(theme_version);
         self.timestamp_position = Some(ts);
+        self.dead = Some(dead);
+        self.ui_colors = Some(app_core.config.colors.ui.clone());
         self.windows = app_core.layout.windows.clone();
         true
     }

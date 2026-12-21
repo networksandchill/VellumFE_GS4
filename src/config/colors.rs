@@ -111,7 +111,7 @@ impl SpellColorRange {
 }
 
 /// UI color configuration - global defaults for all widgets
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiColors {
     #[serde(default = "default_command_echo_color")]
     pub command_echo_color: String,

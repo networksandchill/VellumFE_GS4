@@ -147,6 +147,15 @@ Widgets are defined in layout.toml and rendered based on type:
 | `spacer` | spacer.rs | Layout spacing (1x1 minimum) |
 | `hotkeybar` | hotkey_bar.rs | Command buttons with condition-driven styling + countdowns (hotbars.toml, `.hotbars` editor) |
 
+### TUI window resizing (fork)
+
+`AppCore.layout` holds window cells at the layout's design size
+(`terminal_width` x `terminal_height`) and is only written by user edits.
+`core/app_core/resolve.rs` derives on-screen positions from it for the current
+terminal size on every TUI frame and writes them to `ui_state` only — never
+copy `ui_state` positions back into the layout except through
+`rebase_store_to_display()`. Design, rules and rollback: `RESIZE.md`.
+
 ### Adding New Widget Types
 
 1. Create `frontend/tui/new_widget.rs` with render function

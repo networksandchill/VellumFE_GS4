@@ -800,6 +800,8 @@ impl Default for Config {
                 focus: FocusConfig::default(),
                 terminal_title: String::new(),
                 progress_bar_style: crate::config::settings::default_progress_bar_style(),
+                resize_story_only_rows: crate::config::settings::default_resize_story_only_rows(),
+                resize_narrow_cols: crate::config::settings::default_resize_narrow_cols(),
                 menu_border_style: crate::config::settings::default_menu_border_style(),
             },
             highlights: HashMap::new(), // Loaded from highlights.toml

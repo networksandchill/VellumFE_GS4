@@ -45,8 +45,9 @@ pub struct AppCore {
     /// Current window layout definition
     pub layout: Layout,
 
-    /// Baseline layout for proportional resizing
-    pub baseline_layout: Option<Layout>,
+    /// TUI display resolver state: where the stored layout lands at the
+    /// current terminal size. Display-only, never saved (see `resolve.rs`).
+    pub display: super::resolve::DisplayState,
 
     // === State ===
     /// Game session state (connection, character, room, vitals, etc.)
@@ -539,8 +540,8 @@ impl AppCore {
             remote_map_cache: None,
             last_remote_map_revision: 0,
             pending_map_views: Vec::new(),
-            layout: layout.clone(),
-            baseline_layout: Some(layout),
+            layout,
+            display: Default::default(),
             game_state: GameState::new(),
             ui_state: UiState::new(),
             parser,
@@ -752,8 +753,8 @@ impl AppCore {
             remote_map_cache: None,
             last_remote_map_revision: 0,
             pending_map_views: Vec::new(),
-            layout: layout.clone(),
-            baseline_layout: Some(layout),
+            layout,
+            display: Default::default(),
             game_state: GameState::new(),
             ui_state: UiState::new(),
             parser,

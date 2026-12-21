@@ -672,6 +672,33 @@ html, body {
   background: var(--fg-dim);
 }
 
+/* Touch Tab: shown while the command input has focus (keyboard open). */
+#tab-btn {
+  padding: 0 12px;
+  background: var(--border);
+  color: var(--fg);
+  border: none;
+  border-radius: 6px;
+  font-size: 17px;
+}
+#tab-btn:active { background: var(--fg-dim); }
+#tab-btn.no-completion { color: var(--fg-dim); }
+
+/* Focus sentinels for iOS's accessory arrows: focusable (so the arrows
+   reach them) but invisible and untouchable. 16px keeps iOS from zooming. */
+.kb-sentinel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  font-size: 16px;
+  pointer-events: none;
+}
+
 #cmd-input-shell {
   position: relative;
   flex: 1;

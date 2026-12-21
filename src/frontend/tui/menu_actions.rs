@@ -200,14 +200,8 @@ pub fn handle_ui_action(
             // Safeguard: prevent opening if a window editor is already open
             if frontend.window_editor.is_some() {
                 tracing::debug!("Window editor already open, ignoring editwindow request");
-            } else if let Some(window_def) = app_core
-                .layout
-                .windows
-                .iter()
-                .find(|w| w.name() == window_name)
-                .cloned()
-            {
-                // Open window editor
+            } else if let Some(window_def) = app_core.def_for_editing(&window_name) {
+                // Open window editor (fork: with the geometry shown on screen)
                 frontend.window_editor = Some(
                     crate::frontend::tui::window_editor::WindowEditor::new_with_layout(
                         window_def,

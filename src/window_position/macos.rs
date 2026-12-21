@@ -47,6 +47,14 @@ fn detect_terminal_app() -> Result<String> {
 }
 
 impl WindowPositioner for MacOSPositioner {
+    /// Every query spawns an `osascript` process, and each launch registers
+    /// with WindowServer. Polling every few seconds from several clients
+    /// leaked enough WindowServer mach ports over a few days that the kernel
+    /// killed it (EXC_RESOURCE), ending the login session.
+    fn cheap_to_poll(&self) -> bool {
+        false
+    }
+
     fn get_position(&self) -> Result<WindowRect> {
         // AppleScript to get window bounds
         let script = format!(

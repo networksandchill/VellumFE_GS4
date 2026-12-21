@@ -13,6 +13,7 @@ mod interact;
 mod jinx;
 mod keybinds;
 mod layout;
+pub mod resolve;
 mod skill_goals;
 mod state;
 mod streams;

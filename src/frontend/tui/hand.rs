@@ -106,12 +106,24 @@ impl Hand {
     }
 
     pub fn set_content(&mut self, content: String) {
-        // Truncate to 24 characters
-        self.content = if content.chars().count() > 24 {
-            content.chars().take(24).collect()
-        } else {
-            content
-        };
+        // Fork (RESIZE.md): keep the whole name. `shown_content` decides at
+        // draw time whether it fits or the noun is shown instead; upstream
+        // cut every name at 24 characters regardless of the window's width.
+        self.content = content;
+    }
+
+    /// What to draw in `available` cells: the full item name if it fits,
+    /// otherwise just its noun, otherwise the name clipped by the window.
+    fn shown_content(&self, available: usize) -> &str {
+        if self.content.chars().count() <= available {
+            return &self.content;
+        }
+        match self.link_data.as_ref().map(|l| l.noun.trim()) {
+            Some(noun) if !noun.is_empty() && noun.chars().count() < self.content.chars().count() => {
+                noun
+            }
+            _ => &self.content,
+        }
     }
 
     pub fn set_link_data(&mut self, link: Option<crate::data::LinkData>) {
@@ -275,7 +287,8 @@ impl Hand {
 
         // Render content after icon (+ 1 space)
         let start_col = self.icon.chars().count() as u16 + 1;
-        for (i, ch) in self.content.chars().enumerate() {
+        let shown = self.shown_content(inner_area.width.saturating_sub(start_col) as usize);
+        for (i, ch) in shown.chars().enumerate() {
             let x = inner_area.x + start_col + i as u16;
             if x < inner_area.x + inner_area.width && x < buf.area().width && y < buf.area().height
             {
@@ -386,19 +399,50 @@ mod tests {
         assert!(line.contains("short sword"));
     }
 
+    fn held(name: &str, noun: &str) -> Hand {
+        let mut hand = Hand::new("Left", HandType::Left);
+        hand.set_content(name.to_string());
+        hand.set_link_data(Some(crate::data::LinkData {
+            exist_id: "1".to_string(),
+            noun: noun.to_string(),
+            text: name.to_string(),
+            coord: None,
+        }));
+        hand.set_transparent_background(true);
+        hand
+    }
+
+    fn drawn(hand: &Hand, width: u16) -> String {
+        let area = Rect::new(0, 0, width, 1);
+        let mut buf = Buffer::empty(area);
+        hand.render(area, &mut buf);
+        buffer_line(&buf, 0, area.width)
+    }
+
+    /// Fork: the full name shows whenever the window is wide enough (the old
+    /// fixed 24-character cut is gone).
     #[test]
-    fn test_content_truncation() {
+    fn full_name_shows_when_it_fits() {
+        let hand = held("a gleaming vultite-edged longsword", "longsword");
+        assert!(drawn(&hand, 50).contains("a gleaming vultite-edged longsword"));
+    }
+
+    /// Fork: when the full name would spill, just the noun is shown.
+    #[test]
+    fn noun_shows_when_the_name_would_spill() {
+        let hand = held("a gleaming vultite-edged longsword", "longsword");
+        let line = drawn(&hand, 20);
+        assert!(line.contains("longsword"), "{line:?}");
+        assert!(!line.contains("gleaming"), "{line:?}");
+    }
+
+    #[test]
+    fn without_a_noun_the_name_is_clipped_by_the_window() {
         let mut hand = Hand::new("Left", HandType::Left);
         hand.set_content("abcdefghijklmnopqrstuvwxyz".to_string());
         hand.set_transparent_background(true);
-
-        let area = Rect::new(0, 0, 40, 1);
-        let mut buf = Buffer::empty(area);
-        hand.render(area, &mut buf);
-
-        let line = buffer_line(&buf, 0, area.width);
-        assert!(!line.contains("y"));
-        assert!(!line.contains("z"));
+        let line = drawn(&hand, 16);
+        assert!(line.contains("abc") && !line.contains("z"), "{line:?}");
     }
 
     #[test]

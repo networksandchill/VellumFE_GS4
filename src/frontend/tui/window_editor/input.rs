@@ -44,6 +44,9 @@ impl WindowEditor {
             _ if id == FieldRef::TitleColor.legacy_field_id() => {
                 self.title_color_input.input(input);
             }
+            _ if id == FieldRef::ResizeIntent.legacy_field_id() => {
+                self.resize_intent_input.input(input);
+            }
             _ if id == FieldRef::BorderColor.legacy_field_id() => {
                 self.border_color_input.input(input);
             }

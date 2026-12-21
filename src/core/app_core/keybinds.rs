@@ -521,6 +521,7 @@ impl AppCore {
                     visibility: crate::config::WindowVisibility::Shown,
                     show_title: true,
                     title_position: "top-left".to_string(),
+                    resize: Default::default(),
                 },
                 show_border: true,
                 border_style: "single".to_string(),

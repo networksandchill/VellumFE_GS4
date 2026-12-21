@@ -18,6 +18,7 @@ mod windows;
 mod linux;
 
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 mod macos;
 
 use anyhow::Result;
@@ -133,6 +134,13 @@ pub trait WindowPositioner {
 
     /// Get all available screen/monitor bounds.
     fn get_screen_bounds(&self) -> Result<Vec<ScreenInfo>>;
+
+    /// Whether `get_position` is cheap enough to call on a periodic timer.
+    /// When false, the main loop only queries geometry after the terminal
+    /// is resized and at exit.
+    fn cheap_to_poll(&self) -> bool {
+        true
+    }
 }
 
 /// Extension methods for WindowPositioner.
@@ -248,15 +256,14 @@ pub fn create_positioner() -> Option<Box<dyn WindowPositioner>> {
         }
     }
 
+    // Disabled on macOS: the AppleScript positioner spawns an osascript
+    // process per query, which leaked WindowServer mach ports until the
+    // kernel killed it, and Ghostty can't report bounds anyway. The TUI fits
+    // its layout to whatever terminal size it gets (auto-resize), so window
+    // geometry isn't needed there. MacOSPositioner is kept for reference.
     #[cfg(target_os = "macos")]
     {
-        match macos::MacOSPositioner::new() {
-            Ok(positioner) => Some(Box::new(positioner)),
-            Err(e) => {
-                tracing::debug!("macOS window positioner not available: {}", e);
-                None
-            }
-        }
+        None
     }
 
     #[cfg(not(any(windows, unix)))]

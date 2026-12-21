@@ -156,7 +156,7 @@
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 1500);
-        const res = await fetch(`http://${location.hostname}:${port}/health`, {
+        const res = await fetch(`${PairingCore.sessionHttpBase(location, port)}/health`, {
           signal: controller.signal,
         });
         clearTimeout(timer);
@@ -253,7 +253,7 @@
         a.className = "session";
         // Forward the pairing token fragment so the session page can
         // store it (fragment-based navigation, never query strings).
-        a.href = `http://${location.hostname}:${s.port}/play${location.hash}`;
+        a.href = `${PairingCore.sessionHttpBase(location, s.port)}/play${location.hash}`;
         const name = document.createElement("span");
         name.textContent = s.character || "(unnamed)";
         const port = document.createElement("span");

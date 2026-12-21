@@ -258,9 +258,25 @@ pub struct UiConfig {
     /// Nerd Font) or "flat" (upstream solid fill)
     #[serde(default = "default_progress_bar_style")]
     pub progress_bar_style: String,
+    /// TUI resize (fork): below this many terminal rows only the story
+    /// window and command line are shown. 0 disables.
+    #[serde(default = "default_resize_story_only_rows")]
+    pub resize_story_only_rows: u16,
+    /// TUI resize (fork): below this many terminal columns the side panels
+    /// are hidden. 0 disables.
+    #[serde(default = "default_resize_narrow_cols")]
+    pub resize_narrow_cols: u16,
     /// Popup/context menu border style: "rounded" or "square"
     #[serde(default = "default_menu_border_style")]
     pub menu_border_style: String,
+}
+
+pub(crate) fn default_resize_story_only_rows() -> u16 {
+    30
+}
+
+pub(crate) fn default_resize_narrow_cols() -> u16 {
+    75
 }
 
 pub(crate) fn default_progress_bar_style() -> String {
@@ -367,6 +383,8 @@ impl Default for UiConfig {
             focus: FocusConfig::default(),
             terminal_title: String::new(),
             progress_bar_style: default_progress_bar_style(),
+            resize_story_only_rows: default_resize_story_only_rows(),
+            resize_narrow_cols: default_resize_narrow_cols(),
             menu_border_style: default_menu_border_style(),
         }
     }

@@ -270,6 +270,7 @@ impl Config {
                 visibility: crate::config::WindowVisibility::Shown,
                 show_title: true,
                 title_position: default_title_position(),
+                resize: Default::default(),
             },
             show_border: true,
             border_style: "single".to_string(),

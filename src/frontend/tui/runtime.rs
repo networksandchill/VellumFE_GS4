@@ -395,7 +395,7 @@ async fn async_run(
     // saves geometry periodically. Exit-time saving alone is not enough -
     // closing the window with the X (or a crash) tears the host window down
     // before any handler can read its position.
-    let positioner = crate::window_position::create_positioner();
+    let mut positioner = crate::window_position::create_positioner();
     if let Some(positioner) = positioner.as_deref() {
         // Guard against files written by older builds that captured the
         // ConPTY pseudo-window (zero-size rects would collapse the window).
@@ -420,6 +420,11 @@ async fn async_run(
     let mut last_geometry_check = Instant::now();
     let mut last_saved_window: Option<crate::window_position::WindowRect> = None;
     let mut last_saved_cells: Option<(u16, u16)> = None;
+    // Cell size at the last geometry tick, so expensive positioners can
+    // skip the query when the terminal hasn't been resized.
+    let mut last_polled_cells: Option<(u16, u16)> = crossterm::terminal::size().ok();
+    // Set after a render panic: when the next draw may be attempted.
+    let mut render_retry_at: Option<std::time::Instant> = None;
 
     // Ensure frontend theme cache matches whatever layout/theme AppCore activated
     let initial_theme_id = app_core.config.active_theme.clone();
@@ -446,6 +451,9 @@ async fn async_run(
     // Connection mode for anything that sends `;` commands (travel's `;go2`
     // fallback). A direct eAccess session has no Lich to hand off to.
     app_core.set_lich_connected(direct.is_none());
+
+    // Fit the stored layout to the actual terminal size (RESIZE.md).
+    app_core.resolve_display(width, height);
 
     // Initial render to create widgets (needed before loading history)
     frontend.render(&mut app_core)?;
@@ -579,20 +587,44 @@ async fn async_run(
         // can end, including the console X button and crashes.
         if last_geometry_check.elapsed().as_secs() >= 3 {
             last_geometry_check = Instant::now();
-            if let Some(positioner) = positioner.as_deref() {
-                if let Ok(rect) = positioner.get_position() {
-                    if rect.is_sane() && last_saved_window.as_ref() != Some(&rect) {
-                        if let Ok(screens) = positioner.get_screen_bounds() {
-                            let config = crate::window_position::WindowPositionConfig {
-                                window: rect.clone(),
-                                monitors: screens,
-                            };
-                            if crate::window_position::save(character.as_deref(), &config).is_ok() {
-                                last_saved_window = Some(rect);
+            let cells_now = crossterm::terminal::size().ok();
+            let cells_changed = cells_now.is_some() && cells_now != last_polled_cells;
+            last_polled_cells = cells_now;
+            // Expensive positioners (macOS spawns osascript per query) are
+            // only asked after a resize; moves are picked up at exit.
+            let poll_geometry = positioner
+                .as_deref()
+                .is_some_and(|p| p.cheap_to_poll() || cells_changed);
+            let mut give_up_on_geometry = false;
+            if let Some(positioner) = positioner.as_deref().filter(|_| poll_geometry) {
+                match positioner.get_position() {
+                    Ok(rect) => {
+                        if rect.is_sane() && last_saved_window.as_ref() != Some(&rect) {
+                            if let Ok(screens) = positioner.get_screen_bounds() {
+                                let config = crate::window_position::WindowPositionConfig {
+                                    window: rect.clone(),
+                                    monitors: screens,
+                                };
+                                if crate::window_position::save(character.as_deref(), &config)
+                                    .is_ok()
+                                {
+                                    last_saved_window = Some(rect);
+                                }
                             }
                         }
                     }
+                    // An expensive query that fails (e.g. Ghostty can't report
+                    // bounds via AppleScript) won't start working mid-session;
+                    // stop spawning it, including the exit save.
+                    Err(e) if !positioner.cheap_to_poll() => {
+                        tracing::info!("Window geometry unavailable, disabling saves: {e}");
+                        give_up_on_geometry = true;
+                    }
+                    Err(_) => {}
                 }
+            }
+            if give_up_on_geometry {
+                positioner = None;
             }
             if let Some(profile) = console_size_profile.as_deref() {
                 if let Ok(cells) = crossterm::terminal::size() {
@@ -1205,9 +1237,37 @@ async fn async_run(
         }
 
         // Render if needed
-        if app_core.needs_render {
-            frontend.render(&mut app_core)?;
-            app_core.needs_render = false;
+        if app_core.needs_render
+            && render_retry_at.is_none_or(|at| std::time::Instant::now() >= at)
+        {
+            // Window positions are derived from the stored layout for the
+            // current terminal size on every frame (cached; see resolve.rs).
+            let (term_width, term_height) = frontend.size();
+            app_core.resolve_display(term_width, term_height);
+            // A drawing bug must not end the game session: a panic inside the
+            // render pass costs this frame, not the client. The panic hook
+            // has already logged it with a backtrace.
+            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                frontend.render(&mut app_core)
+            }));
+            match drawn {
+                Ok(result) => {
+                    result?;
+                    app_core.needs_render = false;
+                    render_retry_at = None;
+                }
+                Err(_) => {
+                    tracing::error!(
+                        "Render pass panicked at {}x{}; frame skipped, retrying shortly",
+                        term_width,
+                        term_height
+                    );
+                    // The hook wrote to the screen; repaint from scratch.
+                    let _ = frontend.terminal.clear();
+                    render_retry_at =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+                }
+            }
         }
 
         // No sleep needed - event::poll() timeout already limits frame rate to ~60 FPS
@@ -1271,12 +1331,11 @@ fn handle_event(
             );
         }
         FrontendEvent::Resize { width, height } => {
-            // DISABLED: Automatic resize on terminal resize (manual .resize command only)
-            tracing::info!(
-                "Terminal resized to {}x{} (auto-resize disabled, use .resize command)",
-                width,
-                height
-            );
+            // Re-fit every window to the new size. The stored layout is not
+            // touched; the render pass resolves it for this size.
+            tracing::info!("Terminal resized to {}x{}", width, height);
+            app_core.resolve_display(width, height);
+            app_core.needs_render = true;
         }
         _ => {}
     }

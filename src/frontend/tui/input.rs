@@ -1288,7 +1288,25 @@ impl TuiFrontend {
 
         // Sync UI state positions back to layout WindowDefs after mouse resize/move
         let mut window_layout_changed = false;
-        if let Some(drag_state) = &app_core.ui_state.mouse_drag {
+        // Save what is on screen: at a non-design terminal size the store is
+        // first rebased to the displayed arrangement (RESIZE.md). Refused in
+        // essentials mode, where the drag is dropped on the next frame.
+        // A release without any movement is a click, not an edit.
+        let drag_changed = app_core.ui_state.mouse_drag.as_ref().is_some_and(|drag| {
+            app_core
+                .ui_state
+                .get_window(&drag.window_name)
+                .is_some_and(|w| {
+                    (
+                        w.position.x.get(),
+                        w.position.y.get(),
+                        w.position.width.get(),
+                        w.position.height.get(),
+                    ) != drag.original_window_pos
+                })
+        });
+        let store_writable = drag_changed && app_core.rebase_store_to_display();
+        if let Some(drag_state) = app_core.ui_state.mouse_drag.as_ref().filter(|_| store_writable) {
             if let Some(window) = app_core.ui_state.get_window(&drag_state.window_name) {
                 // Find the corresponding WindowDef in layout and update it
                 if let Some(window_def) = app_core
@@ -3111,9 +3129,10 @@ impl TuiFrontend {
                     "Window editor already open, ignoring edit request for: {}",
                     window_name
                 );
-            } else if let Some(window_def) = app_core.layout.get_window(window_name) {
+            } else if let Some(window_def) = app_core.def_for_editing(window_name) {
+                // Fork: the editor shows the geometry that is on screen.
                 self.window_editor = Some(crate::frontend::tui::window_editor::WindowEditor::new(
-                    window_def.clone(),
+                    window_def,
                 ));
                 app_core.ui_state.input_mode = InputMode::WindowEditor;
                 tracing::info!("Opening window editor for: {}", window_name);
@@ -3522,7 +3541,9 @@ impl TuiFrontend {
                             app_core.needs_render = true;
                             return Ok(None);
                         }
-                        let window_def = editor.get_window_def().clone();
+                        let mut window_def = editor.get_window_def().clone();
+                        // Fork: only a real geometry change is saved as an edit.
+                        app_core.prepare_edited_def(&mut window_def, editor.is_new());
 
                         // Persist custom templates to the global store when appropriate
                         let original_template = editor.original_name().to_string();

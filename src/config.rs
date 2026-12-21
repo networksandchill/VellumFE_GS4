@@ -78,6 +78,7 @@ pub use settings::{
     MapConfig, RoomImagesSettings, SorterConfig, SorterRule, SoundConfig, StreamRoute,
     StreamsConfig, TargetListConfig, TtsConfig, TtsSubstitution, UiConfig, WebConfig,
 };
+pub use widgets::ResizeIntent;
 pub use widgets::{
     apply_compiled_text_replacements, compile_text_replacements, default_minivitals_bar_order,
     ActiveEffectsWidgetData, BestiaryViewWidgetData, BetrayerWidgetData, BorderSides, CardRow,

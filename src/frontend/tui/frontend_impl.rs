@@ -176,8 +176,12 @@ impl Frontend for TuiFrontend {
 
         // Effective focused-border color, resolved once per frame:
         // user-set colors.toml ui.focused_border_color, else the theme.
-        let focused_border_color =
-            super::colors::resolve_focused_border_color(&app_core.config.colors.ui, &theme);
+        let focused_border_color = if app_core.game_state.status.dead() {
+            crate::frontend::common::Color::from_hex(super::sync::DEAD_BORDER_COLOR)
+                .unwrap_or(theme.window_border_focused)
+        } else {
+            super::colors::resolve_focused_border_color(&app_core.config.colors.ui, &theme)
+        };
 
         let render_start = Instant::now();
 

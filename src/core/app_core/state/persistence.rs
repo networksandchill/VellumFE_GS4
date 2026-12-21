@@ -18,9 +18,28 @@ impl AppCore {
             self.ui_state.windows.len()
         );
 
+        // Fork (RESIZE.md): on screen is what gets saved. In narrow or
+        // story-only mode the screen shows a fallback, so the stored layout is
+        // saved as-is at its own design size instead.
+        let essentials = self.display_is_reduced();
+        if !essentials {
+            self.rebase_store_to_display();
+        }
+        let (terminal_width, terminal_height) = if essentials {
+            (
+                self.layout.terminal_width.unwrap_or(terminal_width),
+                self.layout.terminal_height.unwrap_or(terminal_height),
+            )
+        } else {
+            (terminal_width, terminal_height)
+        };
+
         // IMPORTANT: Capture actual window positions from UI state before saving
         // (user may have moved/resized windows with mouse)
         for window_def in &mut self.layout.windows {
+            if essentials {
+                break;
+            }
             let window_name = window_def.name().to_string();
             let base = window_def.base();
 
@@ -689,8 +708,8 @@ impl AppCore {
                 self.apply_layout_theme(new_layout.theme.as_deref());
 
                 // Update layout and baseline
-                self.layout = new_layout.clone();
-                self.baseline_layout = Some(new_layout);
+                self.layout = new_layout;
+                self.invalidate_display();
 
                 // Clear modified flag
                 self.layout_modified_since_save = false;

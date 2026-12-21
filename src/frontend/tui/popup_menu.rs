@@ -52,8 +52,14 @@ impl PopupMenu {
             .unwrap_or(20)
             .min(60);
 
-        let width = (max_width + 4) as u16; // +4 for borders and padding
-        let height = (self.items.len() + 2) as u16; // +2 for borders
+        // Never larger than the screen: a menu wider or taller than the
+        // terminal used to index past the buffer and panic (seen when the
+        // terminal was shrunk to 60 columns with a menu open).
+        if area.width < 3 || area.height < 3 {
+            return;
+        }
+        let width = ((max_width + 4) as u16).min(area.width); // +4 for borders and padding
+        let height = ((self.items.len() + 2) as u16).min(area.height); // +2 for borders
 
         // Position the menu
         let x = self.position.0.min(area.width.saturating_sub(width));
@@ -147,6 +153,29 @@ impl PopupMenu {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod narrow_terminal_tests {
+    use super::*;
+
+    /// Regression: a menu wider (or taller) than the terminal must be clipped
+    /// to the screen instead of indexing past the buffer.
+    #[test]
+    fn menu_larger_than_the_terminal_does_not_panic() {
+        let items: Vec<MenuItem> = (0..30)
+            .map(|i| MenuItem {
+                text: format!("{i} {}", "x".repeat(70)),
+            })
+            .collect();
+        let menu = PopupMenu::with_selected(items, (40, 13), 0);
+        let theme = crate::theme::ThemePresets::all().remove("dark").unwrap();
+        for (w, h) in [(60u16, 47u16), (20, 10), (3, 3), (2, 2), (1, 1)] {
+            let area = Rect::new(0, 0, w, h);
+            let mut buf = Buffer::empty(area);
+            menu.render(area, &mut buf, &theme, true);
         }
     }
 }

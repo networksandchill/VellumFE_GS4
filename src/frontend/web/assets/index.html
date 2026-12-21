@@ -12,7 +12,10 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon.svg">
   <title>VellumFE</title>
-  <link rel="stylesheet" href="/app.css">
+  <!-- Page assets are relative: /play (direct) and /s/<port>/play (single-
+       origin proxy) both resolve them against their own session. The
+       manifest stays absolute so the installed app is the root picker. -->
+  <link rel="stylesheet" href="app.css">
 </head>
 <body>
   <div id="app">
@@ -94,9 +97,19 @@
       <form id="input-row" autocomplete="off">
         <div id="cmd-input-shell">
           <div id="cmd-suggestion" aria-hidden="true" hidden><span id="cmd-suggestion-prefix"></span><span id="cmd-suggestion-suffix"></span></div>
+          <!-- Invisible focus sentinels around the command input: iOS's
+               keyboard accessory up/down arrows move focus to the previous/
+               next field, so landing on one steps command history and hands
+               focus straight back (app.js "Keyboard accessory arrows"). -->
+          <input id="kb-prev" class="kb-sentinel" type="text" aria-hidden="true"
+                 autocomplete="off" autocorrect="off" spellcheck="false">
           <input id="cmd-input" type="text" autocomplete="off" autocapitalize="off"
                  autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="command&hellip;">
+          <input id="kb-next" class="kb-sentinel" type="text" aria-hidden="true"
+                 autocomplete="off" autocorrect="off" spellcheck="false">
         </div>
+        <button id="tab-btn" type="button" hidden aria-label="Accept completion (Tab)"
+                title="Accept completion (Tab)">&#8677;</button>
         <button id="repeat-btn" type="button" aria-label="Repeat last command (hold for history)"
                 title="Repeat last command (hold for history)">&#8635;</button>
         <button id="cmd-send" type="submit" aria-label="Send">&#10148;</button>
@@ -369,9 +382,10 @@
   </div>
   <!-- Classic script: wheel-core must define globalThis.WheelCore before
        the app module runs (module scripts are deferred; this is not). -->
-  <script src="/wheel-core.js"></script>
-  <script src="/char-core.js"></script>
-  <script src="/webui-core.js"></script>
-  <script type="module" src="/app.js"></script>
+  <script src="wheel-core.js"></script>
+  <script src="char-core.js"></script>
+  <script src="webui-core.js"></script>
+  <script src="pairing-core.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
