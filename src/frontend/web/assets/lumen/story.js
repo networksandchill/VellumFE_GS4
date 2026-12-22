@@ -19,7 +19,7 @@ function readable(hex, surface, minimum) {
   return color;
 }
 
-export function segmentNode(segment, ctx, focusable = false) {
+export function segmentNode(segment, ctx, focusable = false, plain = false) {
   const link = segment.link_data;
   const node = h(link?.exist_id ? "span.link" : "span");
   if (segment.custom_emoji) {
@@ -31,11 +31,10 @@ export function segmentNode(segment, ctx, focusable = false) {
   } else {
     node.textContent = segment.text;
   }
-  if (segment.fg) node.style.color = readable(segment.fg, segment.bg || ctx.prefs.surface, link?.exist_id ? 7.5 : 4.5);
-  if (segment.bg) node.style.backgroundColor = segment.bg;
+  if (segment.fg && !plain) node.style.color = readable(segment.fg, segment.bg || ctx.prefs.surface, link?.exist_id ? 7.5 : 4.5);
+  if (segment.bg && !plain) node.style.backgroundColor = segment.bg;
   if (segment.bold || segment.span_type === "Monsterbold") node.classList.add("bold");
   if (segment.span_type === "Monsterbold") node.classList.add("monster");
-  if (segment.mono) node.classList.add("mono");
   if (link?.exist_id) {
     node._link = link;
     node.setAttribute("role", "link");
@@ -52,8 +51,7 @@ export function lineNode(line, ctx, { focusable = false, story = false } = {}) {
     const title = parseRoomTitle(lineText(line));
     if (title) {
       return h("div.line.room-title", null,
-        h("span", null, title.name),
-        title.lich || title.uid ? h("small", null, title.lich || title.uid) : null);
+        h("span", null, title.name, title.lich || title.uid ? h("small", null, ` ${title.lich || title.uid}`) : null));
     }
   }
   const node = h("div.line");
@@ -63,8 +61,9 @@ export function lineNode(line, ctx, { focusable = false, story = false } = {}) {
       segments.slice(1).map((segment) => segment.text).join("").trim().replace(/\r/g, " · "));
     return node;
   }
-  if (segments.some((segment) => segment.mono) || looksTabular(lineText(line))) node.classList.add("table");
-  for (const segment of segments) if (segment.text) node.append(segmentNode(segment, ctx, focusable));
+  if (looksTabular(lineText(line), segments.some((segment) => segment.mono))) node.classList.add("table");
+  // A script's command can arrive while the room title's colours are still on.
+  for (const segment of segments) if (segment.text) node.append(segmentNode(segment, ctx, focusable, kind === "script"));
   if (!node.childNodes.length) node.append("\u00a0");
   return node;
 }

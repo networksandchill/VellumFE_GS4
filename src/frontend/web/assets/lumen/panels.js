@@ -128,26 +128,15 @@ const effects = {
 
 // ---- Injuries --------------------------------------------------------------
 
-const OFF_BODY = { back: "Back", nsys: "Nerves" };
-
-const partName = (part) => (OFF_BODY[part] || part.replace(/([A-Z])/g, " $1")).toLowerCase();
-
 const injuries = {
   id: "injuries", title: "Injuries", icon: "bandage", slices: ["injuries", "charInfo"],
   create(ctx) {
     const figure = bodyFigure();
-    const list = h("ul.wounds");
     return {
-      el: h("div.pad.injuries", null, figure, list,
+      el: h("div.pad.injuries", null, figure,
         ctx.device === "mobile" ? null : iconButton("gear", "Choose the doll", () => ctx.openDialog("doll"), { class: "doll-gear" })),
       update(view) {
         paintFigure(figure, view.injuries, ctx.dolls.current());
-        const entries = Object.entries(view.injuries)
-          .sort(([, a], [, b]) => (b > 3 ? b - 3 : b + 3) - (a > 3 ? a - 3 : a + 3));
-        list.replaceChildren(...(entries.length ? entries.map(([part, level]) => h("li", { dataset: { level } },
-          h("span", null, partName(part)),
-          h("b", null, `${level > 3 ? "scar" : "wound"} ${level > 3 ? level - 3 : level}`)))
-          : [h("li.fine", null, "Unhurt")]));
       },
     };
   },

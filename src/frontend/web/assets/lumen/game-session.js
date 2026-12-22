@@ -22,6 +22,8 @@ export class GameSession extends DesktopSession {
     this._requests = new Map();
     this._requestId = 0;
     this.webui = { pages: [], connected: false };
+    /** True while `tui-host` says this character's session is not running. */
+    this.absent = false;
   }
 
   get token() {
@@ -50,6 +52,27 @@ export class GameSession extends DesktopSession {
       }, REQUEST_TIMEOUT_MS);
       this._requests.set(id, { resolve, reject, timer });
     });
+  }
+
+  /**
+   * Behind `tui-host`, the relay itself answers when the token is wrong or the
+   * character isn't running. Those replies carry no protocol version.
+   */
+  _handleRawMessage(socket, raw) {
+    if (this._socket !== socket || this._closed) return;
+    let type = "";
+    try {
+      type = JSON.parse(raw)?.t;
+    } catch {
+      // The base class reports malformed frames.
+    }
+    this.absent = type === "relay_unavailable";
+    if (this.absent) return; // The relay closes next, which schedules the retry.
+    if (type === "auth_failed") {
+      super._handleRawMessage(socket, JSON.stringify({ v: 1, seq: 0, t: "denied", d: {} }));
+      return;
+    }
+    super._handleRawMessage(socket, raw);
   }
 
   _handleSnapshot(payload) {

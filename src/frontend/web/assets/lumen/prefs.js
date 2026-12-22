@@ -4,6 +4,8 @@
  * The host holds the real copy; this browser keeps one to paint with at once.
  */
 
+import { inkOn } from "./streams.js";
+
 const KEY = "lumen-prefs-v2";
 const FIRST_KEY = "lumen-prefs";
 
@@ -28,7 +30,7 @@ export const BUTTON_SIZES = Object.freeze([
 ]);
 
 export const DEFAULTS = Object.freeze({
-  appearance: Object.freeze({ theme: "sapphire", font: "sans", prompts: false, numpad: true, mapMode: "drawn" }),
+  appearance: Object.freeze({ theme: "sapphire", font: "sans", prompts: false, bold: false, roomBand: true, roomColor: "", numpad: true, mapMode: "drawn" }),
   desktop: Object.freeze({ size: 17, backdrop: true }),
   mobile: Object.freeze({ size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15 }),
   /** This browser only. */
@@ -50,6 +52,8 @@ export function normalizePrefs(raw) {
   if (!THEMES.some(({ id }) => id === appearance.theme)) appearance.theme = DEFAULTS.appearance.theme;
   if (!FONTS.some(({ id }) => id === appearance.font)) appearance.font = DEFAULTS.appearance.font;
   if (!BUTTON_SIZES.some(({ id }) => id === mobile.buttonSize)) mobile.buttonSize = DEFAULTS.mobile.buttonSize;
+  // Empty means: go with the theme.
+  if (!/^#[0-9a-f]{6}$/i.test(appearance.roomColor)) appearance.roomColor = "";
   desktop.size = clamp(desktop.size, 12, 28, DEFAULTS.desktop.size);
   mobile.size = clamp(mobile.size, 12, 28, DEFAULTS.mobile.size);
   mobile.buttonFade = Math.min(80, Math.max(0, Math.round(mobile.buttonFade)));
@@ -141,6 +145,13 @@ export class Prefs {
     root.dataset.font = this.get("font");
     root.dataset.backdrop = this.get("backdrop") ? "on" : "off";
     root.dataset.prompts = this.get("prompts") ? "on" : "off";
+    root.dataset.bold = this.get("bold") ? "on" : "off";
+    root.dataset.roomBand = this.get("roomBand") ? "on" : "off";
+    const room = this.get("roomColor");
+    for (const [name, value] of [["--room-band", room], ["--room-ink", room && inkOn(room)]]) {
+      if (value) root.style.setProperty(name, value);
+      else root.style.removeProperty(name);
+    }
     root.style.setProperty("--story-size", `${this.get("size") / 16}rem`);
     root.dataset.buttons = this.get("buttonSize", "mobile");
     root.style.setProperty("--button-solid", `${100 - this.get("buttonFade", "mobile")}%`);

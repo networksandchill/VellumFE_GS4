@@ -17,6 +17,8 @@ const BODY = {
   leftEye: '<circle cx="65.5" cy="22" r="2.6"/>',
 };
 
+const partName = (part) => (part === "nsys" ? "nerves" : part.replace(/([A-Z])/g, " $1").toLowerCase());
+
 /** Holds the drawn body, or a doll picture once `paintFigure` is given one. */
 export function bodyFigure() {
   return h("div.figure");
@@ -34,6 +36,8 @@ export function paintFigure(figure, injuries, doll = null) {
     if (shown) {
       figure.replaceChildren(h("div.doll", null, h("img", {
         src: shown.src, alt: "Injuries", draggable: false,
+        // Wound positions are fractions of the picture, so the box takes its shape.
+        onload: ({ target }) => target.parentElement.style.setProperty("--shape", target.naturalWidth / target.naturalHeight),
         onerror: () => { figure.dataset.failed = shown.file; paintFigure(figure, injuries); },
       })));
     } else {
@@ -51,7 +55,7 @@ export function paintFigure(figure, injuries, doll = null) {
     const at = shown.anchors[part];
     if (!at || !level) continue;
     box.append(h("i.dot", {
-      dataset: { level }, title: `${part} ${level > 3 ? "scar" : "wound"} ${level > 3 ? level - 3 : level}`,
+      dataset: { level }, title: `${partName(part)}: ${level > 3 ? "scar" : "wound"} ${level > 3 ? level - 3 : level}`,
       style: { left: `${at[0] * 100}%`, top: `${at[1] * 100}%`, "--dot": shown.dots.diameter },
     }, String(level > 3 ? level - 3 : level)));
   }

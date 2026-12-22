@@ -40,16 +40,29 @@ export function lineText(line) {
 /**
  * What a story line is, for styling:
  * "prompt" a bare prompt, "echo" a prompt with the typed command after it,
- * "room" a room title, "blank", or "text".
+ * "room" a room title, "script" a command a Lich script sent, "blank", or
+ * "text".
  */
 export function classifyLine(line) {
   const text = lineText(line);
   if (!text.trim()) return "blank";
   if (/^[A-Z!]{0,8}>\s*$/.test(text)) return "prompt";
   const segments = line.segments || [];
+  if (segments.some((segment) => segment.mono)) return /^\[[^\]]+\]>/.test(text) ? "script" : "text";
   if (/^[A-Z!]{0,8}>$/.test((segments[0]?.text || "").trim()) && segments.length > 1) return "echo";
-  if (/^\[[^\]]{3,}\](\s+\(u?\d+\))?\s*$/.test(text)) return "room";
-  return "text";
+  return isRoomTitle(text, segments) ? "room" : "text";
+}
+
+/**
+ * Plenty of brackets are not rooms: "[SMR result: 120 (Open d100: 71)]". Room
+ * ids settle it; without them, a title is coloured by the game's roomName
+ * style and reads like a name.
+ */
+function isRoomTitle(text, segments) {
+  const title = parseRoomTitle(text);
+  if (!title || title.name.length < 3) return false;
+  if (title.uid || title.lich) return true;
+  return Boolean(segments[0]?.fg) && !/[:!?.\]]/.test(title.name);
 }
 
 /** Split "[Town, Square - 228] (u1234)" into its parts. */
@@ -58,9 +71,15 @@ export function parseRoomTitle(text) {
   return match ? { name: match[1], lich: match[2] || null, uid: match[3] || null } : null;
 }
 
-/** Column-aligned output (experience, info, skills) needs a fixed-width font. */
-export function looksTabular(text) {
-  return /\S {3,}\S/.test(text) || /^ {4,}\S.*:\s/.test(text);
+/**
+ * Column-aligned output (experience, info, skills) needs a fixed-width font.
+ * Sentences spaced apart are prose, and so are combat rolls. Lich marks both
+ * its tables and its chatter as `mono`, so there a narrower gap is enough.
+ */
+export function looksTabular(text, mono = false) {
+  if (/\bvs\b.*=/.test(text)) return false;
+  if (mono) return /[^\s.!?:"'] {2,}\S/.test(text) || /^\s*[|+][-|+ =]|[\u2500-\u257f]/.test(text);
+  return /[^\s.!?"'] {3,}\S/.test(text) || /^ {4,}\S.*:\s/.test(text);
 }
 
 function luminance([r, g, b]) {
@@ -69,6 +88,12 @@ function luminance([r, g, b]) {
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+}
+
+/** Black or white, whichever reads better on `ground`. */
+export function inkOn(ground) {
+  const color = parseHex(ground);
+  return !color || contrast(color, [255, 255, 255]) >= contrast(color, [16, 16, 16]) ? "#ffffff" : "#101010";
 }
 
 function contrast(a, b) {

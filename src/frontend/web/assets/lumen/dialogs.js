@@ -99,12 +99,34 @@ function appearancePage(body, ctx) {
     h("h3", null, "Story font"), choices("font", FONTS, "fonts"),
     h("h3", null, "Text size on desktops"), range("size", "Text size", 12, 28, " px"),
     h("p.lead-note", null, "Phones have their own size, on the Phone page. Everything here is shared by all your browsers."),
+    h("h3", null, "Room names"), roomNameControls(ctx.prefs, toggle),
     h("h3", null, "Display"),
+    toggle("bold", "Bold in the story", "Creatures and highlights marked bold. Off keeps every line the same weight"),
     toggle("backdrop", "Scenic backdrop", "The landscape behind the windows"),
     toggle("prompts", "Show prompts", "The bare > lines between game messages"),
     toggle("numpad", "Numpad walks", "8 north, 5 out, 0 down, . up"),
     h("div.row", null, h("button.button", { onclick: () => { ctx.workspace.reset(); ctx.toast("Windows are back in their original places"); } }, "Reset window layout")),
   );
+}
+
+/** The band behind room names: on or off, its colour, and how it will look. */
+function roomNameControls(prefs, toggle) {
+  const themed = () => getComputedStyle(document.documentElement).getPropertyValue("--room-band").trim();
+  const color = h("input", { type: "color", "aria-label": "Room name colour", oninput: () => { prefs.set({ roomColor: color.value }); paint(); } });
+  const reset = h("button.button", { onclick: () => { prefs.set({ roomColor: "" }); paint(); } }, "Match the theme");
+  const paint = () => {
+    color.value = themed();
+    reset.disabled = !prefs.get("roomColor");
+  };
+  paint();
+  // The theme buttons sit on this same page.
+  prefs.listeners.add(function follow() {
+    if (color.isConnected) paint();
+    else prefs.listeners.delete(follow);
+  });
+  return h("div.room-names", null,
+    toggle("roomBand", "Highlight room names", "A coloured band behind them in the story"),
+    h("div.row", null, color, reset, h("div.lines.sample", null, h("div.line.room-title", null, h("span", null, "Town Square, Central", h("small", null, " 228"))))));
 }
 
 /** Which picture shows this character's wounds. Saved per character. */
@@ -505,6 +527,7 @@ export class ConnectScreen {
     const game = session?.session_control ? session.state : "connected";
     let phase = "";
     if (status === "denied") phase = "denied";
+    else if (this.ctx.session.absent) phase = "absent";
     else if (!session) phase = "waiting";
     else if (game !== "connected" && game !== "reconnecting") phase = `game:${game}`;
     this.host.hidden = !phase;
@@ -519,6 +542,7 @@ export class ConnectScreen {
     this.phase = key;
     if (phase.startsWith("game:") && this.profiles === null) this.ctx.session.sendFrame("get_profiles");
     const card = phase === "denied" ? this.pairing()
+      : phase === "absent" ? this.absent()
       : phase === "waiting" ? this.waiting("Reaching Vellum…")
         : /connecting|authenticating|launching/.test(phase) ? this.waiting(`Entering Elanthia${session.character ? ` as ${session.character}` : ""}…`)
           : this.login(session);
@@ -530,6 +554,13 @@ export class ConnectScreen {
     return h("div.connect-card", null, h("div.spinner"), h("h1", null, text));
   }
 
+  /** The page keeps retrying underneath, so it returns once they log in. */
+  absent() {
+    return h("div.connect-card", null, h("h1", null, "Not logged in"),
+      h("p", null, "This character isn't running on the host. Log in from the characters page."),
+      h("a.button.primary", { href: "characters" }, "All characters"));
+  }
+
   pairing() {
     const token = h("input", { type: "password", autocomplete: "off", "aria-label": "Pairing token", placeholder: "Pairing token" });
     return h("form.connect-card", {
@@ -538,7 +569,7 @@ export class ConnectScreen {
         if (token.value.trim()) this.ctx.session.replacePairingToken(token.value);
       },
     }, h("h1", null, "Pair this browser"),
-    h("p", null, "Open the link that Vellum printed when it started, or paste its token here."),
+    h("p", null, "Each browser needs the pairing token once. Open the link that Vellum printed when it started, or paste the token here."),
     token, h("button.button.primary", { type: "submit" }, "Pair"));
   }
 

@@ -47,6 +47,26 @@ test("WebUI pages come from the snapshot and later deltas", () => {
   session.close();
 });
 
+test("the relay's own replies reach the page", () => {
+  const sockets = [];
+  const session = new GameSession({
+    location: { href: "http://h/s/x/lumen/", hash: "" }, token: "old",
+    webSocketFactory: () => (sockets.push({ readyState: 1, send() {}, close() {} }), sockets.at(-1)),
+    setTimeout: () => 1, clearTimeout() {},
+  });
+  let current = "";
+  session.subscribe((event) => { if (event.connection) current = event.connection.status; });
+  const status = () => current;
+  session.connect();
+  sockets[0].onmessage({ data: '{"t":"relay_unavailable","seq":0,"d":{}}' });
+  sockets[0].onclose();
+  assert.deepEqual([session.absent, status()], [true, "reconnecting"]);
+  session.connect();
+  sockets[1].onmessage({ data: '{"t":"auth_failed","seq":0,"d":{}}' });
+  assert.deepEqual([session.absent, status()], [false, "denied"]);
+  session.close();
+});
+
 test("requests fail at once while offline", async () => {
   const session = new GameSession({
     location: { href: "http://h/lumen/", hash: "" }, token: "t", webSocketFactory: () => ({}),
