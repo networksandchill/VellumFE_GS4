@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-theme="sapphire">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a131a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Vellum">
+  <title>Characters · Vellum</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./app.css">
+  <link rel="stylesheet" href="./characters.css">
+</head>
+<body class="characters">
+  <div class="backdrop" aria-hidden="true"></div>
+  <header class="wall-bar">
+    <img src="./icon.svg" alt="" width="28" height="28">
+    <h1>Characters</h1>
+    <span id="note" role="status"></span>
+    <button id="options" class="icon-button" type="button" aria-label="Choose what the cards show" title="Choose what the cards show" aria-haspopup="menu"></button>
+  </header>
+  <main id="wall"></main>
+  <script src="../pairing-core.js"></script>
+  <script type="module" src="./characters.js"></script>
+</body>
+</html>

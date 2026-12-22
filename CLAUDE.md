@@ -140,6 +140,34 @@ or `gs <character>`) in a pseudo-terminal and streams raw bytes to xterm.js
 - `VELLUM_TUI_HOST=1` is set in sessions; `clipboard::copy` then emits OSC 52
   (the browser's clipboard), and `paste` defers to the browser.
 
+### Lumen (`/lumen/`, browser-first frontend)
+
+`src/frontend/web/assets/lumen/` is an HTML client on the same WebSocket
+protocol as Despana, with dockable panels on desktop and one tab strip on
+phones. Plain ESM, no build step. New files must be listed in
+`src/frontend/web/server/lumen.rs` (a test checks imports against the list).
+
+- `layout-model.js` is pure; `workspace.js` renders it. Panels are created
+  once and re-parented, so never rebuild one to move it.
+- `session.js`, `interactions.js`, `macros.js`, `map.js` and
+  `inventory-tree.js` are imported from `../despana/`: change them once.
+- Settings live on the host, shared by every browser: `global/lumen.json`
+  (`appearance`, `desktop`, `mobile`, `wall`) and `profiles/<name>/lumen.json`
+  (`layout`, `phone.tabs`, `phone.buttons`). `config.js` sends JSON merge
+  patches (`lumen_config_put`); the server announces changes to pages that
+  sent `lumen_config_get`. localStorage is only a first-paint copy. A setting
+  that differs by device goes in both `desktop` and `mobile` in `prefs.js`.
+- `device.js` decides phone or desktop (`?device=mobile` forces it). Phones get
+  story, vitals, command line, drawers and floating quick buttons (`quick.js`);
+  customization belongs on the desktop's Settings > Phone page.
+- `characters.html/js` at `/lumen/characters` is the character wall;
+  `tui-host` serves it too, and `/phone` redirects there.
+- `VELLUM_LUMEN_DEV=<assets dir>` serves the files from disk.
+- Injury dolls: `/dolls.json` and `/dolls/<file>` (`server/lumen_dolls.rs`, token
+  required) serve the image pool; `dolls.js` picks one by class unless the
+  character's `doll` setting says otherwise; `figure.js` draws it.
+- Test with `tools/lumen/gs-lumen` (own binary, data dir, Lich and port).
+
 ### Key Architectural Rules
 
 `tests/architecture.rs` enforces these mechanically — run `cargo test --test architecture` after structural changes:

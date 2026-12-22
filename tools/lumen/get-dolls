@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Install injury-doll pictures from https://github.com/Nisugi/studio_assets.
+
+    get-dolls                 the class and race styles Lumen matches by itself
+    get-dolls amber jade      other styles by name
+    get-dolls --all           everything (about 73 MB)
+    get-dolls --list          what there is
+
+They go to <data dir>/global/images/dolls, where <data dir> is LUMEN_DATA or
+~/.vellum-fe-lumen. Pictures already there are left alone. The packs state no
+licence, so keep them out of this repository.
+"""
+import hashlib, io, os, pathlib, sys, tomllib, urllib.request, zipfile
+from concurrent.futures import ThreadPoolExecutor
+
+INDEX = "https://raw.githubusercontent.com/Nisugi/studio_assets/main/packs.toml"
+RELEASES = "https://github.com/Nisugi/studio_assets/releases/download/"
+MATCHED = """stealth clerics_gold_and_marble empaths_rosewood rangers_oak rogues_black_leather
+sorcerers_obsidian warriors_steel mahogany_and_gold bamboo gilded_white moonstone
+dwarven_granite elven_silver giantkin_timber krolvin_ship_wood""".split()
+POOL = pathlib.Path(os.environ.get("LUMEN_DATA") or pathlib.Path.home() / ".vellum-fe-lumen") / "global/images/dolls"
+
+
+def fetch(url):
+    with urllib.request.urlopen(url, timeout=60) as reply:
+        return reply.read()
+
+
+def install(pack):
+    if not pack["url"].startswith(RELEASES):
+        return f"{pack['id']}: unexpected address, skipped"
+    data = fetch(pack["url"])
+    if hashlib.sha256(data).hexdigest() != pack["sha256"]:
+        return f"{pack['id']}: checksum does not match, skipped"
+    added = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for name in archive.namelist():
+            path = pathlib.PurePosixPath(name)
+            if path.parent.as_posix() != "global/images/dolls" or path.suffix != ".png":
+                continue
+            target = POOL / path.name
+            if not target.exists():
+                target.write_bytes(archive.read(name))
+                added += 1
+    return f"{pack['id'].removeprefix('doll_')}: {added} added"
+
+
+def main():
+    packs = {p["id"].removeprefix("doll_"): p for p in tomllib.loads(fetch(INDEX).decode())["pack"] if p["kind"] == "dolls"}
+    args = sys.argv[1:]
+    if "--list" in args:
+        print("\n".join(sorted(packs)))
+        return
+    if "-h" in args or "--help" in args:
+        print(__doc__)
+        return
+    names = sorted(packs) if "--all" in args else args or MATCHED
+    unknown = [name for name in names if name not in packs]
+    if unknown:
+        sys.exit(f"No such doll: {', '.join(unknown)} (see --list)")
+    POOL.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(4) as pool:
+        for line in pool.map(install, (packs[name] for name in names)):
+            print(line)
+    print(f"In {POOL}")
+
+
+main()

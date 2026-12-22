@@ -85,6 +85,15 @@ impl Config {
         Ok(Self::config_dir()?.join("profiles").join(profile_name))
     }
 
+    /// Lumen's shared browser settings: everyone's, or one character's.
+    pub(crate) fn lumen_path(character: Option<&str>) -> Result<PathBuf> {
+        Ok(match character {
+            Some(name) => Self::profile_dir(Some(name))?,
+            None => Self::global_dir()?,
+        }
+        .join("lumen.json"))
+    }
+
     /// Get the base vellum-fe directory (~/.vellum-fe/)
     /// Can be overridden with VELLUM_FE_DIR environment variable
     pub(super) fn config_dir() -> Result<PathBuf> {

@@ -1,52 +1,14 @@
-//! The phone home screen: `/phone`.
+//! The host's character list, for the characters page.
 //!
-//! The phone client's "characters at a glance" wall, served by the host as
-//! the landing page of an installable app of its own (`phone.webmanifest`,
-//! start URL `/phone`). Its `/sessions` list is the session registry plus
-//! the host's configured characters that aren't logged in, which the wall
-//! shows as cards that start them.
-
-use std::sync::OnceLock;
+//! The page is Lumen's (`/lumen/characters`; `/phone` leads there), served by
+//! the host as the landing page of the installable phone app. Its `/sessions`
+//! list is the session registry plus the host's configured characters that
+//! aren't logged in, which the page shows as cards that start them.
 
 use serde::Serialize;
 
 use super::config::HostConfig;
 use crate::core::session_registry::{self, SessionEntry};
-
-/// The wall page, with the app-install tags the phone client's own copy
-/// (served at `/characters` by each character) doesn't carry.
-pub fn page() -> &'static str {
-    static PAGE: OnceLock<String> = OnceLock::new();
-    PAGE.get_or_init(|| {
-        include_str!("../frontend/web/assets/characters.html").replacen(
-            "</head>",
-            concat!(
-                "  <link rel=\"manifest\" href=\"phone.webmanifest\">\n",
-                "  <link rel=\"apple-touch-icon\" href=\"icon.svg\">\n",
-                "  <meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n",
-                "  <meta name=\"apple-mobile-web-app-title\" content=\"Vellum\">\n",
-                "</head>",
-            ),
-            1,
-        )
-    })
-}
-
-pub const MANIFEST: &str = r##"{
-  "name": "VellumFE characters",
-  "short_name": "Vellum",
-  "description": "Your GemStone IV characters at a glance; tap one to play.",
-  "start_url": "phone",
-  "scope": "./",
-  "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#111318",
-  "theme_color": "#111318",
-  "icons": [
-    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
-  ]
-}
-"##;
 
 /// One `/sessions` row: a registry entry as the phone client's own server
 /// lists it, or a configured character that isn't running.
@@ -147,12 +109,5 @@ mod tests {
             serde_json::json!({"character": "Irim", "session": "Irim", "offline": true})
         );
         assert_eq!(rows.as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn the_page_is_installable() {
-        assert!(page().contains(r#"<link rel="manifest" href="phone.webmanifest">"#));
-        let m: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
-        assert_eq!(m["start_url"], "phone");
     }
 }

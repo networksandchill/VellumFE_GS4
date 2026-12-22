@@ -76,6 +76,7 @@ impl Default for LaunchFrontend {
 #[serde(rename_all = "lowercase")]
 pub enum LaunchWebClient {
     Despana,
+    Lumen,
 }
 
 impl LaunchWebClient {
@@ -83,6 +84,7 @@ impl LaunchWebClient {
     pub const fn route(self) -> &'static str {
         match self {
             Self::Despana => "despana",
+            Self::Lumen => "lumen/",
         }
     }
 
@@ -90,6 +92,7 @@ impl LaunchWebClient {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Despana => "Vellum Despana",
+            Self::Lumen => "Vellum Lumen",
         }
     }
 }
@@ -536,6 +539,7 @@ mod tests {
     fn built_in_web_client_has_stable_identity_metadata() {
         assert_eq!(LaunchWebClient::Despana.route(), "despana");
         assert_eq!(LaunchWebClient::Despana.label(), "Vellum Despana");
+        assert_eq!(LaunchWebClient::Lumen.route(), "lumen/");
     }
 
     #[test]

@@ -376,10 +376,17 @@ fn is_local_host(host: &str) -> bool {
 /// names. `None` means Lich is gone from both.
 ///
 /// The probe connection is dropped immediately; it briefly occupies Lich's
-/// single frontend slot, so callers give it a moment before attaching.
+/// single frontend slot, so a success returns only after [`LICH_RELISTEN`].
 pub async fn probe_lich_port(host: &str, port: u16, character: Option<&str>) -> Option<u16> {
     probe_lich_port_in(&std::env::temp_dir(), host, port, character).await
 }
+
+/// Pause after a successful port probe, before the real connection.
+///
+/// Lich's detachable listener serves one client at a time: it closes when a
+/// client connects and reopens about 0.1s after that client leaves. A probe is
+/// a client too, so a connection made right behind it is reset.
+pub(crate) const LICH_RELISTEN: std::time::Duration = std::time::Duration::from_millis(600);
 
 /// [`probe_lich_port`] against an explicit temp directory (see
 /// [`session_port_in`]).
@@ -390,6 +397,7 @@ async fn probe_lich_port_in(
     character: Option<&str>,
 ) -> Option<u16> {
     if TcpStream::connect((host, port)).await.is_ok() {
+        tokio::time::sleep(LICH_RELISTEN).await;
         return Some(port);
     }
     if !is_local_host(host) {
@@ -400,6 +408,7 @@ async fn probe_lich_port_in(
         return None;
     }
     TcpStream::connect((host, moved)).await.ok()?;
+    tokio::time::sleep(LICH_RELISTEN).await;
     Some(moved)
 }
 

@@ -158,7 +158,7 @@ fn authorized(headers: &HeaderMap, state: &WebState) -> bool {
         .is_some_and(|token| token_matches(token, &state.auth_token))
 }
 
-fn active_character(state: &WebState) -> Option<String> {
+pub(super) fn active_character(state: &WebState) -> Option<String> {
     let snapshot = state.handles.state_rx.borrow();
     snapshot
         .character
@@ -474,6 +474,7 @@ mod tests {
             auth_token: "test-token".to_string(),
             auth_failures: std::sync::Mutex::new(Vec::new()),
             workspace_write_lock: tokio::sync::Mutex::new(()),
+            lumen_tx: tokio::sync::broadcast::channel(1).0,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, "Bearer test-token".parse().unwrap());
@@ -524,6 +525,7 @@ mod tests {
             auth_token: "test-token".to_string(),
             auth_failures: std::sync::Mutex::new(Vec::new()),
             workspace_write_lock: tokio::sync::Mutex::new(()),
+            lumen_tx: tokio::sync::broadcast::channel(1).0,
         });
         let mut headers = HeaderMap::new();
         headers.insert(header::AUTHORIZATION, "Bearer test-token".parse().unwrap());
@@ -584,6 +586,7 @@ mod tests {
                 auth_token: "test-token".to_string(),
                 auth_failures: std::sync::Mutex::new(Vec::new()),
                 workspace_write_lock: tokio::sync::Mutex::new(()),
+                lumen_tx: tokio::sync::broadcast::channel(1).0,
             })
         };
         let high_state = make_state();

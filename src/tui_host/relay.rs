@@ -60,8 +60,17 @@ pub fn endpoint_on_port(port: u16) -> Option<WebEndpoint> {
 /// shell (pages, scripts, styles, icon) and `/health`. The relay lets these
 /// through token-less because the page loads them by plain `<script src>`.
 pub fn is_public_path(path: &str) -> bool {
+    let path = path.trim_start_matches('/');
+    // Lumen's page and the Despana modules it shares are static files; the
+    // one private Despana path is its saved workspace.
+    if path.contains("..") {
+        return false;
+    }
+    if path.starts_with("lumen/") || (path.starts_with("despana/") && path.ends_with(".js")) {
+        return true;
+    }
     matches!(
-        path.trim_start_matches('/'),
+        path,
         "" | "play"
             | "characters"
             | "creatures"
@@ -314,6 +323,10 @@ mod tests {
             "pairing-core.js",
             "health",
             "characters",
+            "lumen/",
+            "lumen/app.js",
+            "lumen/fonts/alegreya-var.woff2",
+            "despana/session.js",
         ] {
             assert!(is_public_path(p), "{p}");
         }
@@ -321,9 +334,14 @@ mod tests {
             "sessions",
             "status",
             "doll.json",
+            "dolls.json",
+            "dolls/stealth_male.png",
             "ws",
             "play/../sessions",
             "x/app.js",
+            "lumen/../sessions",
+            "despana/../doll.js",
+            "despana/workspace",
         ] {
             assert!(!is_public_path(p), "{p}");
         }

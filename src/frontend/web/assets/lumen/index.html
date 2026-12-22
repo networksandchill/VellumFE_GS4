@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" data-theme="sapphire" data-mode="wide">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#0a131a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Vellum">
+  <title>Vellum</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="preload" href="./fonts/alegreya-sans-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../webui.css">
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+  <div class="backdrop" aria-hidden="true"></div>
+  <div id="app">
+    <header id="topbar">
+      <button id="menu-button" class="icon-button" type="button" aria-label="Menu" aria-haspopup="menu">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+      </button>
+      <img class="mark" src="./icon.svg" alt="" width="26" height="26">
+      <strong id="who">Vellum</strong>
+      <span id="link" data-state="wait" role="status"><i></i><span></span></span>
+      <nav id="menubar" aria-label="Main menu"></nav>
+      <button id="place" type="button" title="Show the room"></button>
+      <button id="palette-button" type="button" title="Search everything">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m15.5 15.5 4.5 4.5"/></svg>
+        <span>Search</span><kbd>⌘K</kbd>
+      </button>
+      <button id="left-button" class="icon-button" type="button" aria-label="Left side panels" title="Left side panels">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4Zm6 0v14"/></svg>
+      </button>
+      <button id="right-button" class="icon-button" type="button" aria-label="Right side panels" title="Right side panels">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4Zm10 0v14"/></svg>
+      </button>
+    </header>
+
+    <main id="workspace">
+      <div class="zone" data-zone="left"></div>
+      <div class="splitter" data-splits="left"></div>
+      <div class="middle">
+        <div class="zone" data-zone="top"></div>
+        <div class="splitter" data-splits="top"></div>
+        <div class="zone" data-zone="center"></div>
+        <footer id="console">
+          <div id="compass" role="group" aria-label="Compass"></div>
+          <div class="console-main">
+            <nav id="rail" aria-label="Actions"></nav>
+            <div class="status-row">
+              <div id="held"></div>
+              <div id="conditions" role="status"></div>
+            </div>
+            <div id="vitals"></div>
+            <form id="command-form" autocomplete="off">
+              <div id="roundtime"><span id="roundtime-text"></span></div>
+              <input id="command" type="text" aria-label="Command" placeholder="Enter a command" autocomplete="off"
+                     autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
+              <button id="compass-button" class="icon-button" type="button" aria-label="Compass" aria-pressed="false">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m15.5 8.5-2 5-5 2 2-5Z"/></svg>
+              </button>
+              <button id="send" class="icon-button" type="submit" aria-label="Send">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13m-5.5-6 6 6-6 6"/></svg>
+              </button>
+            </form>
+          </div>
+        </footer>
+      </div>
+      <div class="splitter" data-splits="right"></div>
+      <div class="zone" data-zone="right"></div>
+      <div class="scrim" hidden></div>
+    </main>
+  </div>
+  <div id="connect" hidden></div>
+  <div id="toasts" popover="manual" aria-live="polite"></div>
+  <script src="../webui-core.js"></script>
+  <script src="../webui-render.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

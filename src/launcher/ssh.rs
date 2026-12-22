@@ -582,10 +582,15 @@ pub fn split_command(line: &str) -> (String, Vec<String>) {
 /// Used before launching so we attach to a running Lich instead of starting a
 /// duplicate, and after launching to confirm Lich actually came up.
 pub async fn probe_port(host: &str, port: u16, timeout: Duration) -> bool {
-    matches!(
+    let open = matches!(
         tokio::time::timeout(timeout, TcpStream::connect((host, port))).await,
         Ok(Ok(_))
-    )
+    );
+    if open {
+        // The caller attaches next; let Lich reopen its listener first.
+        tokio::time::sleep(crate::network::LICH_RELISTEN).await;
+    }
+    open
 }
 
 /// Poll `host:port` every `interval` until it accepts a connection or
@@ -773,5 +778,36 @@ mod tests {
         let (prog, args) = split_command("   ");
         assert_eq!(prog, "");
         assert!(args.is_empty());
+    }
+
+    /// Lich closes its listener while a client is attached. A connection made
+    /// as soon as the probe returns must reach the reopened listener.
+    #[tokio::test]
+    async fn attaching_right_after_a_probe_reaches_a_one_client_listener() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = first.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut listener = first;
+            loop {
+                let (mut client, _) = listener.accept().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                drop(listener);
+                let _ = client.write_all(b"hi").await;
+                let mut buf = [0u8; 8];
+                while matches!(client.read(&mut buf).await, Ok(n) if n > 0) {}
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+            }
+        });
+
+        assert!(probe_port("127.0.0.1", port, Duration::from_secs(1)).await);
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut got = [0u8; 2];
+        stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"hi");
     }
 }

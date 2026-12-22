@@ -218,8 +218,13 @@ fn router(state: Shared) -> Router {
         .route("/manifest.webmanifest", get(manifest))
         .route("/sw.js", get(service_worker))
         .route("/icon.svg", get(icon))
-        .route("/phone", get(phone_html))
-        .route("/phone.webmanifest", get(phone_manifest))
+        .route("/phone", get(to_characters))
+        .route("/lumen/", get(to_characters))
+        .route(
+            "/lumen/characters",
+            get(|| crate::frontend::web::server::lumen::serve("characters.html")),
+        )
+        .route("/lumen/{*name}", get(lumen_asset))
         .route("/pairing-core.js", get(pairing_core))
         .route("/sessions", get(phone_sessions))
         .route("/health", get(|| async { "ok" }))
@@ -274,12 +279,13 @@ async fn icon() -> Response {
     )
 }
 
-async fn phone_html() -> Response {
-    ([NO_CACHE], Html(phone::page())).into_response()
+/// The browser carries the `#token` fragment across the redirect.
+async fn to_characters() -> Response {
+    axum::response::Redirect::temporary("/lumen/characters").into_response()
 }
 
-async fn phone_manifest() -> Response {
-    static_response("application/manifest+json", phone::MANIFEST.as_bytes())
+async fn lumen_asset(Path(name): Path<String>) -> Response {
+    crate::frontend::web::server::lumen::serve(&name).await
 }
 
 async fn pairing_core() -> Response {
@@ -408,7 +414,7 @@ async fn start_session(
     }
 }
 
-/// The phone wall's character list (`/phone`). Answers like a character's
+/// The characters page's list. Answers like a character's
 /// own `/sessions`: 403 `{"error":"forbidden"}` on a bad token.
 async fn phone_sessions(State(state): State<Shared>, RawQuery(query): RawQuery) -> Response {
     if !authorized(&state, &HeaderMap::new(), query.as_deref()) {
@@ -839,8 +845,8 @@ async fn relay_get(
 ) -> Response {
     // A character's own session list and wall give way to the host's, which
     // also offers the characters that aren't logged in.
-    if matches!(rest.as_str(), "" | "characters") {
-        return axum::response::Redirect::to("/phone").into_response();
+    if matches!(rest.as_str(), "" | "characters" | "lumen/characters") {
+        return to_characters().await;
     }
     // A relayed GET carries the host token, swapped for the upstream one;
     // only the phone client's public shell (which its server serves to

@@ -640,6 +640,28 @@ pub fn mask_account(account: &str) -> String {
     )
 }
 
+/// Lumen's shared browser settings: the reply to a get or put, and the
+/// announcement of another page's change (no `request_id`).
+pub fn lumen_config(
+    request_id: Option<u64>,
+    global: serde_json::Value,
+    character_name: Option<String>,
+    character: Option<serde_json::Value>,
+    error: Option<String>,
+) -> String {
+    encode(
+        "lumen_config",
+        0,
+        serde_json::json!({
+            "request_id": request_id,
+            "global": global,
+            "character_name": character_name,
+            "character": character,
+            "error": error,
+        }),
+    )
+}
+
 /// Macro definitions; sent on connect and after `.reloadmacros`.
 pub fn macros(m: &RemoteMacros, seq: u64) -> String {
     encode("macros", seq, m)
@@ -823,6 +845,14 @@ pub enum ClientMessage {
     Disconnect,
     /// Request the saved-profile list (direct `profiles` reply).
     GetProfiles,
+    LumenConfigGet {
+        request_id: u64,
+    },
+    LumenConfigPut {
+        request_id: u64,
+        global: bool,
+        patch: serde_json::Value,
+    },
     /// Delete a saved profile (and its stored password if unshared).
     DeleteProfile { name: String },
     /// Read the SSH-launcher settings (user/host/port/OS + key state).
@@ -1171,6 +1201,18 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
         }
         "disconnect" => Some(ClientMessage::Disconnect),
         "get_profiles" => Some(ClientMessage::GetProfiles),
+        "lumen_config_get" => Some(ClientMessage::LumenConfigGet {
+            request_id: msg.d.get("request_id")?.as_u64()?,
+        }),
+        "lumen_config_put" => Some(ClientMessage::LumenConfigPut {
+            request_id: msg.d.get("request_id")?.as_u64()?,
+            global: match msg.d.get("scope")?.as_str()? {
+                "global" => true,
+                "character" => false,
+                _ => return None,
+            },
+            patch: msg.d.get("patch")?.clone(),
+        }),
         "launcher_ssh_get" => {
             let request_id = msg.d.get("request_id")?.as_u64()?;
             Some(ClientMessage::LauncherSshGet { request_id })

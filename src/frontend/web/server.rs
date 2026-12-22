@@ -29,6 +29,9 @@ use crate::data::remote_buffer::RemoteLine;
 use super::protocol::{self, ClientMessage, SnapshotMode};
 
 mod despana;
+pub(crate) mod lumen;
+mod lumen_config;
+mod lumen_dolls;
 
 /// Scrollback lines per stream included in a connect-time snapshot.
 const SNAPSHOT_LINES_PER_STREAM: usize = 300;
@@ -52,6 +55,8 @@ struct WebState {
     /// Preserve request order across tabs/reloads so an older workspace write
     /// cannot finish after a newer one.
     workspace_write_lock: tokio::sync::Mutex<()>,
+    /// Changed Lumen settings, ready to send to the pages that asked for them.
+    lumen_tx: broadcast::Sender<String>,
 }
 
 /// After this many failures inside AUTH_WINDOW, reject connections until
@@ -252,6 +257,7 @@ pub async fn serve_listener(
         auth_token,
         auth_failures: std::sync::Mutex::new(Vec::new()),
         workspace_write_lock: tokio::sync::Mutex::new(()),
+        lumen_tx: broadcast::channel(16).0,
     });
     let router = if status_only {
         Router::new()
@@ -299,6 +305,8 @@ fn full_router(state: Arc<WebState>) -> Router {
         .route("/doll/image", get(doll_image))
         .route("/ws", get(ws_upgrade))
         .merge(despana::router())
+        .merge(lumen::router())
+        .merge(lumen_dolls::router())
         .with_state(state)
 }
 
@@ -1720,6 +1728,24 @@ async fn handle_client_message(
             .is_ok(),
         // Profile list/delete touch only launcher.toml via the config
         // layer — answered here without a round-trip through the app loop.
+        ClientMessage::LumenConfigGet { request_id } => {
+            let reply = lumen_config::message(state, Some(request_id), None);
+            socket.send(Message::Text(reply.into())).await.is_ok()
+        }
+        ClientMessage::LumenConfigPut {
+            request_id,
+            global,
+            patch,
+        } => {
+            let scope = if global {
+                lumen_config::Scope::Global
+            } else {
+                lumen_config::Scope::Character
+            };
+            let error = lumen_config::put(state, scope, patch).err();
+            let reply = lumen_config::message(state, Some(request_id), error);
+            socket.send(Message::Text(reply.into())).await.is_ok()
+        }
         ClientMessage::GetProfiles => {
             let reply = profiles_reply(state);
             socket.send(Message::Text(reply.into())).await.is_ok()
@@ -1944,8 +1970,22 @@ async fn handle_client(mut socket: WebSocket, state: Arc<WebState>) {
         }
     }
 
+    // Only pages that asked for Lumen's settings hear about changes to them.
+    let mut lumen_rx = state.lumen_tx.subscribe();
+    let mut uses_lumen = false;
+
     loop {
         tokio::select! {
+            changed = lumen_rx.recv(), if uses_lumen => match changed {
+                Ok(msg) => {
+                    if socket.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                }
+                // Each announcement is complete, so missing some is harmless.
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => break,
+            },
             delta = delta_rx.recv() => match delta {
                 Ok(d) => {
                     // Menus and config/highlight replies are addressed:
@@ -2018,6 +2058,7 @@ async fn handle_client(mut socket: WebSocket, state: Arc<WebState>) {
                     match protocol::parse_client_message(&text) {
                         Some(msg) => {
                             tracing::debug!("web rx [{client_id}]: {preview}");
+                            uses_lumen |= matches!(msg, ClientMessage::LumenConfigGet { .. });
                             if !handle_client_message(
                                 &mut socket,
                                 &state,

@@ -1,0 +1,417 @@
+/**
+ * Every window Lumen can show. A panel is
+ * { id, title, icon, slices, create(ctx) -> { el, update(view), tick?(), shown?(), extra? } };
+ * `slices` names the session state it draws, so nothing else redraws it.
+ */
+import { projectInventoryItems } from "../despana/inventory-tree.js";
+import { isCommandMacro } from "../despana/macros.js";
+import { h, icon, iconButton, emptyNote, renderIfChanged } from "./dom.js";
+import { bodyFigure, paintFigure } from "./figure.js";
+import { actionIcon } from "./icons.js";
+import { MapView } from "./map-view.js";
+import { openMenu } from "./menus.js";
+import { quickChecklist } from "./quick.js";
+import { StreamView, lineNode } from "./story.js";
+
+const STREAM_ICONS = {
+  main: "scroll", thoughts: "thought", speech: "speech", talk: "speech", whisper: "speech",
+  announcements: "star", death: "skull", logons: "door", loot: "coins", combat: "sword",
+  bounty: "target", society: "people", familiar: "eye", worldEvents: "spark",
+};
+
+export const STANCES = ["offensive", "advance", "forward", "neutral", "guarded", "defensive"];
+
+const EXIT_NAMES = {
+  n: "north", ne: "northeast", e: "east", se: "southeast", s: "south", sw: "southwest",
+  w: "west", nw: "northwest", up: "up", down: "down", out: "out",
+};
+
+export function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const [hours, minutes, rest] = [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60];
+  if (hours) return `${hours}:${String(minutes).padStart(2, "0")}h`;
+  return `${minutes}:${String(rest).padStart(2, "0")}`;
+}
+
+function meter(label, percent, text, tone = "") {
+  return h("div.meter", { class: tone, style: { "--fill": `${Math.max(0, Math.min(100, percent))}%` } },
+    h("span", null, label), h("b", null, text));
+}
+
+function entityLink(entity) {
+  const node = h("span.link", { role: "link", tabindex: "0" }, entity.label || entity.noun);
+  node._link = { exist_id: entity.id, noun: entity.noun, text: entity.label || entity.noun, coord: null };
+  return node;
+}
+
+// ---- Character -------------------------------------------------------------
+
+const character = {
+  id: "character", title: "Character", icon: "person",
+  slices: ["hands", "preparedSpell", "charInfo", "character", "session"],
+  create() {
+    const el = h("div.pad.character");
+    return {
+      el,
+      update(view) {
+        const info = view.charInfo;
+        renderIfChanged(el, [view.hands, view.preparedSpell, info, view.character], () => {
+          const held = (item) => (item && item !== "Empty" ? h("b", null, item) : h("i", null, "empty"));
+          const spell = view.preparedSpell && view.preparedSpell !== "None" ? view.preparedSpell : null;
+          const { mind, encumbrance, fieldExp } = info.gauges;
+          const facts = info.experience.map((line) => /^([^:]+):\s*(.+)$/.exec(line)).filter(Boolean)
+            .filter(([, key]) => !/^(mind|level|field)/i.test(key));
+          return [
+            h("div.identity", null,
+              h("strong", null, view.character || "—"),
+              h("span", null, [info.profession, info.level && `Level ${info.level}`].filter(Boolean).join(" · "))),
+            h("dl.hands", null,
+              h("dt", null, icon("hand"), "Right"), h("dd", null, held(view.hands.right)),
+              h("dt.flip", null, icon("hand"), "Left"), h("dd", null, held(view.hands.left)),
+              h("dt", null, icon("spark"), "Spell"), h("dd", null, spell ? h("b.spell", null, spell) : h("i", null, "none"))),
+            mind ? meter("Mind", mind.value, mind.text || `${mind.value}%`, mind.value >= 90 ? "warn" : "mind") : null,
+            fieldExp ? meter("Field exp", (fieldExp.value / fieldExp.max) * 100,
+              `${fieldExp.value.toLocaleString()} / ${fieldExp.max.toLocaleString()}`, "gold") : null,
+            encumbrance ? meter("Load", encumbrance.value, encumbrance.text || `${encumbrance.value}%`,
+              encumbrance.value >= 50 ? "warn" : "") : null,
+            facts.length ? h("dl.facts", null, facts.map(([, key, value]) => [
+              h("dt", null, key), h("dd", null, value.replace(/ until next level$/, " exp")),
+            ])) : null,
+          ].filter(Boolean);
+        });
+      },
+    };
+  },
+};
+
+// ---- Effects ---------------------------------------------------------------
+
+const EFFECT_TITLES = { ActiveSpells: "Spells", Buffs: "Buffs", Debuffs: "Debuffs", Cooldowns: "Cooldowns" };
+
+const effects = {
+  id: "effects", title: "Effects", icon: "hourglass", slices: ["effects"],
+  create(ctx) {
+    const el = h("div.pad.effects");
+    let timed = [];
+    const tick = () => {
+      for (const { node, expiresAt } of timed) {
+        const left = expiresAt - ctx.serverNow();
+        node.textContent = clock(left);
+        node.closest(".effect").classList.toggle("ending", left < 30);
+      }
+    };
+    return {
+      el, tick,
+      update(view) {
+        timed = [];
+        const seen = new Set();
+        const sections = view.effects.map(({ category, effects: list }) => {
+          const rows = list.filter((effect) => {
+            const fresh = !seen.has(effect.text);
+            seen.add(effect.text);
+            return fresh;
+          }).map((effect) => {
+            const time = h("time", null, effect.time);
+            if (effect.expiresAt) timed.push({ node: time, expiresAt: effect.expiresAt });
+            return h("div.effect", { style: { "--fill": `${Math.min(100, effect.value)}%`, "--tone": effect.barColor } },
+              h("span", null, effect.text || effect.id), time);
+          });
+          return rows.length ? h("section", { dataset: { kind: category } },
+            h("h3", null, EFFECT_TITLES[category] || category), rows) : null;
+        }).filter(Boolean);
+        el.replaceChildren(...(sections.length ? sections : [emptyNote("No spells or effects")]));
+        tick();
+      },
+    };
+  },
+};
+
+// ---- Injuries --------------------------------------------------------------
+
+const OFF_BODY = { back: "Back", nsys: "Nerves" };
+
+const partName = (part) => (OFF_BODY[part] || part.replace(/([A-Z])/g, " $1")).toLowerCase();
+
+const injuries = {
+  id: "injuries", title: "Injuries", icon: "bandage", slices: ["injuries", "charInfo"],
+  create(ctx) {
+    const figure = bodyFigure();
+    const list = h("ul.wounds");
+    return {
+      el: h("div.pad.injuries", null, figure, list,
+        ctx.device === "mobile" ? null : iconButton("gear", "Choose the doll", () => ctx.openDialog("doll"), { class: "doll-gear" })),
+      update(view) {
+        paintFigure(figure, view.injuries, ctx.dolls.current());
+        const entries = Object.entries(view.injuries)
+          .sort(([, a], [, b]) => (b > 3 ? b - 3 : b + 3) - (a > 3 ? a - 3 : a + 3));
+        list.replaceChildren(...(entries.length ? entries.map(([part, level]) => h("li", { dataset: { level } },
+          h("span", null, partName(part)),
+          h("b", null, `${level > 3 ? "scar" : "wound"} ${level > 3 ? level - 3 : level}`)))
+          : [h("li.fine", null, "Unhurt")]));
+      },
+    };
+  },
+};
+
+// ---- Room and foes -----------------------------------------------------------
+
+const room = {
+  id: "room", title: "Room", icon: "door", slices: ["room", "entities"],
+  create(ctx) {
+    const el = h("div.pad.room");
+    return {
+      el,
+      update(view) {
+        renderIfChanged(el, [view.room, view.entities, ctx.prefs.surface], () => {
+          const { creatures, players, objects } = view.entities;
+          const group = (label, className, entries) => (entries.length ? h("p.also", { class: className },
+            h("span.tag", null, label), entries.map((entry, i) => [i ? ", " : "", entityLink(entry)])) : null);
+          return [
+            view.room.name ? h("h2", null, view.room.name) : emptyNote("No room yet"),
+            h("div.prose", null, view.room.description.map((line) => lineNode(line, ctx, { focusable: true }))),
+            group("Creatures", "creatures", creatures),
+            group("Players", "players", players),
+            group("Here", "", objects),
+            view.room.exits.length ? h("div.exits", null, view.room.exits.map((exit) => h("button.chip", {
+              onclick: () => ctx.send(exit),
+            }, EXIT_NAMES[exit] || exit))) : null,
+          ].filter(Boolean);
+        });
+      },
+    };
+  },
+};
+
+const foes = {
+  id: "foes", title: "Foes", icon: "sword", slices: ["targets"],
+  badge: (view) => view.targets.length,
+  create(ctx) {
+    const el = h("div.pad.foes");
+    return {
+      el,
+      update(view) {
+        renderIfChanged(el, view.targets, () => (view.targets.length ? view.targets.map((target) => {
+          const name = entityLink({ id: target.id, noun: target.noun || target.name, label: target.name });
+          return h("div.foe", { class: target.current ? "current" : null },
+            name,
+            target.status ? h("span.chip.status", null, target.status) : null,
+            iconButton("target", `Target ${target.name}`, () => ctx.send(`target #${target.id}`)),
+            iconButton("sword", `Attack ${target.name}`, () => ctx.send(`attack #${target.id}`)));
+        }) : emptyNote("No foes.")));
+      },
+    };
+  },
+};
+
+// ---- Actions: stance and macro tiles ----------------------------------------
+
+export function runMacro(button, ctx, anchor) {
+  const type = (command) => {
+    const send = /\r$/.test(command || "");
+    ctx.insert((command || "").replace(/\r$/, ""), send);
+  };
+  if (button.options?.length) {
+    openMenu(anchor, button.options.map((option) => ({
+      label: option.label,
+      icon: actionIcon(option.label, option.command),
+      run: () => {
+        if (option.insert) type(option.command);
+        else if (!option.confirm || confirm(`Run “${option.label}”?`)) ctx.dispatch({ kind: "macro", id: option.id, label: option.label });
+      },
+    })), { title: button.label });
+  } else if (button.client) {
+    ctx.clientAction(button.client);
+  } else if (button.insert) {
+    type(button.command);
+  } else if (isCommandMacro(button)) {
+    const entry = ctx.macros.entries.find((candidate) => candidate.button.id === button.id);
+    if (entry) ctx.macros.activate(entry);
+  }
+}
+
+export function macroGroups(view) {
+  const groups = (view.macros?.groups || []).map(({ name, buttons }) => ({ name, buttons: buttons || [] }));
+  const floating = view.macros?.floating || [];
+  if (floating.length) groups.push({ name: "Floating", buttons: floating });
+  return groups;
+}
+
+function currentGroup(view, ctx) {
+  const groups = macroGroups(view);
+  return { groups, group: groups.find(({ name }) => name === ctx.prefs.get("macroGroup")) || groups[0] || null };
+}
+
+export function pickGroup(anchor, ctx) {
+  const { groups, group } = currentGroup(ctx.view(), ctx);
+  openMenu(anchor, [
+    ...groups.map(({ name }) => ({
+      label: name, checked: name === group?.name, run: () => ctx.prefs.set({ macroGroup: name }),
+    })),
+    ...(ctx.device === "mobile" ? [] : [
+      { separator: true },
+      { label: "Edit actions…", icon: "gear", run: () => ctx.openDialog("macros") },
+    ]),
+  ], { title: "Action set" });
+}
+
+const actions = {
+  id: "actions", title: "Actions", icon: "bolt", slices: ["macros", "charInfo"],
+  create(ctx) {
+    const stops = STANCES.map((name) => h("button", {
+      title: name, "aria-label": `Stance: ${name}`, onclick: () => ctx.send(`stance ${name}`),
+    }));
+    const stanceName = h("b");
+    const stance = h("div.stance", null,
+      h("div.stance-label", null, h("span", null, "Stance"), stanceName),
+      h("div.stance-track", null, stops));
+    const groupButton = h("button.pulldown", { onclick: () => pickGroup(groupButton, ctx) });
+    const tiles = h("div.tiles");
+    const edit = h("button.pulldown", { title: "Add or edit actions", onclick: () => ctx.openDialog("macros") }, icon("plus"), "Edit");
+    return {
+      el: h("div.pad.actions", null, stance, h("div.pulldowns", null, groupButton, ctx.device === "mobile" ? null : edit), tiles),
+      update(view) {
+        const value = view.charInfo.gauges.stance?.value;
+        const at = value === undefined ? -1 : Math.round((value / 100) * (STANCES.length - 1));
+        stanceName.textContent = at < 0 ? "unknown" : `${STANCES[at]} · ${value}%`;
+        stance.style.setProperty("--at", Math.max(0, at) / (STANCES.length - 1));
+        stops.forEach((stop, index) => stop.setAttribute("aria-pressed", String(index === at)));
+        const { group } = currentGroup(view, ctx);
+        renderIfChanged(tiles, [group, "tiles"], () => {
+          groupButton.replaceChildren(group?.name || "Actions", icon("chevron"));
+          return (group?.buttons || []).map((button) => {
+            const tile = h("button.tile", {
+              title: [button.command?.replace(/\r/g, " ⏎ "), button.hotkey].filter(Boolean).join("  ·  ") || button.label,
+              style: { "--tone": button.color },
+              onclick: () => runMacro(button, ctx, tile),
+            }, icon(actionIcon(button.label, button.command)), h("span", null, button.label),
+            button.hotkey ? h("kbd", null, button.hotkey) : null);
+            return tile;
+          });
+        });
+      },
+    };
+  },
+};
+
+// ---- Inventory, tasks, spells -------------------------------------------------
+
+const inventory = {
+  id: "inventory", title: "Inventory", icon: "bag", slices: ["inventory", "inventoryTree"],
+  create(ctx) {
+    const open = new Set();
+    const body = h("div.items");
+    const itemNode = (item) => {
+      const label = h("span.link", { role: "link", tabindex: "0" }, item.name);
+      label._link = item.linkData;
+      const state = item.locked ? "locked" : item.closed ? "closed" : null;
+      const row = [label, state ? h("small", null, state) : null];
+      if (!item.children.length) return h("div.item", null, row);
+      return h("details.item", {
+        open: open.has(item.id),
+        ontoggle: (event) => { if (event.target.open) open.add(item.id); else open.delete(item.id); },
+      }, h("summary", null, row, h("span.count", null, String(item.children.length))), item.children.map(itemNode));
+    };
+    return {
+      el: h("div.pad.inventory", null,
+        h("div.toolbar", null, h("button.chip", { onclick: () => ctx.send(".invsync") }, icon("refresh"), "Look inside")),
+        body),
+      update(view) {
+        const tree = projectInventoryItems({ inventoryTree: view.inventoryTree });
+        if (tree.available && tree.roots.length) {
+          body.replaceChildren(...tree.roots.map(itemNode));
+        } else {
+          body.replaceChildren(...(view.inventory.length
+            ? view.inventory.map((line) => lineNode(line, ctx, { focusable: true }))
+            : [emptyNote("Nothing carried yet")]));
+        }
+      },
+    };
+  },
+};
+
+const tasks = {
+  id: "tasks", title: "Tasks", icon: "target", slices: ["objectives", "charInfo"],
+  create(ctx) {
+    const el = h("div.pad.tasks");
+    return {
+      el,
+      update(view) {
+        renderIfChanged(el, [view.objectives, view.charInfo.bounty, view.charInfo.society], () => {
+          const card = (title, lines) => (lines.length ? h("article.card", null, h("h3", null, title), lines.map((line) => h("p", null, line))) : null);
+          return [
+            card("Bounty", view.charInfo.bounty),
+            card("Society", view.charInfo.society),
+            ...view.objectives.objectives.map((task) => h("article.card", null,
+              h("h3", null, task.name || task.kind),
+              h("small", null, [task.state, task.location, task.cadence].filter(Boolean).join(" · ")),
+              h("p", null, task.description),
+              h("div.row", null,
+                task.rewards.map((reward) => h("span.chip", null, `${reward.amount.toLocaleString()} ${reward.rewardType}`)),
+                task.actions.filter((action) => action.command).map((action) => h("button.chip.primary", {
+                  onclick: () => ctx.send(action.command),
+                }, action.actionType || "do"))))),
+          ].filter(Boolean);
+        }) && !el.childElementCount && el.append(emptyNote("No tasks"));
+      },
+    };
+  },
+};
+
+const spells = {
+  id: "spells", title: "Spells", icon: "book", slices: ["spellbook"],
+  create(ctx) {
+    const el = h("div.pad.spells");
+    return {
+      el,
+      update(view) {
+        el.replaceChildren(...(view.spellbook.length
+          ? view.spellbook.map((line) => lineNode(line, ctx, { focusable: true }))
+          : [emptyNote("No spells known")]));
+      },
+    };
+  },
+};
+
+const map = {
+  id: "map", title: "Map", icon: "map", slices: ["mapScene", "mapState"],
+  create(ctx) {
+    return new MapView(ctx);
+  },
+};
+
+/** The phone's left drawer: press an action, or choose which ones float. */
+const quick = {
+  id: "quick", title: "Quick buttons", icon: "bolt", slices: ["macros"],
+  create(ctx) {
+    const list = h("div.quick-list");
+    const place = h("button.button", { onclick: () => ctx.phone.arrange(true) }, "Move them around");
+    return {
+      el: h("div.pad.quick-panel", null,
+        h("p.lead-note", null, "Tick the actions you want floating over the story."), list,
+        h("div.row", null, place)),
+      update() {
+        list.replaceChildren(...quickChecklist(ctx, () => { place.disabled = !ctx.phone.buttons().length; }));
+        place.disabled = !ctx.phone.buttons().length;
+      },
+    };
+  },
+};
+
+export const PANELS = Object.freeze([character, effects, injuries, room, foes, actions, inventory, tasks, spells, map]);
+
+/** Describe any panel id, including streams. Unknown ids give null. */
+export function describePanel(id, ctx) {
+  if (id.startsWith("stream:")) {
+    const stream = id.slice(7);
+    return {
+      id, stream, title: ctx.streamLabel(stream), icon: STREAM_ICONS[stream] || "speech",
+      slices: [`stream:${stream}`],
+      create: () => {
+        const view = new StreamView(stream, ctx);
+        view.shown = () => view.settle();
+        return view;
+      },
+    };
+  }
+  return id === "quick" ? quick : PANELS.find((panel) => panel.id === id) || null;
+}

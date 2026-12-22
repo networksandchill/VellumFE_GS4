@@ -1,0 +1,134 @@
+#!/bin/zsh
+# Play a character in Lumen, the HTML frontend, without touching the normal
+# setup: its own Lich tree, Vellum data dir, session registry, binary and port.
+#
+#   gs-lumen irim              start Lich + Lumen and open the browser
+#   gs-lumen irim --dev        serve the page from the source tree (edit + reload)
+#   gs-lumen irim --no-open    print the URL instead of opening it
+#
+# A Lich that is already running for the character is reused. The page's own
+# login card runs `gs-lumen <name> --lich-only` to bring Lich back after the
+# game drops an idle session. Logging out closes Lich but keeps the page on
+# that card; press Ctrl-C here (or close the terminal) to stop everything.
+#
+# Override with LUMEN_LICH, LUMEN_DATA, LUMEN_BIN, LUMEN_PORT.
+
+ROOT="$HOME/gemstone"
+LICH_DIR="${LUMEN_LICH:-$ROOT/lich-5-webui}"
+DATA_DIR="${LUMEN_DATA:-$HOME/.vellum-fe-lumen}"
+BIN="${LUMEN_BIN:-$ROOT/vellum-fe-lumen}"
+WEB_PORT="${LUMEN_PORT:-8060}"
+SOURCE_ASSETS="${0:A:h}/../../src/frontend/web/assets/lumen"
+
+LOGIN="" LICH_ONLY=false
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dev)     export VELLUM_LUMEN_DEV="${SOURCE_ASSETS:A}" ;;
+        --no-open) export VELLUM_NO_BROWSER=1 ;;
+        --lich-only) LICH_ONLY=true ;;
+        -*)        echo "Unknown option: $1"; exit 1 ;;
+        *)         LOGIN="$1" ;;
+    esac
+    shift
+done
+[ -n "$LOGIN" ] || { sed -n '2,16p' "$0"; exit 1; }
+NAME="${(C)LOGIN}"
+
+[ -x "$BIN" ] || { echo "Missing $BIN (build it: see tools/lumen/README.md)"; exit 1; }
+[ -f "$LICH_DIR/lich.rbw" ] || { echo "No Lich at $LICH_DIR"; exit 1; }
+RBENV="$(command -v rbenv || echo /opt/homebrew/bin/rbenv)"
+SCRIPT="${0:A}"
+LOG="$LICH_DIR/logs/lich-console-$NAME.log"
+PID_FILE="$DATA_DIR/runtime/lich-$NAME.pid"
+# One fixed port per character, so the saved profile can always find it.
+LICH_PORT=$(( 8100 + $(printf '%s' "$NAME" | cksum | cut -d' ' -f1) % 800 ))
+listening() { lsof -nP -tiTCP:"$LICH_PORT" -sTCP:LISTEN >/dev/null 2>&1; }
+
+if [ "$LICH_ONLY" = true ]; then
+    mkdir -p "$LICH_DIR/logs" "$DATA_DIR/runtime"
+    echo $$ > "$PID_FILE"
+    cd "$LICH_DIR" || exit 1
+    exec "$RBENV" exec ruby lich.rbw --login "$NAME" --gemstone \
+        --without-frontend --detachable-client="$LICH_PORT" > "$LOG" 2>&1
+fi
+
+# First run: seed the data dir. The normal ~/.vellum-fe is only read.
+if [ ! -d "$DATA_DIR" ]; then
+    mkdir -p "$DATA_DIR/profiles"
+    cp -R "$HOME/.vellum-fe/global" "$DATA_DIR/global"
+    [ -d "$HOME/.vellum-fe/mapdb" ] && cp -R "$HOME/.vellum-fe/mapdb" "$DATA_DIR/mapdb"
+fi
+if [ ! -d "$DATA_DIR/profiles/$NAME" ] && [ -d "$HOME/.vellum-fe/profiles/$NAME" ]; then
+    cp -R "$HOME/.vellum-fe/profiles/$NAME" "$DATA_DIR/profiles/$NAME"
+fi
+PROFILES="$DATA_DIR/launcher.toml"
+if ! grep -qs "^name = \"$NAME\"" "$PROFILES"; then
+    printf '[[profiles]]\nname = "%s"\nmode = "lich"\ncharacter = "%s"\nfrontend = "tui"\nweb_client = "lumen"\nhost = "127.0.0.1"\nport = %s\nnosound = true\n\n' \
+        "$NAME" "$NAME" "$LICH_PORT" >> "$PROFILES"
+fi
+# Keep this character's port and launch command current; leave the rest alone.
+NAME="$NAME" LICH_PORT="$LICH_PORT" SCRIPT="$SCRIPT" perl -0pi -e '
+    s{(\[\[profiles\]\]\nname = "\Q$ENV{NAME}\E"\n)(.*?)(?=\n\[|\z)}{
+        my ($head, $body) = ($1, $2);
+        $body =~ s/^(?:port|custom_launch) = .*\n?//mg;
+        "${head}port = $ENV{LICH_PORT}\ncustom_launch = \x27\"$ENV{SCRIPT}\" $ENV{NAME} --lich-only\x27\n$body"
+    }se' "$PROFILES"
+
+if listening; then
+    echo "Reusing the Lich already running for $NAME."
+else
+    echo "Starting Lich for $NAME..."
+    "$SCRIPT" "$NAME" --lich-only &
+    LICH_PID=$!
+    for _ in {1..90}; do
+        listening && break
+        kill -0 "$LICH_PID" 2>/dev/null || break
+        sleep 0.5
+    done
+    if ! listening; then
+        echo "Lich did not come up. Last lines of $LOG:"
+        tail -n 15 "$LOG"
+        kill "$LICH_PID" 2>/dev/null
+        exit 1
+    fi
+fi
+
+echo "Lich is ready on port $LICH_PORT."
+export VELLUM_FE_DIR="$DATA_DIR" VELLUM_FE_RUNTIME_DIR="$DATA_DIR/runtime"
+
+# Run Vellum in the background so a signal to this script reaches it.
+STOPPING=false VELLUM_PID=""
+trap 'STOPPING=true; [ -n "$VELLUM_PID" ] && kill -TERM "$VELLUM_PID" 2>/dev/null' INT TERM HUP
+run_vellum() {
+    "$BIN" "$@" --web-port "$WEB_PORT" &
+    VELLUM_PID=$!
+    wait "$VELLUM_PID"; STATUS=$?
+    while kill -0 "$VELLUM_PID" 2>/dev/null; do wait "$VELLUM_PID"; STATUS=$?; done
+}
+
+# Close this character's Lich too, including one the login card started.
+# The command check guards against a recycled pid.
+close_lich() {
+    LICH_PID="$(cat "$PID_FILE" 2>/dev/null)"
+    if [ -n "$LICH_PID" ] && ps -o command= -p "$LICH_PID" 2>/dev/null | grep -q "lich.rbw --login $NAME"; then
+        echo "Closing Lich..."
+        kill -TERM "$LICH_PID" 2>/dev/null
+        for _ in {1..30}; do kill -0 "$LICH_PID" 2>/dev/null || break; sleep 0.5; done
+        kill -KILL "$LICH_PID" 2>/dev/null
+    fi
+    rm -f "$PID_FILE"
+}
+
+run_vellum --launch-profile "$NAME" --port "$LICH_PORT"
+close_lich
+# Vellum stops after a logout. Bring it back without a game connection, so
+# the open page lands on its login card instead of a dead address.
+while [ "$STOPPING" = false ] && [ "$STATUS" -eq 0 ]; do
+    echo "$NAME is logged out. The page is still up; Ctrl-C to stop."
+    STARTED=$SECONDS
+    run_vellum --frontend headless --profile "$NAME"
+    close_lich
+    # Quitting at once means it can't run, not that someone logged out.
+    [ $((SECONDS - STARTED)) -lt 3 ] && break
+done
+exit $STATUS

@@ -1,0 +1,112 @@
+/** Stream names, line classification and text colour. No DOM. */
+
+const LABELS = Object.freeze({
+  main: "Story", thoughts: "Thoughts", speech: "Speech", talk: "Talk", whisper: "Whispers",
+  conversation: "Conversation", announcements: "News", death: "Deaths", logons: "Arrivals",
+  familiar: "Familiar", combat: "Combat", bounty: "Bounty", society: "Society", loot: "Loot",
+  worldEvents: "World", ambients: "Ambients", charsheet: "Sheet", charprofile: "Profile",
+  reserve: "Reserved", custom: "Custom", group: "Group", assess: "Assess", bank: "Bank",
+});
+
+/** Streams drawn by a panel of their own, or that only carry raw counts. */
+const NOT_TABS = new Set([
+  "room", "inv", "spells", "percwindow", "playerlist", "playercount", "targetlist", "targetcount",
+]);
+
+/** Listed first and in this order wherever streams are offered. */
+const ORDER = ["main", "thoughts", "speech", "announcements", "death", "logons", "familiar", "loot"];
+
+export function isTabStream(id) {
+  return typeof id === "string" && id !== "" && !NOT_TABS.has(id.toLowerCase());
+}
+
+export function streamLabel(id, catalog = null) {
+  if (LABELS[id]) return LABELS[id];
+  const known = catalog?.get(id);
+  if (known) return known;
+  return id.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+
+export function sortStreams(ids) {
+  const rank = (id) => (ORDER.includes(id) ? ORDER.indexOf(id) : ORDER.length);
+  return [...new Set(ids)].filter(isTabStream)
+    .sort((a, b) => rank(a) - rank(b) || streamLabel(a).localeCompare(streamLabel(b)));
+}
+
+export function lineText(line) {
+  return (line?.segments || []).map((segment) => segment.text || "").join("");
+}
+
+/**
+ * What a story line is, for styling:
+ * "prompt" a bare prompt, "echo" a prompt with the typed command after it,
+ * "room" a room title, "blank", or "text".
+ */
+export function classifyLine(line) {
+  const text = lineText(line);
+  if (!text.trim()) return "blank";
+  if (/^[A-Z!]{0,8}>\s*$/.test(text)) return "prompt";
+  const segments = line.segments || [];
+  if (/^[A-Z!]{0,8}>$/.test((segments[0]?.text || "").trim()) && segments.length > 1) return "echo";
+  if (/^\[[^\]]{3,}\](\s+\(u?\d+\))?\s*$/.test(text)) return "room";
+  return "text";
+}
+
+/** Split "[Town, Square - 228] (u1234)" into its parts. */
+export function parseRoomTitle(text) {
+  const match = /^\[(.+?)(?:\s+-\s+(\d+))?\](?:\s+\((u?\d+)\))?\s*$/.exec(text.trim());
+  return match ? { name: match[1], lich: match[2] || null, uid: match[3] || null } : null;
+}
+
+/** Column-aligned output (experience, info, skills) needs a fixed-width font. */
+export function looksTabular(text) {
+  return /\S {3,}\S/.test(text) || /^ {4,}\S.*:\s/.test(text);
+}
+
+function luminance([r, g, b]) {
+  const [lr, lg, lb] = [r, g, b].map((value) => {
+    const c = value / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+}
+
+function contrast(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function parseHex(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex || "");
+  if (!match) return null;
+  const n = parseInt(match[1], 16);
+  return [n >> 16, (n >> 8) & 255, n & 255];
+}
+
+/**
+ * Game and highlight colours were picked for a black terminal. Shift one
+ * toward white (or black, on a light surface) just enough to be readable,
+ * keeping its hue. Unknown formats pass through.
+ */
+export function readableColor(hex, surface, minimum = 4.5) {
+  const color = parseHex(hex);
+  const ground = parseHex(surface);
+  if (!color || !ground || contrast(color, ground) >= minimum) return hex;
+  const target = luminance(ground) < 0.4 ? 255 : 0;
+  for (let step = 1; step <= 20; step += 1) {
+    const mixed = color.map((value) => Math.round(value + (target - value) * (step / 20)));
+    if (contrast(mixed, ground) >= minimum) {
+      return `#${mixed.map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+    }
+  }
+  return target ? "#ffffff" : "#000000";
+}
+
+/** Indicators worth showing, with label and tone, worst first. */
+export const CONDITIONS = [
+  ["dead", "Dead", "bad"], ["stunned", "Stunned", "bad"], ["bleeding", "Bleeding", "bad"], ["poisoned", "Poisoned", "bad"],
+  ["diseased", "Diseased", "bad"], ["webbed", "Webbed", "warn"], ["prone", "Prone", "warn"], ["kneeling", "Kneeling", "warn"],
+  ["sitting", "Sitting", "warn"], ["hidden", "Hidden", "good"], ["invisible", "Invisible", "good"], ["joined", "Grouped", "good"],
+];
+
+export const SHORT_VITALS = { health: "HP", mana: "MP", stamina: "ST", spirit: "SP" };

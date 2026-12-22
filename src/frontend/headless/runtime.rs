@@ -1756,7 +1756,11 @@ pub(super) async fn async_run_with_options(
                 if let Some(tx) = startup_reporter.take() {
                     let _ = tx.send(Ok(endpoint.clone()));
                 }
-                if let Some(client) = launch.web_client {
+                let print_only = std::env::var_os("VELLUM_NO_BROWSER").is_some();
+                if let Some(client) = launch.web_client.filter(|_| print_only) {
+                    let url = local_web_client_url(&endpoint, client.route());
+                    println!("{}: {url}", client.label());
+                } else if let Some(client) = launch.web_client {
                     if !open_local_web_client_with(&endpoint, client, crate::platform::open_url) {
                         // Do not include the authenticated URL or opener error:
                         // either can expose the fragment in a detached session log.
@@ -1768,6 +1772,12 @@ pub(super) async fn async_run_with_options(
                     let despana_url = local_web_client_url(&endpoint, despana.route());
                     println!("Vellum Web UI: {play_url}");
                     println!("{}: {despana_url}", despana.label());
+                    let lumen = crate::config::profiles::LaunchWebClient::Lumen;
+                    println!(
+                        "{}: {}",
+                        lumen.label(),
+                        local_web_client_url(&endpoint, lumen.route())
+                    );
                     if app_core.config.web.bind != "127.0.0.1" {
                         println!(
                             "LAN clients: same #token fragment with this machine's IP (bind = {})",
