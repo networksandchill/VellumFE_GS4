@@ -603,44 +603,31 @@ impl AppCore {
 
     /// Reload settings (UI, connection, sound) from disk
     pub fn reload_settings(&mut self) {
-        let config_path = match crate::config::Config::config_path(self.config.character.as_deref())
-        {
-            Ok(path) => path,
-            Err(e) => {
-                self.add_system_message(&format!("Failed to get config path: {}", e));
-                return;
-            }
-        };
-
-        match std::fs::read_to_string(&config_path) {
-            Ok(contents) => {
-                match toml::from_str::<crate::config::Config>(&contents) {
-                    Ok(new_config) => {
-                        // Update only the settings sections, preserve character name and runtime state
-                        // The session's `--port` is runtime state, not a
-                        // setting, and the file never states it: carry it
-                        // across or a reload would drop the connection back
-                        // to whatever port the profile happens to name.
-                        let runtime_port = self.config.connection.runtime_port;
-                        self.config.connection = new_config.connection;
-                        self.config.connection.runtime_port = runtime_port;
-                        self.config.ui = new_config.ui;
-                        self.config.sound = new_config.sound;
-                        self.config.event_patterns = new_config.event_patterns;
-                        self.config.streams = new_config.streams;
-                        self.config.target_list = new_config.target_list;
-                        self.parser
-                            .update_event_patterns(self.config.event_patterns.clone());
-                        self.message_processor.apply_config(self.config.clone());
-                        self.add_system_message("Settings reloaded");
-                    }
-                    Err(e) => {
-                        self.add_system_message(&format!("Failed to parse config: {}", e));
-                    }
-                }
+        // Layered exactly like startup: a profile file states only what it
+        // overrides, so parsing it on its own fails for a sparse profile.
+        match crate::config::Config::load_layered_config(self.config.character.as_deref()) {
+            Ok(mut new_config) => {
+                new_config.streams.migrate_drop_list_to_routes();
+                // Update only the settings sections, preserve character name and runtime state
+                // The session's `--port` is runtime state, not a
+                // setting, and the file never states it: carry it
+                // across or a reload would drop the connection back
+                // to whatever port the profile happens to name.
+                let runtime_port = self.config.connection.runtime_port;
+                self.config.connection = new_config.connection;
+                self.config.connection.runtime_port = runtime_port;
+                self.config.ui = new_config.ui;
+                self.config.sound = new_config.sound;
+                self.config.event_patterns = new_config.event_patterns;
+                self.config.streams = new_config.streams;
+                self.config.target_list = new_config.target_list;
+                self.parser
+                    .update_event_patterns(self.config.event_patterns.clone());
+                self.message_processor.apply_config(self.config.clone());
+                self.add_system_message("Settings reloaded");
             }
             Err(e) => {
-                self.add_system_message(&format!("Failed to read config file: {}", e));
+                self.add_system_message(&format!("Failed to reload settings: {e:#}"));
             }
         }
     }

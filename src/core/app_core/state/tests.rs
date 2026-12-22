@@ -91,3 +91,39 @@ fn test_format_category_label_empty() {
 // col/row (no scaling — deliberately, so windows may sit offscreen) and
 // clamps width/height to any min/max constraints. Pin that contract before
 // a geometry newtype touches it.
+
+/// `.reload settings` must accept what startup accepts: a profile file that
+/// states only what it overrides, layered over the global file.
+#[test]
+fn reload_settings_layers_a_sparse_profile() {
+    let _guard = crate::config::VELLUM_FE_DIR_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("VELLUM_FE_DIR", dir.path());
+    let global = Config::common_config_path().unwrap();
+    let profile = Config::config_path(Some("Sparse")).unwrap();
+    for path in [&global, &profile] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    std::fs::write(
+        &global,
+        "[ui]\nbuffer_size = 4321\n[streams]\ndrop_unsubscribed = [\"speech\"]\n",
+    )
+    .unwrap();
+    std::fs::write(&profile, "[connection]\nrelaunch_command = \"new\"\n").unwrap();
+
+    let mut config = Config::default();
+    config.character = Some("Sparse".to_string());
+    config.connection.runtime_port = Some(45075);
+    let mut core = AppCore::new(config).expect("AppCore");
+    core.reload_settings();
+    std::env::remove_var("VELLUM_FE_DIR");
+
+    let config = &core.config;
+    assert_eq!(config.connection.relaunch_command.as_deref(), Some("new"));
+    assert_eq!(config.connection.runtime_port, Some(45075));
+    assert_eq!(config.ui.buffer_size, 4321);
+    assert!(config.streams.drop_unsubscribed.is_empty());
+    assert!(config.streams.routes.contains_key("speech"));
+}
