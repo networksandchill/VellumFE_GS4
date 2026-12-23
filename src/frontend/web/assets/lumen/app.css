@@ -111,6 +111,8 @@ kbd { font: 500 11px/1 var(--ui); color: var(--ink-faint); border: 1px solid var
   position: relative; display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: var(--viewport);
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
+/* An installed app has the whole screen; dvh there can fall short of it. */
+@media (display-mode: standalone) { :root { --viewport: 100vh; } html, body { height: 100vh; } }
 .offline #app { visibility: hidden; }
 
 /* ---- Top bar ---- */
@@ -539,6 +541,7 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
   .mark, #menubar, #palette-button, #who { display: none; }
   #link { order: 1; margin-left: 4px; }
   #place { display: block; order: 2; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; color: var(--gold-bright); font: 700 16px/44px var(--caps); text-align: left; }
+  #place small { margin-left: 8px; color: var(--ink-dim); font: 500 13.5px/1 var(--ui); }
   #left-button { order: 3; } #right-button { order: 4; }
   .icon-button { width: 40px; height: 40px; }
   #workspace { grid-template-columns: minmax(0, 1fr) !important; padding: 0; overflow: hidden; }
@@ -551,7 +554,11 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
   .pull { width: 46px; height: 42px; margin: 0 0 0 auto; border-left: 1px solid var(--rule); border-radius: 0; color: var(--gold-bright); }
   .scroller { padding: 8px 12px 12px; }
   .lines { font-size: var(--story-size) !important; }
-  #console { display: block; margin: 0; padding: 7px 8px 8px; border-radius: 0; border-top: 1px solid color-mix(in srgb, var(--gold) 50%, transparent); }
+  /* The command bar runs to the edge, clear of the home indicator's line
+     (which the keyboard covers when it is up). */
+  #app { padding-bottom: 0; }
+  #console { display: block; margin: 0; padding: 7px 8px max(8px, calc(env(safe-area-inset-bottom) - 12px)); border-radius: 0; border-top: 1px solid color-mix(in srgb, var(--gold) 50%, transparent); }
+  .keyboard #console { padding-bottom: 8px; }
   .console-main { gap: 6px; }
   #rail { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -8px; padding: 0 8px; }
   #rail button { --tone: var(--accent); flex: none; height: 34px; padding: 0 13px; border: 1px solid color-mix(in srgb, var(--tone) 45%, transparent); border-radius: 17px; background: color-mix(in srgb, var(--tone) 15%, var(--well)); font-size: 15px; }

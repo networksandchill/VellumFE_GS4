@@ -287,6 +287,12 @@ function paintConditions() {
   $("conditions").replaceChildren(...active.map(([, label, tone]) => h("span.chip", { class: tone }, label)));
 }
 
+/** A phone's title: who this is, then where they are. */
+function paintPlace() {
+  const name = view.character || view.session?.character || "Vellum";
+  $("place").replaceChildren(name, view.room.name ? h("small", null, view.room.name) : "");
+}
+
 function paintRoom() {
   const exits = new Set(view.room.exits.map((exit) => exit.toLowerCase()));
   for (const button of compass.querySelectorAll("[data-exit]")) button.disabled = !playable || !exits.has(button.dataset.exit);
@@ -294,7 +300,7 @@ function paintRoom() {
   const lich = view.mapState.room ?? /^\d+/.exec(view.room.id || "")?.[0];
   roomBar.replaceChildren(h("strong", null, view.room.name || ""),
     lich ? h("span", null, `Lich ${lich}`) : "", uid ? h("span", null, uid) : "");
-  $("place").textContent = view.room.name || "Vellum";
+  paintPlace();
 }
 
 function paintHeldItems() {
@@ -352,6 +358,7 @@ function paintChrome() {
   const name = view.character || view.session?.character;
   $("who").textContent = name || "Vellum";
   document.title = name ? `${name} · Vellum` : "Vellum";
+  paintPlace();
   const link = $("link");
   link.dataset.state = playable ? "up" : /connecting|authenticating|synchronizing|launching/.test(state) ? "wait" : "down";
   link.title = playable ? "Connected" : `${state}${attempt ? ` (try ${attempt})` : ""}`;
@@ -659,9 +666,15 @@ document.addEventListener("visibilitychange", () => {
   schedule();
 });
 
-// On iOS the keyboard covers the layout viewport; size to what is visible.
+// On iOS the keyboard covers the page; size to what is visible while it is
+// up. Otherwise the stylesheet's height stands: a measured one can be stale
+// or, in an installed app, leave out the strip behind the status bar.
 visualViewport?.addEventListener("resize", () => {
-  document.documentElement.style.setProperty("--viewport", `${visualViewport.height}px`);
+  const root = document.documentElement;
+  const covered = innerHeight - visualViewport.height * visualViewport.scale;
+  root.classList.toggle("keyboard", covered > 120);
+  if (covered > 120) root.style.setProperty("--viewport", `${visualViewport.height}px`);
+  else root.style.removeProperty("--viewport");
   scrollTo(0, 0);
 });
 
