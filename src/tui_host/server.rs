@@ -233,6 +233,7 @@ fn router(state: Shared) -> Router {
         .route("/sw.js", get(service_worker))
         .route("/icon.svg", get(icon))
         .route("/phone", get(to_characters))
+        .route("/lumen", get(to_characters))
         .route("/lumen/", get(to_characters))
         .route(
             "/lumen/characters",
@@ -1171,7 +1172,7 @@ mod integration {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_game_page_without_its_game_leads_to_the_characters() {
         let addr = start().await;
-        for page in ["/s/sh/lumen/", "/lumen/s/sh/lumen/"] {
+        for page in ["/lumen", "/lumen/", "/s/sh/lumen/", "/lumen/s/sh/lumen/"] {
             let url = format!("http://{addr}{page}");
             let (status, to) = tokio::task::spawn_blocking(move || {
                 let agent = ureq::AgentBuilder::new().redirects(0).build();

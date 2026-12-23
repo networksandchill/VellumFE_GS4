@@ -27,6 +27,7 @@ const HTML: &str = "text/html; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const SVG: &str = "image/svg+xml";
+const PNG: &str = "image/png";
 const WOFF2: &str = "font/woff2";
 
 struct Asset {
@@ -75,7 +76,11 @@ static ASSETS: &[Asset] = assets! {
     "wall-model.js" => JS,
     "workspace.js" => JS,
     "backdrop.svg" => SVG,
-    "icon.svg" => SVG,
+    "gem.png" => PNG,
+    "icon-180.png" => PNG,
+    "icon-192.png" => PNG,
+    "icon-512.png" => PNG,
+    "icon-maskable-512.png" => PNG,
     "manifest.webmanifest" => "application/manifest+json",
     "fonts/0xproto-400.woff2" => WOFF2,
     "fonts/0xproto-700.woff2" => WOFF2,
@@ -115,7 +120,7 @@ fn dev_dir() -> Option<PathBuf> {
 pub(crate) fn asset_text(name: &str) -> Option<&'static str> {
     let asset = ASSETS
         .iter()
-        .find(|asset| asset.name == name && asset.mime != WOFF2 && asset.mime != SVG)?;
+        .find(|asset| asset.name == name && !matches!(asset.mime, WOFF2 | SVG | PNG))?;
     std::str::from_utf8(asset.bytes).ok()
 }
 
@@ -172,6 +177,16 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_app_icon_is_served() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(asset_text("manifest.webmanifest").unwrap()).unwrap();
+        for icon in manifest["icons"].as_array().unwrap() {
+            let name = icon["src"].as_str().unwrap().trim_start_matches("./");
+            assert!(ASSETS.iter().any(|a| a.name == name && a.mime == PNG), "{name}");
         }
     }
 

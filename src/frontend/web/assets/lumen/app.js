@@ -310,7 +310,7 @@ function paintConditions() {
 
 /** A phone's title: who this is, then where they are. */
 function paintPlace() {
-  const name = view.character || view.session?.character || "Vellum";
+  const name = view.character || view.session?.character || "Lumen";
   $("place").replaceChildren(name, view.room.name ? h("small", null, view.room.name) : "");
 }
 
@@ -377,8 +377,8 @@ function paintChrome() {
   const state = status !== "connected" ? status : game;
   playable = status === "connected" && game === "connected";
   const name = view.character || view.session?.character;
-  $("who").textContent = name || "Vellum";
-  document.title = name ? `${name} · Vellum` : "Vellum";
+  $("who").textContent = name || "Lumen";
+  document.title = name ? `${name} · Lumen` : "Lumen";
   paintPlace();
   const link = $("link");
   link.dataset.state = playable ? "up" : /connecting|authenticating|synchronizing|launching/.test(state) ? "wait" : "down";
