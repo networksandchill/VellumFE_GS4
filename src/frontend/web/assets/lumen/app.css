@@ -6,6 +6,10 @@
 @font-face { font-family: "Alegreya Sans"; font-weight: 500; src: url("fonts/alegreya-sans-500.woff2") format("woff2"); font-display: swap; }
 @font-face { font-family: "Alegreya Sans"; font-weight: 700; src: url("fonts/alegreya-sans-700.woff2") format("woff2"); font-display: swap; }
 @font-face { font-family: "Alegreya Sans SC"; font-weight: 700; src: url("fonts/alegreya-sans-sc-700.woff2") format("woff2"); font-display: swap; }
+/* The Nerd Font icons are a file of their own, fetched only if one is shown. */
+@font-face { font-family: "0xProto Nerd Font"; src: url("fonts/0xproto-icons.woff2") format("woff2"); font-display: swap; unicode-range: U+23FB-23FE, U+2665, U+26A1, U+2714, U+2718, U+276C-2771, U+2B58, U+E000-F8FF, U+F0000-F1AFF; }
+@font-face { font-family: "0xProto Nerd Font"; font-weight: 400; src: url("fonts/0xproto-400.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "0xProto Nerd Font"; font-weight: 700; src: url("fonts/0xproto-700.woff2") format("woff2"); font-display: swap; }
 @font-face { font-family: "Alegreya"; font-weight: 400 900; src: url("fonts/alegreya-var.woff2") format("woff2"); font-display: swap; }
 
 :root {
@@ -65,9 +69,20 @@
   --health: #cf6a62; --mana: #7b9fdc; --stamina: #d9a44e; --spirit: #b3b6b4;
   --map-line: #a28d67; --map-room: #e3d2ab; --map-edge: #8d744a; --map-door: #cfa25a; --tint: rgb(243 234 214 / .45); --room-band: #d8bd84; --room-ink: #3b2608;
 }
-:root[data-font="serif"] { --story: "Alegreya", Georgia, serif; }
-:root[data-font="system"] { --story: system-ui, sans-serif; }
-:root[data-font="mono"] { --story: var(--mono); }
+:is(:root, .panel)[data-font="sans"] { --story: "Alegreya Sans", system-ui, sans-serif; }
+:is(:root, .panel)[data-font="serif"] { --story: "Alegreya", Georgia, serif; }
+:is(:root, .panel)[data-font="system"] { --story: system-ui, sans-serif; }
+:is(:root, .panel)[data-font="mono"] { --story: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; }
+:is(:root, .panel)[data-font="proto"] { --story: "0xProto Nerd Font", ui-monospace, Menlo, Consolas, monospace; }
+/* Vellum's own terminal screen: 0xProto Nerd Font on the 0x96f palette. */
+:root[data-theme="terminal"] {
+  --surface: #262427; --panel: #262427; --panel-solid: #2d2b2e; --raised: #3b393c; --well: rgb(0 0 0 / .16);
+  --ink: #fcfcfa; --ink-dim: #b9b7ba; --ink-faint: #8b898c; --gold: #7d7b7e; --gold-bright: #82b8f0; --accent: #5583b9; --link: #6a9bd8;
+  --monster: #b5ac14; --good: #b3e03a; --warn: #ffc739; --bad: #ff666d; --rule: rgb(252 252 250 / .16);
+  --health: #a04b49; --mana: #3f5068; --stamina: #965f35; --spirit: #596469;
+  --map-line: #6d6b6e; --map-room: #38475a; --map-edge: #7d9cc4; --map-door: #5c5320; --room-band: #395573; --room-ink: #e4e4e2;
+  --mono: "0xProto Nerd Font", ui-monospace, "SF Mono", Menlo, Consolas, monospace; --ui: var(--mono); --caps: var(--mono);
+}
 
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -171,11 +186,24 @@ kbd { font: 500 11px/1 var(--ui); color: var(--ink-faint); border: 1px solid var
 .room-bar:hover strong { color: var(--gold-bright); }
 .dock-body { position: relative; flex: 1; min-height: 0; }
 .panel { position: absolute; inset: 0; container-type: inline-size; }
+/* A window's own font and size, set from its menu. */
+.panel[data-font] { --ui: var(--story); --caps: var(--story); font-family: var(--story); }
+.panel.sized > .pad { zoom: var(--own-zoom, 1); }
+.panel.sized :is(.lines, .prose) { font-size: calc(var(--own-size) / var(--own-zoom, 1)) !important; }
+.window-text { display: grid; gap: 12px; width: 300px; max-width: 100%; padding: 6px 8px 8px; }
+.window-text .button { justify-self: start; }
 .pad { height: 100%; overflow: auto; padding: 10px 12px 12px; overscroll-behavior: contain; }
 .empty { color: var(--ink-faint); font-style: italic; }
 .tab-ghost { position: fixed; z-index: 90; top: 0; left: 0; padding: 7px 12px; background: var(--raised); border: 1px solid var(--gold); border-radius: var(--radius); color: var(--gold-bright); font: 700 14px/1 var(--caps); pointer-events: none; }
 .drop-marker { position: fixed; z-index: 89; background: color-mix(in srgb, var(--gold-bright) 26%, transparent); outline: 1px solid var(--gold-bright); border-radius: var(--radius); pointer-events: none; }
 .dragging { cursor: grabbing; user-select: none; }
+
+/* The window that holds the story sets its own background and see-through. */
+.dock.story { background: color-mix(in srgb, var(--story-bg, var(--surface)) var(--story-alpha, 100%), transparent); }
+[data-story-color="on"] .dock.story .dock-body {
+  --ink: var(--story-ink); --ink-dim: var(--story-ink-dim); --ink-faint: var(--story-ink-faint); --link: var(--story-link); --monster: var(--story-monster); --gold-bright: var(--story-gold-bright);
+  color: var(--ink);
+}
 
 /* ---- Game text ---- */
 .stream-view { height: 100%; }
@@ -195,7 +223,6 @@ kbd { font: 500 11px/1 var(--ui); color: var(--ink-faint); border: 1px solid var
 .line.room-title small { font-size: 1em; opacity: .62; }
 [data-room-band="on"] .line.room-title span { padding: .1em .45em; border-radius: 3px; background: var(--room-band); color: var(--room-ink); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 [data-room-band="on"] .line.room-title { margin-left: -.1em; }
-.room-names .row { align-items: center; } .room-names input[type="color"] { width: 46px; height: 32px; padding: 2px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--well); cursor: pointer; }
 .room-names .sample .line { margin: 0 0 0 6px; }
 .line.gap { margin: .8em 0; padding: .3em 0; border-block: 1px dashed var(--gold); color: var(--ink-dim); font-size: .88em; text-align: center; max-width: none; }
 [data-bold="on"] .bold { font-weight: 700; }
@@ -275,10 +302,12 @@ button.chip:hover { border-color: var(--gold); color: var(--ink); }
 .chip.primary { border-color: var(--gold); color: var(--gold-bright); }
 .chip.bad { border-color: var(--bad); color: var(--bad); } .chip.warn { border-color: var(--warn); color: var(--warn); } .chip.good { border-color: var(--good); color: var(--good); }
 
-.foe { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border-left: 2px solid transparent; }
-.foe + .foe { border-top: 1px solid var(--rule); }
-.foe .link { flex: 1; color: var(--monster); font-size: 16px; }
-.foe.current { border-left-color: var(--gold-bright); background: linear-gradient(90deg, color-mix(in srgb, var(--gold) 26%, transparent), transparent); }
+.foe { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border-left: 2px solid transparent; border-radius: 3px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--health) 58%, transparent) var(--fill, 0%), var(--well) 0); }
+.foe + .foe { margin-top: 3px; }
+.foe small { color: var(--ink-dim); font-size: 13px; font-variant-numeric: tabular-nums; }
+.foe .link { flex: 1; color: var(--ink); font-size: 16px; }
+.foe.current { border-left-color: var(--gold-bright); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold-bright) 60%, transparent); }
 
 .stance-label { display: flex; justify-content: space-between; color: var(--ink-dim); font-size: 14px; }
 .stance-label b { color: var(--gold-bright); font-weight: 500; }
@@ -417,12 +446,20 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; }
 .choice { display: flex; align-items: center; gap: 9px; padding: 8px 14px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--well); }
 .choice[aria-pressed="true"] { border-color: var(--gold-bright); color: var(--gold-bright); }
+.color { display: flex; align-items: center; gap: 9px; min-height: 34px; }
+.color input { width: 46px; height: 30px; padding: 2px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--well); cursor: pointer; }
+.color .button { padding: 2px 9px; font-size: 13px; }
+.colors { display: grid; grid-template-columns: repeat(auto-fill, minmax(195px, 1fr)); gap: 4px 14px; margin: 10px 0; }
+.custom-colors { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--radius); }
+.color-base { display: flex; align-items: center; gap: 9px; }
+.choice[data-theme="terminal"] .swatch { background: linear-gradient(120deg, #262427 50%, #61afef 0); }
+.choice[data-theme="custom"] .swatch { background: conic-gradient(#ee6d5f, #e8b04f, #67c79c, #58aef0, #a392e8, #ee6d5f); }
 .swatch { width: 26px; height: 18px; border-radius: 3px; }
 [data-theme="sapphire"] .swatch { background: linear-gradient(120deg, #0a131a 50%, #58aef0 0); } [data-theme="ember"] .swatch { background: linear-gradient(120deg, #171010 50%, #f08a4b 0); }
 [data-theme="verdant"] .swatch { background: linear-gradient(120deg, #0a1512 50%, #5cc49a 0); } [data-theme="parchment"] .swatch { background: linear-gradient(120deg, #f3ead6 50%, #97703a 0); }
 .choice[data-theme="sapphire"] .swatch { background: linear-gradient(120deg, #0a131a 50%, #58aef0 0); } .choice[data-theme="ember"] .swatch { background: linear-gradient(120deg, #171010 50%, #f08a4b 0); }
 .choice[data-theme="verdant"] .swatch { background: linear-gradient(120deg, #0a1512 50%, #5cc49a 0); } .choice[data-theme="parchment"] .swatch { background: linear-gradient(120deg, #f3ead6 50%, #97703a 0); }
-.choice[data-font="sans"] { font-family: "Alegreya Sans"; } .choice[data-font="serif"] { font-family: "Alegreya"; } .choice[data-font="system"] { font-family: system-ui; } .choice[data-font="mono"] { font-family: var(--mono); }
+.choice[data-font="sans"] { font-family: "Alegreya Sans"; } .choice[data-font="serif"] { font-family: "Alegreya"; } .choice[data-font="system"] { font-family: system-ui; } .choice[data-font="mono"] { font-family: ui-monospace, Menlo, Consolas, monospace; } .choice[data-font="proto"] { font-family: "0xProto Nerd Font"; }
 .range { display: flex; align-items: center; gap: 14px; } .range input { flex: 1; max-width: 340px; }
 .toggle { display: flex; gap: 10px; padding: 6px 0; cursor: pointer; }
 .toggle small, .setting small, .field small { display: block; color: var(--ink-faint); font-size: 13.5px; }
@@ -582,3 +619,44 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---- The Terminal theme's box drawing ---- */
+[data-theme="terminal"] body { font-size: 14px; }
+[data-theme="terminal"] .backdrop { background: var(--surface); filter: none; }
+[data-theme="terminal"] #topbar { background: var(--surface); border-bottom: 0; }
+[data-theme="terminal"] :is(#who, h1, h2, h3, #menubar button, .stance-label b, .vital span) { font-weight: 400; letter-spacing: 0; }
+[data-theme="terminal"] :is(.dock, #console) { background: none; border-radius: 7px; }
+/* The title sits in the frame's top line. */
+[data-theme="terminal"] .dock::before { top: 10px; background: var(--gold); }
+/* The story's tabs are a row of their own above its frame. */
+[data-theme="terminal"] .dock.story::before { top: 25px; background: #5aa9cf; }
+[data-theme="terminal"] .dock.story > .dock-bar { height: 25px; padding: 0 2px; }
+[data-theme="terminal"] .dock::after, [data-theme="terminal"] #console::before { display: none; }
+[data-theme="terminal"] .dock-bar { position: relative; z-index: 3; height: 21px; padding: 0 9px; background: none; border: 0; }
+[data-theme="terminal"] :is(.tabs, .pull, .room-bar) { background: var(--surface); }
+[data-theme="terminal"] .pull { height: 20px; margin: 0 0 0 auto; border-radius: 0; }
+[data-theme="terminal"] .room-bar { flex: 0 1 auto; margin-left: auto; padding: 0 6px; align-items: center; } [data-theme="terminal"] .room-bar + .pull { margin-left: 0; }
+[data-theme="terminal"] .room-bar :is(strong, span) { font-size: 12.5px; }
+[data-theme="terminal"] .tab { gap: 0; padding: 0 5px; font-weight: 400; font-size: 14px; letter-spacing: 0; }
+[data-theme="terminal"] .tab + .tab::before { content: "|"; margin-right: 10px; color: var(--ink-faint); font-weight: 400; }
+[data-theme="terminal"] .tab[aria-selected="true"] { font-weight: 700; } [data-theme="terminal"] .tab[aria-selected="true"]::after { display: none; }
+[data-theme="terminal"] .badge { order: 2; min-width: 0; padding: 0; background: none; color: inherit; font: inherit; }
+[data-theme="terminal"] .badge::before { content: "\00a0["; } [data-theme="terminal"] .badge::after { content: "]"; }
+[data-theme="terminal"] .badge[data-badge^="stream:"] { order: 1; font-size: 0; } [data-theme="terminal"] .badge[data-badge^="stream:"]::before { content: "*"; font-size: 14px; color: var(--ink); } [data-theme="terminal"] .badge[data-badge^="stream:"]::after { content: none; }
+[data-theme="terminal"] .tab span:first-child { order: 2; } [data-theme="terminal"] .tab .badge:not([data-badge^="stream:"]) { order: 3; }
+[data-theme="terminal"] .dock.story .dock-body { margin: 1px; border-radius: 6px; background: color-mix(in srgb, var(--story-bg, var(--surface)) var(--story-alpha, 100%), transparent); overflow: hidden; }
+[data-theme="terminal"] .link { text-decoration: none; } [data-theme="terminal"] .link:hover { text-decoration: underline; }
+[data-theme="terminal"] .line { max-width: none; } [data-theme="terminal"] .line.table { font-size: 1em; line-height: inherit; }
+[data-theme="terminal"] .line.room-title span { border-radius: 0; padding-block: 0; }
+[data-theme="terminal"] .effect { margin: 0 0 1px; padding: 1px 5px; border-radius: 0; background: linear-gradient(90deg, var(--tone, var(--accent)) var(--fill), transparent 0); }
+[data-theme="terminal"] .effect time { color: inherit; } [data-theme="terminal"] .effect time:not(:empty)::before { content: "["; } [data-theme="terminal"] .effect time:not(:empty)::after { content: "]"; }
+[data-theme="terminal"] .foe { border-radius: 0; background: linear-gradient(90deg, var(--health) var(--fill, 0%), transparent 0); } [data-theme="terminal"] .foe small { color: inherit; }
+[data-theme="terminal"]:root .vital { justify-content: center; gap: 1ch; border-radius: 11px; box-shadow: none; background: color-mix(in srgb, var(--tone) 30%, var(--surface)); text-shadow: none; font-size: 14px; }
+[data-theme="terminal"] .vital::before { background: var(--tone); } [data-theme="terminal"] .vital span { text-transform: lowercase; } [data-theme="terminal"] .vital b { font-weight: 400; }
+[data-theme="terminal"] .zone.drawer .dock-bar { height: 21px; } [data-theme="terminal"] .tab.solo { padding: 0 5px; background: var(--surface); font-size: 14px; }
+/* A phone's tabs stay big enough to tap. */
+[data-theme="terminal"][data-mode="compact"] .zone[data-zone="center"] .dock-bar { height: 40px; padding: 0 0 0 6px; border-bottom: 1px solid var(--gold); }
+[data-theme="terminal"][data-mode="compact"] .zone[data-zone="center"] :is(.pull, .tab) { height: 40px; }
+[data-theme="terminal"] #command-form { border-color: var(--gold); border-radius: 7px; background: none; } [data-theme="terminal"] #command { font-size: 15px; caret-shape: block; }
+[data-theme="terminal"] :is(.tile, .stance-track) { background: none; border-color: var(--gold); } [data-theme="terminal"] .tile .icon { color: var(--gold-bright); }
+[data-theme="terminal"] .map { background: none; }

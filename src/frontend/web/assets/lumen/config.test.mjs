@@ -72,3 +72,24 @@ test("buttons step aside on a short screen and stay on it", () => {
     for (const b of flat.slice(i + 1)) assert.ok(Math.abs(a.left - b.left) >= 58 || Math.abs(a.top - b.top) >= 58);
   }
 });
+
+test("colours are the theme's until chosen, and only Custom recolours it", () => {
+  const { appearance } = normalizePrefs({ appearance: {
+    theme: "custom", customBase: "nope", colorLink: "#12ab34", colorText: "red", storyColor: "#101010", storyOpacity: 140,
+  } });
+  assert.equal(appearance.theme, "custom");
+  assert.equal(appearance.customBase, "sapphire");
+  assert.deepEqual([appearance.colorLink, appearance.colorText, appearance.storyColor], ["#12ab34", "", "#101010"]);
+  assert.equal(appearance.storyOpacity, 100);
+  assert.equal(normalizePrefs({ appearance: { theme: "gone" } }).appearance.theme, "sapphire");
+});
+
+test("a window's own font and size are kept per device and can be dropped", () => {
+  const prefs = normalizePrefs({ desktop: { windows: { foes: { font: "mono", size: 99 }, room: { font: "gone" }, "stream:speech": { size: 12 } } } });
+  assert.deepEqual(prefs.desktop.windows, { foes: { font: "mono", size: 28 }, "stream:speech": { size: 12 } });
+  assert.deepEqual(prefs.mobile.windows, {});
+  assert.equal(prefs.appearance.terminalFont, "proto");
+  // Dropping one is a patch of nulls, which must survive the trip to the host.
+  const saved = mergePatch({ desktop: prefs.desktop }, { desktop: { windows: { foes: { font: null, size: null } } } });
+  assert.deepEqual(normalizePrefs(saved).desktop.windows, { "stream:speech": { size: 12 } });
+});

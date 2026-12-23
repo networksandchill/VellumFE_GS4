@@ -19,7 +19,7 @@ function readable(hex, surface, minimum) {
   return color;
 }
 
-export function segmentNode(segment, ctx, focusable = false, plain = false) {
+export function segmentNode(segment, ctx, { focusable = false, plain = false, surface = ctx.prefs.surface } = {}) {
   const link = segment.link_data;
   const node = h(link?.exist_id ? "span.link" : "span");
   if (segment.custom_emoji) {
@@ -31,7 +31,7 @@ export function segmentNode(segment, ctx, focusable = false, plain = false) {
   } else {
     node.textContent = segment.text;
   }
-  if (segment.fg && !plain) node.style.color = readable(segment.fg, segment.bg || ctx.prefs.surface, link?.exist_id ? 7.5 : 4.5);
+  if (segment.fg && !plain) node.style.color = readable(segment.fg, segment.bg || surface, ctx.prefs.contrast(link?.exist_id));
   if (segment.bg && !plain) node.style.backgroundColor = segment.bg;
   if (segment.bold || segment.span_type === "Monsterbold") node.classList.add("bold");
   if (segment.span_type === "Monsterbold") node.classList.add("monster");
@@ -44,7 +44,7 @@ export function segmentNode(segment, ctx, focusable = false, plain = false) {
 }
 
 /** One line of game text. `focusable` makes its links tab stops. */
-export function lineNode(line, ctx, { focusable = false, story = false } = {}) {
+export function lineNode(line, ctx, { focusable = false, story = false, surface } = {}) {
   const kind = story ? classifyLine(line) : "text";
   const segments = line?.segments || [];
   if (kind === "room") {
@@ -63,7 +63,7 @@ export function lineNode(line, ctx, { focusable = false, story = false } = {}) {
   }
   if (looksTabular(lineText(line), segments.some((segment) => segment.mono))) node.classList.add("table");
   // A script's command can arrive while the room title's colours are still on.
-  for (const segment of segments) if (segment.text) node.append(segmentNode(segment, ctx, focusable, kind === "script"));
+  for (const segment of segments) if (segment.text) node.append(segmentNode(segment, ctx, { focusable, plain: kind === "script", surface }));
   if (!node.childNodes.length) node.append("\u00a0");
   return node;
 }
@@ -116,9 +116,10 @@ export class StreamView {
       this.gap = false;
     }
     const story = this.stream === "main";
+    const surface = story || this.el.closest(".dock.story") ? this.ctx.prefs.storySurface : this.ctx.prefs.surface;
     let counted = 0;
     for (const entry of entries.slice(Math.max(from, entries.length - MAX_LINES))) {
-      const node = lineNode(entry.line, this.ctx, { story });
+      const node = lineNode(entry.line, this.ctx, { story, surface });
       if (!node.matches(".prompt, .blank, .echo")) counted += 1;
       fresh.append(node);
     }

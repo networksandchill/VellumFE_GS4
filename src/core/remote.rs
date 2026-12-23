@@ -1110,6 +1110,9 @@ pub struct RemoteTarget {
     pub noun: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Health left, 0-100, when `<crtrStatus>` reports hit points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<u32>,
     /// True when this is the currently selected target.
     pub current: bool,
 }
@@ -1421,6 +1424,7 @@ impl RemoteStateSnapshot {
                         name: c.name.clone(),
                         noun: c.noun.clone(),
                         status: c.status.clone(),
+                        health: c.flags.as_ref().and_then(|f| f.health_percent()),
                         current: c.id == game_state.target_list.current_target,
                     })
                     .collect()
@@ -2547,7 +2551,15 @@ mod tests {
 
         let mut gs = GameState::new();
         gs.room_creatures = vec![
-            hostile("#1", "sea nymph", "nymph"),
+            Creature {
+                flags: Some(CreatureFlags {
+                    hostile: true,
+                    health: Some(176),
+                    max_health: Some(300),
+                    ..Default::default()
+                }),
+                ..hostile("#1", "sea nymph", "nymph")
+            },
             // Hostile but its noun is configured as excluded.
             hostile("#2", "practice dummy", "dummy"),
             // Not hostile (no flags) — must be excluded regardless.
@@ -2562,6 +2574,7 @@ mod tests {
 
         let ids: Vec<&str> = snap.targets.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, vec!["#1"], "only the non-excluded hostile survives");
+        assert_eq!(snap.targets[0].health, Some(58));
     }
 
     #[test]

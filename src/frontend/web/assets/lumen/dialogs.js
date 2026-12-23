@@ -5,7 +5,7 @@ import { actionIcon } from "./icons.js";
 import { DEFAULT_DOLL, chooseDoll, sortStyles } from "./dolls.js";
 import { STORY } from "./layout-model.js";
 import { PANELS, describePanel } from "./panels.js";
-import { BUTTON_SIZES, FONTS, THEMES } from "./prefs.js";
+import { BUTTON_SIZES, COLORS, CUSTOM, FONTS, THEMES } from "./prefs.js";
 import { quickChecklist } from "./quick.js";
 
 /** Host settings that only affect the terminal, or features Lumen lacks. */
@@ -70,13 +70,18 @@ export function openSettings(ctx, page = "appearance") {
 /** Controls bound to preferences; `device` picks whose value they set. */
 function prefControls(prefs, device = prefs.device) {
   return {
-    choices(key, options, className = "") {
+    /** `keyOf` is for a setting that depends on another one, like the font. */
+    choices(key, options, className = "", keyOf = () => key) {
       const host = h("div.choices", { class: className });
       const paint = () => host.replaceChildren(...options.map((option) => h("button.choice", {
-        "aria-pressed": String(prefs.get(key, device) === option.id), dataset: { [key]: option.id },
-        onclick: () => { prefs.set({ [key]: option.id }, device); paint(); },
-      }, key === "theme" ? h("span.swatch") : null, option.name)));
+        "aria-pressed": String(prefs.get(keyOf(), device) === option.id), dataset: { [key]: option.id },
+        onclick: () => { prefs.set({ [keyOf()]: option.id }, device); paint(); },
+      }, option.name)));
       paint();
+      prefs.listeners.add(function follow() {
+        if (host.isConnected) paint();
+        else prefs.listeners.delete(follow);
+      });
       return host;
     },
     toggle: (key, label, note) => h("label.toggle", null,
@@ -95,38 +100,88 @@ function prefControls(prefs, device = prefs.device) {
 function appearancePage(body, ctx) {
   const { choices, toggle, range } = prefControls(ctx.prefs);
   body.append(
-    h("h3", null, "Theme"), choices("theme", THEMES, "themes"),
-    h("h3", null, "Story font"), choices("font", FONTS, "fonts"),
+    h("h3", null, "Theme"), themeControls(ctx.prefs),
+    h("h3", null, "Font"), choices("font", FONTS, "fonts", () => ctx.prefs.fontKey),
+    h("p.lead-note", null, "For game text. The Terminal theme remembers its own choice. Right-click any window to give it a font and size of its own."),
     h("h3", null, "Text size on desktops"), range("size", "Text size", 12, 28, " px"),
     h("p.lead-note", null, "Phones have their own size, on the Phone page. Everything here is shared by all your browsers."),
+    h("h3", null, "Story window"),
+    h("div.row", null, colorControl(ctx.prefs, "storyColor", "Background colour", "--surface")),
+    h("p.lead-note", null, "How solid the background is. At 100% the scenery never shows through the story."),
+    range("storyOpacity", "How solid the story background is", 0, 100, "%"),
     h("h3", null, "Room names"), roomNameControls(ctx.prefs, toggle),
     h("h3", null, "Display"),
     toggle("bold", "Bold in the story", "Creatures and highlights marked bold. Off keeps every line the same weight"),
-    toggle("backdrop", "Scenic backdrop", "The landscape behind the windows"),
+    toggle("backdrop", "Scenic backdrop", "The landscape behind the windows. The Terminal theme never shows it"),
     toggle("prompts", "Show prompts", "The bare > lines between game messages"),
     toggle("numpad", "Numpad walks", "8 north, 5 out, 0 down, . up"),
     h("div.row", null, h("button.button", { onclick: () => { ctx.workspace.reset(); ctx.toast("Windows are back in their original places"); } }, "Reset window layout")),
   );
 }
 
-/** The band behind room names: on or off, its colour, and how it will look. */
-function roomNameControls(prefs, toggle) {
-  const themed = () => getComputedStyle(document.documentElement).getPropertyValue("--room-band").trim();
-  const color = h("input", { type: "color", "aria-label": "Room name colour", oninput: () => { prefs.set({ roomColor: color.value }); paint(); } });
-  const reset = h("button.button", { onclick: () => { prefs.set({ roomColor: "" }); paint(); } }, "Match the theme");
+/**
+ * A colour setting that may be left to the theme: `css` is the variable that
+ * shows what it is now.
+ */
+function colorControl(prefs, key, label, css) {
+  const now = () => {
+    const probe = h("i", { style: { color: `var(${css})` } });
+    document.body.append(probe);
+    const [r, g, b] = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number);
+    probe.remove();
+    return `#${[r, g, b].map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
+  };
+  const input = h("input", { type: "color", "aria-label": label, oninput: () => prefs.set({ [key]: input.value }) });
+  const reset = h("button.button", { title: "Go back to the theme's colour", onclick: () => prefs.set({ [key]: "" }) }, "Reset");
   const paint = () => {
-    color.value = themed();
-    reset.disabled = !prefs.get("roomColor");
+    input.value = prefs.get(key) || now();
+    reset.hidden = !prefs.get(key);
   };
   paint();
-  // The theme buttons sit on this same page.
   prefs.listeners.add(function follow() {
-    if (color.isConnected) paint();
+    if (input.isConnected) paint();
     else prefs.listeners.delete(follow);
   });
+  return h("label.color", null, input, h("span", null, label), reset);
+}
+
+/** The built-in themes, Custom, and Custom's own colours while it is on. */
+function themeControls(prefs) {
+  const host = h("div");
+  const pick = (theme) => {
+    const fresh = theme === CUSTOM.id && prefs.get("theme") !== CUSTOM.id && COLORS.every(({ key }) => !prefs.get(key));
+    prefs.set({ theme, ...(fresh ? { customBase: prefs.get("theme") } : {}) });
+  };
+  let shown = null;
+  const paint = () => {
+    const theme = prefs.get("theme");
+    const base = prefs.get("customBase");
+    if (shown === `${theme}|${base}`) return;
+    shown = `${theme}|${base}`;
+    host.replaceChildren(
+      h("div.choices.themes", null, [...THEMES, CUSTOM].map(({ id, name }) => h("button.choice", {
+        "aria-pressed": String(theme === id), dataset: { theme: id }, onclick: () => pick(id),
+      }, h("span.swatch"), name))),
+      theme === CUSTOM.id ? h("div.custom-colors", null,
+        h("label.color-base", null, "Start from", h("select", { onchange: (event) => prefs.set({ customBase: event.target.value }) },
+          THEMES.map(({ id, name }) => h("option", { value: id, selected: id === base }, name)))),
+        h("div.colors", null, COLORS.map(({ key, name, css }) => colorControl(prefs, key, name, css))),
+        h("button.button", { onclick: () => prefs.set(Object.fromEntries(COLORS.map(({ key }) => [key, ""]))) }, "Reset every colour")) : "");
+  };
+  paint();
+  prefs.listeners.add(function follow() {
+    if (host.isConnected) paint();
+    else prefs.listeners.delete(follow);
+  });
+  return host;
+}
+
+/** The band behind room names: on or off, its colour, and how it will look. */
+function roomNameControls(prefs, toggle) {
   return h("div.room-names", null,
     toggle("roomBand", "Highlight room names", "A coloured band behind them in the story"),
-    h("div.row", null, color, reset, h("div.lines.sample", null, h("div.line.room-title", null, h("span", null, "Town Square, Central", h("small", null, " 228"))))));
+    h("div.row", null, colorControl(prefs, "roomColor", "Band colour", "--room-band"),
+      h("div.lines.sample", null, h("div.line.room-title", null, h("span", null, "Town Square, Central", h("small", null, " 228"))))));
 }
 
 /** Which picture shows this character's wounds. Saved per character. */

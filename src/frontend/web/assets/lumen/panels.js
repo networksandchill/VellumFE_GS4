@@ -181,8 +181,13 @@ const foes = {
       update(view) {
         renderIfChanged(el, view.targets, () => (view.targets.length ? view.targets.map((target) => {
           const name = entityLink({ id: target.id, noun: target.noun || target.name, label: target.name });
-          return h("div.foe", { class: target.current ? "current" : null },
+          const hurt = target.health !== null && target.health < 100;
+          return h("div.foe", {
+            class: target.current ? "current" : null, style: { "--fill": target.health === null ? null : `${target.health}%` },
+            title: target.health === null ? null : `${target.health}% health`,
+          },
             name,
+            hurt ? h("small", null, `${target.health}%`) : null,
             target.status ? h("span.chip.status", null, target.status) : null,
             iconButton("target", `Target ${target.name}`, () => ctx.send(`target #${target.id}`)),
             iconButton("sword", `Attack ${target.name}`, () => ctx.send(`attack #${target.id}`)));

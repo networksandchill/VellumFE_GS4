@@ -9,11 +9,24 @@ export function closeMenu() {
 }
 
 /**
+ * Answer a right-click with a menu. On a Mac the event comes with the button
+ * still down, and Safari takes its release as a click outside the menu, so
+ * wait for that first.
+ */
+export function openContextMenu(event, items, options) {
+  event.preventDefault();
+  const open = () => openMenu({ x: event.clientX, y: event.clientY }, items, options);
+  if (event.buttons) addEventListener("pointerup", () => setTimeout(open), { once: true });
+  else open();
+}
+
+/**
  * Open a menu by an element (or a {x, y} point).
  *
  * Items: { label, icon, hint, checked, badge, danger, disabled, run },
  * { label, items } for a nested page, { heading }, { separator: true }.
  * A `checked` item with `keep` toggles in place and leaves the menu open.
+ * { node: () => element } puts a control of the caller's in the list.
  * `items` may be a promise; `filter` adds a search box with that placeholder.
  * Opening again from the same anchor closes it, as a pull-down should.
  */
@@ -62,6 +75,7 @@ export function openMenu(anchor, items, { title = "", filter = "", onclose = nul
     const body = h("div.menu-items");
     const rows = list.filter(Boolean).map((item) => {
       if (item.separator) return h("hr");
+      if (item.node) return item.node();
       if (item.heading) return h("div.menu-heading", null, item.heading);
       const checkable = item.checked !== undefined;
       return h("button.menu-item", {

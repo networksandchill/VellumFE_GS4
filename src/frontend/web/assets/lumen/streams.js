@@ -2,7 +2,7 @@
 
 const LABELS = Object.freeze({
   main: "Story", thoughts: "Thoughts", speech: "Speech", talk: "Talk", whisper: "Whispers",
-  conversation: "Conversation", announcements: "News", death: "Deaths", logons: "Arrivals",
+  conversation: "Conversation", announcements: "Announcements", death: "Deaths", logons: "Arrivals",
   familiar: "Familiar", combat: "Combat", bounty: "Bounty", society: "Society", loot: "Loot",
   worldEvents: "World", ambients: "Ambients", charsheet: "Sheet", charprofile: "Profile",
   reserve: "Reserved", custom: "Custom", group: "Group", assess: "Assess", bank: "Bank",

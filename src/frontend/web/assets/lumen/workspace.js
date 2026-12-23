@@ -8,9 +8,9 @@
  */
 import { h, icon, iconButton } from "./dom.js";
 import * as model from "./layout-model.js";
-import { openMenu } from "./menus.js";
+import { openContextMenu, openMenu } from "./menus.js";
 import { PANELS, describePanel } from "./panels.js";
-import { readJson, writeJson } from "./prefs.js";
+import { FONTS, SIZES, readJson, writeJson } from "./prefs.js";
 import { classifyLine, sortStreams } from "./streams.js";
 
 const { STORY } = model;
@@ -20,6 +20,39 @@ const DRAWERS = { left: ["actions", "foes"], right: ["character", "effects", "in
 const PHONE_DRAWERS = { left: ["quick", "foes"], right: ["injuries", "character", "effects"] };
 const ZONE_NAMES = { left: "Left column", top: "Top row", center: "Below the story", right: "Right column" };
 const DRAG_THRESHOLD = 6;
+/** Windows that are pictures. */
+const NO_TEXT = new Set(["map", "injuries"]);
+
+/** Font and size for one window, over the ones in Settings > Appearance. */
+function windowTextControls(prefs, id) {
+  const host = h("div.window-text");
+  const paint = () => {
+    const { font, size } = prefs.windowText(id);
+    const pick = (value, name) => h("button.choice", {
+      "aria-pressed": String((font || "") === value), dataset: { font: value || null },
+      onclick: () => { prefs.setWindowText(id, { font: value || null }); paint(); },
+    }, name);
+    const now = size || prefs.usualSize(id);
+    const value = h("output", null, `${now} px`);
+    const reset = h("button.button", {
+      hidden: !font && !size,
+      onclick: () => { prefs.setWindowText(id, { font: null, size: null }); paint(); },
+    }, "Back to the usual text");
+    host.replaceChildren(
+      h("div.choices", null, pick("", "Usual font"), FONTS.map((option) => pick(option.id, option.name))),
+      h("div.range", null, h("input", {
+        type: "range", min: String(SIZES.min), max: String(SIZES.max), value: String(now), "aria-label": "Text size in this window",
+        oninput: (event) => {
+          prefs.setWindowText(id, { size: Number(event.target.value) });
+          value.textContent = `${event.target.value} px`;
+          reset.hidden = false;
+        },
+      }), value),
+      reset);
+  };
+  paint();
+  return host;
+}
 
 export class Workspace {
   constructor(root, ctx) {
@@ -114,9 +147,26 @@ export class Workspace {
       const host = h("div.panel", { role: "tabpanel", "aria-label": spec.title, dataset: { panel: id } }, instance.el);
       entry = { id, spec, instance, host };
       this.panels.set(id, entry);
+      this.styleText(entry);
       this.dirty.add(id);
     }
     return entry;
+  }
+
+  /**
+   * Put a window's own font and size on it. Game text takes the size as it
+   * is; the other windows mix sizes, so they are scaled as a whole.
+   */
+  styleText(only = null) {
+    const { prefs } = this.ctx;
+    for (const { id, host } of only ? [only] : this.panels.values()) {
+      const { font, size } = prefs.windowText(id);
+      if (font) host.dataset.font = font;
+      else delete host.dataset.font;
+      host.classList.toggle("sized", Boolean(size));
+      host.style.setProperty("--own-size", size ? `${size}px` : "");
+      host.style.setProperty("--own-zoom", size && !id.startsWith("stream:") ? size / prefs.usualSize(id) : "");
+    }
   }
 
   visible() {
@@ -306,6 +356,7 @@ export class Workspace {
 
   dockNode(dock, zone) {
     const compact = this.mode === "compact";
+    const story = dock.tabs.includes(STORY);
     const strip = h("div.tabs", { role: "tablist" }, dock.tabs.map((id) => {
       const spec = describePanel(id, this.ctx);
       if (!spec) return null;
@@ -319,10 +370,7 @@ export class Workspace {
         },
         onauxclick: (event) => { if (event.button === 1) this.close(id); },
         onpointerdown: (event) => this.beginDrag(event, id),
-        oncontextmenu: (event) => {
-          event.preventDefault();
-          openMenu({ x: event.clientX, y: event.clientY }, this.tabMenu(id));
-        },
+        oncontextmenu: (event) => openContextMenu(event, this.tabMenu(id)),
       }, h("span", null, spec.title), h("span.badge", { dataset: { badge: id }, hidden: true }));
       return tab;
     }));
@@ -330,9 +378,15 @@ export class Workspace {
       class: "pull", "aria-haspopup": "menu",
     });
     const active = this.panel(dock.active);
-    const node = h("section.dock", { dataset: { dock: dock.id, zone }, style: { "--weight": dock.weight ?? 1 } },
+    const node = h("section.dock", { class: story ? "story" : null, dataset: { dock: dock.id, zone }, style: { "--weight": dock.weight ?? 1 } },
       h("header.dock-bar", null, strip, dock.active === STORY && !compact ? this.ctx.roomBar : null, pull),
-      h("div.dock-body", null, active?.host));
+      h("div.dock-body", {
+        oncontextmenu: (event) => {
+          // Leave the browser's own menu to typing, copying and touch.
+          if (compact || event.target.closest("input, textarea, select") || !getSelection().isCollapsed) return;
+          openContextMenu(event, this.tabMenu(dock.active), { title: describePanel(dock.active, this.ctx).title });
+        },
+      }, active?.host));
     requestAnimationFrame(() => {
       const tab = strip.querySelector('[aria-selected="true"]');
       if (tab && strip.scrollWidth > strip.clientWidth) {
@@ -376,12 +430,17 @@ export class Workspace {
 
   tabMenu(id) {
     const { title } = describePanel(id, this.ctx);
+    const text = NO_TEXT.has(id) ? null : {
+      label: "Font and size", icon: "type", hint: Object.keys(this.ctx.prefs.windowText(id)).length ? "its own" : "",
+      items: [{ node: () => windowTextControls(this.ctx.prefs, id) }],
+    };
     if (id === STORY) {
-      return [this.onPhone
-        ? { label: "Text and button size…", icon: "type", run: () => this.ctx.openDialog("phone") }
-        : { label: "Text size and theme…", icon: "type", run: () => this.ctx.openDialog("appearance") }];
+      return [text, this.onPhone
+        ? { label: "Text and button size…", icon: "phone", run: () => this.ctx.openDialog("phone") }
+        : { label: "Appearance for every window…", icon: "palette", run: () => this.ctx.openDialog("appearance") }];
     }
     return [
+      text,
       this.mode === "compact" ? null : {
         label: `Move ${title} to`, icon: "window",
         items: model.ZONES.map((zone) => ({

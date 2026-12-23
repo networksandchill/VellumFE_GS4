@@ -4,7 +4,7 @@
  * The host holds the real copy; this browser keeps one to paint with at once.
  */
 
-import { inkOn } from "./streams.js";
+import { inkOn, readableColor } from "./streams.js";
 
 const KEY = "lumen-prefs-v2";
 const FIRST_KEY = "lumen-prefs";
@@ -14,14 +14,42 @@ export const THEMES = Object.freeze([
   { id: "ember", name: "Ember", surface: "#171010" },
   { id: "verdant", name: "Verdant", surface: "#0a1512" },
   { id: "parchment", name: "Parchment", surface: "#f3ead6" },
+  { id: "terminal", name: "Terminal", surface: "#262427" },
 ]);
+/** One of the themes above with the player's own colours over it. */
+export const CUSTOM = Object.freeze({ id: "custom", name: "Custom" });
+
+/** What the Custom theme can recolour, and the CSS variable behind each. */
+export const COLORS = Object.freeze([
+  { key: "colorWindow", name: "Windows", css: "--surface" },
+  { key: "colorText", name: "Text", css: "--ink" },
+  { key: "colorTitle", name: "Titles", css: "--gold-bright" },
+  { key: "colorFrame", name: "Frames", css: "--gold" },
+  { key: "colorAccent", name: "Accents", css: "--accent" },
+  { key: "colorLink", name: "Links", css: "--link" },
+  { key: "colorCreature", name: "Creatures", css: "--monster" },
+  { key: "colorHealth", name: "Health", css: "--health" },
+  { key: "colorMana", name: "Mana", css: "--mana" },
+  { key: "colorStamina", name: "Stamina", css: "--stamina" },
+  { key: "colorSpirit", name: "Spirit", css: "--spirit" },
+]);
+const NO_COLORS = Object.fromEntries(COLORS.map(({ key }) => [key, ""]));
+const HEX = /^#[0-9a-f]{6}$/i;
+
+/** Colours the story window restates when it has a background of its own. */
+const STORY_INKS = [["--ink", 7], ["--ink-dim", 5], ["--ink-faint", 3.5], ["--link", 5], ["--monster", 5], ["--gold-bright", 5]];
 
 export const FONTS = Object.freeze([
   { id: "sans", name: "Alegreya Sans" },
   { id: "serif", name: "Alegreya" },
   { id: "system", name: "System" },
   { id: "mono", name: "Monospace" },
+  { id: "proto", name: "0xProto Nerd Font" },
 ]);
+const knownFont = (font) => FONTS.some(({ id }) => id === font);
+
+/** Text sizes on offer, in pixels. */
+export const SIZES = Object.freeze({ min: 10, max: 28 });
 
 export const BUTTON_SIZES = Object.freeze([
   { id: "small", name: "Small" },
@@ -30,15 +58,28 @@ export const BUTTON_SIZES = Object.freeze([
 ]);
 
 export const DEFAULTS = Object.freeze({
-  appearance: Object.freeze({ theme: "sapphire", font: "sans", prompts: false, bold: false, roomBand: true, roomColor: "", numpad: true, mapMode: "drawn" }),
-  desktop: Object.freeze({ size: 17, backdrop: true }),
-  mobile: Object.freeze({ size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15 }),
+  appearance: Object.freeze({ theme: "sapphire", font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", storyColor: "", storyOpacity: 100, customBase: "sapphire", ...NO_COLORS, numpad: true, mapMode: "drawn" }),
+  /** `windows` holds the ones with a font of their own: { id: { font, size } }. */
+  desktop: Object.freeze({ size: 17, backdrop: true, windows: Object.freeze({}) }),
+  mobile: Object.freeze({ size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15, windows: Object.freeze({}) }),
   /** This browser only. */
   local: Object.freeze({ macroGroup: "" }),
 });
 const SECTIONS = Object.keys(DEFAULTS);
 
 const clamp = (value, min, max, fallback) => Math.min(max, Math.max(min, Math.round(value) || fallback));
+
+/** Keep what is usable: a missing font or size goes with the general one. */
+function normalizeWindows(raw) {
+  const windows = {};
+  for (const [id, own] of Object.entries(raw || {})) {
+    const kept = {};
+    if (knownFont(own?.font)) kept.font = own.font;
+    if (Number.isFinite(own?.size)) kept.size = clamp(own.size, SIZES.min, SIZES.max, SIZES.min);
+    if (Object.keys(kept).length) windows[id] = kept;
+  }
+  return windows;
+}
 
 export function normalizePrefs(raw) {
   const prefs = {};
@@ -49,11 +90,15 @@ export function normalizePrefs(raw) {
     }
   }
   const { appearance, desktop, mobile } = prefs;
-  if (!THEMES.some(({ id }) => id === appearance.theme)) appearance.theme = DEFAULTS.appearance.theme;
-  if (!FONTS.some(({ id }) => id === appearance.font)) appearance.font = DEFAULTS.appearance.font;
+  const known = (theme) => THEMES.some(({ id }) => id === theme);
+  if (!known(appearance.theme) && appearance.theme !== CUSTOM.id) appearance.theme = DEFAULTS.appearance.theme;
+  if (!known(appearance.customBase)) appearance.customBase = DEFAULTS.appearance.customBase;
+  appearance.storyOpacity = Math.min(100, Math.max(0, Math.round(appearance.storyOpacity)));
+  for (const key of ["font", "terminalFont"]) if (!knownFont(appearance[key])) appearance[key] = DEFAULTS.appearance[key];
+  for (const device of [desktop, mobile]) device.windows = normalizeWindows(device.windows);
   if (!BUTTON_SIZES.some(({ id }) => id === mobile.buttonSize)) mobile.buttonSize = DEFAULTS.mobile.buttonSize;
   // Empty means: go with the theme.
-  if (!/^#[0-9a-f]{6}$/i.test(appearance.roomColor)) appearance.roomColor = "";
+  for (const key of ["roomColor", "storyColor", ...Object.keys(NO_COLORS)]) if (!HEX.test(appearance[key])) appearance[key] = "";
   desktop.size = clamp(desktop.size, 12, 28, DEFAULTS.desktop.size);
   mobile.size = clamp(mobile.size, 12, 28, DEFAULTS.mobile.size);
   mobile.buttonFade = Math.min(80, Math.max(0, Math.round(mobile.buttonFade)));
@@ -104,7 +149,51 @@ export class Prefs {
   }
 
   get surface() {
-    return THEMES.find((theme) => theme.id === this.values.appearance.theme).surface;
+    return this.color("colorWindow") || THEMES.find((theme) => theme.id === this.baseTheme).surface;
+  }
+
+  get storySurface() {
+    return this.get("storyColor") || this.surface;
+  }
+
+  /** The built-in theme in use, under any custom colours. */
+  get baseTheme() {
+    const { theme, customBase } = this.values.appearance;
+    return theme === CUSTOM.id ? customBase : theme;
+  }
+
+  /** The setting behind the font in use: the Terminal theme has its own. */
+  get fontKey() {
+    return this.baseTheme === "terminal" ? "terminalFont" : "font";
+  }
+
+  /** One window's own { font, size }, either of which may be missing. */
+  windowText(id) {
+    return this.get("windows")[id] || {};
+  }
+
+  /** Change one window's font or size; null goes back to the general one. */
+  setWindowText(id, change) {
+    const windows = { ...this.get("windows"), [id]: { ...this.windowText(id), ...change } };
+    const { device } = this;
+    this.replace(normalizePrefs({ ...this.values, [device]: { ...this.values[device], windows } }));
+    this.save?.({ [device]: { windows: { [id]: change } } });
+  }
+
+  /** The size a window's text has when it has none of its own. */
+  usualSize(id) {
+    return id.startsWith("stream:") ? this.get("size") : this.baseTheme === "terminal" ? 14 : 15;
+  }
+
+  /** A custom colour, while the Custom theme is on. */
+  color(key) {
+    return this.values.appearance.theme === CUSTOM.id ? this.values.appearance[key] : "";
+  }
+
+  /** How far game colours are lifted. The terminal shows them as they are. */
+  contrast(link) {
+    if (this.baseTheme === "terminal") return 3;
+    return link ? 7.5 : 4.5;
   }
 
   set(changes, device = this.device) {
@@ -130,7 +219,7 @@ export class Prefs {
 
   replace(next) {
     const changed = SECTIONS.flatMap((section) => Object.keys(next[section])
-      .filter((key) => next[section][key] !== this.values[section][key]));
+      .filter((key) => JSON.stringify(next[section][key]) !== JSON.stringify(this.values[section][key])));
     this.values = next;
     writeJson(KEY, next);
     if (!changed.length) return;
@@ -141,8 +230,9 @@ export class Prefs {
   apply() {
     const root = document.documentElement;
     root.dataset.device = this.device;
-    root.dataset.theme = this.get("theme");
-    root.dataset.font = this.get("font");
+    root.dataset.theme = this.baseTheme;
+    this.applyColors(root);
+    root.dataset.font = this.get(this.fontKey);
     root.dataset.backdrop = this.get("backdrop") ? "on" : "off";
     root.dataset.prompts = this.get("prompts") ? "on" : "off";
     root.dataset.bold = this.get("bold") ? "on" : "off";
@@ -156,5 +246,34 @@ export class Prefs {
     root.dataset.buttons = this.get("buttonSize", "mobile");
     root.style.setProperty("--button-solid", `${100 - this.get("buttonFade", "mobile")}%`);
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", this.surface);
+  }
+
+  applyColors(root) {
+    const set = (name, value) => (value ? root.style.setProperty(name, value) : root.style.removeProperty(name));
+    const styles = getComputedStyle(root);
+    for (const { key, css } of COLORS) set(css, this.color(key));
+    // Everything that is a shade of the window or the text follows it.
+    const surface = this.color("colorWindow");
+    for (const name of ["--ink-dim", "--ink-faint", "--panel", "--panel-solid", "--raised", "--rule"]) set(name, "");
+    const theme = (name) => styles.getPropertyValue(name).trim();
+    if (surface) {
+      if (!this.color("colorText")) set("--ink", readableColor(theme("--ink"), surface, 7));
+      set("--panel", `color-mix(in srgb, ${surface} 78%, transparent)`);
+      set("--panel-solid", `color-mix(in srgb, ${surface} 94%, var(--ink))`);
+      set("--raised", `color-mix(in srgb, ${surface} 86%, var(--ink))`);
+    }
+    if (surface || this.color("colorText")) {
+      set("--ink-dim", `color-mix(in srgb, var(--ink) 72%, ${this.surface})`);
+      set("--ink-faint", `color-mix(in srgb, var(--ink) 52%, ${this.surface})`);
+      set("--rule", "color-mix(in srgb, var(--ink) 16%, transparent)");
+    }
+    const story = this.get("storyColor");
+    set("--story-bg", story);
+    set("--story-alpha", `${this.get("storyOpacity")}%`);
+    root.dataset.storyColor = story ? "on" : "off";
+    for (const [name, minimum] of STORY_INKS) {
+      const own = theme(name);
+      set(`--story${name.slice(1)}`, story && (HEX.test(own) ? readableColor(own, story, minimum) : `color-mix(in srgb, ${inkOn(story)} 65%, ${story})`));
+    }
   }
 }

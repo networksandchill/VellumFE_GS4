@@ -632,9 +632,15 @@ $("compass-button").addEventListener("click", () => {
 
 // ---- Housekeeping ------------------------------------------------------------------------------
 
+let repaintTimer = 0;
 prefs.listeners.add((changed) => {
-  if (changed.includes("theme")) for (const stream of workspace.streamViews()) stream.repaint(view);
-  if (changed.includes("size") || changed.includes("font")) for (const stream of workspace.streamViews()) stream.settle();
+  if (changed.some((key) => ["theme", "customBase", "colorWindow", "storyColor"].includes(key))) {
+    // A colour picker reports every step of a drag; repaint once it rests.
+    clearTimeout(repaintTimer);
+    repaintTimer = setTimeout(() => { for (const stream of workspace.streamViews()) stream.repaint(view); }, 120);
+  }
+  if (changed.some((key) => ["windows", "theme", "customBase"].includes(key))) workspace.styleText();
+  if (changed.some((key) => ["size", "font", "terminalFont", "theme", "windows"].includes(key))) for (const stream of workspace.streamViews()) stream.settle();
   if (changed.includes("buttonSize")) quickLayer.place();
   everything = true;
   schedule();

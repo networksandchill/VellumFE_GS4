@@ -11,6 +11,8 @@ export class MapView {
     this.ctx = ctx;
     this.viewport = this.newViewport(30);
     this.live = { scene: null, state: null };
+    /** The small map only follows; panning and other maps need the full size. */
+    this.expanded = false;
     this.browse = null;
     this.image = null;
     this.imageName = null;
@@ -26,7 +28,7 @@ export class MapView {
 
     this.canvas = h("canvas", { tabindex: "0", role: "img", "aria-label": "Map. Click a room to travel there." });
     this.note = h("p.map-note", { hidden: true });
-    this.place = h("button.map-place", { title: "Browse maps", onclick: () => this.pickLocation() });
+    this.place = h("button.map-place", { hidden: true, title: "Find a map", onclick: () => this.pickLocation() });
     this.modeButton = iconButton("palette", "Drawn or painted map", () => {
       ctx.prefs.set({ mapMode: this.painted ? "drawn" : "painted" });
       this.browse = null;
@@ -39,7 +41,7 @@ export class MapView {
       h("div.map-tools", null,
         iconButton("plus", "Zoom in", () => this.zoom(-1)),
         iconButton("minus", "Zoom out", () => this.zoom(1)),
-        iconButton("target", "Center on me", () => this.center()),
+        this.centerButton = iconButton("target", "Center on me", () => this.center(), { hidden: true }),
         this.modeButton,
         iconButton("expand", "Full-size map", () => ctx.expandPanel("map"))));
     this.bind();
@@ -52,6 +54,13 @@ export class MapView {
 
   /** Called when the map moves into, or back out of, the full-size view. */
   resized(expanded) {
+    this.expanded = expanded;
+    this.place.hidden = !expanded;
+    this.centerButton.hidden = !expanded;
+    if (!expanded) {
+      this.browse = null;
+      this.imageKey = null;
+    }
     const scene = this.browse?.scene || this.live.scene;
     let scale = 30;
     if (expanded && scene?.rooms.length) {
@@ -73,6 +82,8 @@ export class MapView {
   update(view) {
     this.live = { scene: view.mapScene, state: view.mapState };
     if (!this.browse) this.viewport.setFrame(this.live);
+    // On its own the viewport recentres only on entering a new area.
+    if (!this.expanded) this.viewport.center();
     const travel = view.mapState?.travel;
     this.stop.hidden = !travel;
     if (travel) this.stop.textContent = `Stop · ${travel.done}/${travel.total}${travel.eta ? ` · ${travel.eta}` : ""}`;
@@ -196,7 +207,7 @@ export class MapView {
     const canvas = this.canvas;
     canvas.addEventListener("wheel", (event) => {
       event.preventDefault();
-      this.zoom(event.deltaY, this.position(event));
+      this.zoom(event.deltaY, this.expanded ? this.position(event) : {});
     }, { passive: false });
     canvas.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
@@ -229,6 +240,7 @@ export class MapView {
         return;
       }
       this.travelled += Math.hypot(dx, dy);
+      if (!this.expanded) return;
       if (this.painted) {
         this.imageCamera.x -= dx / this.imageCamera.scale;
         this.imageCamera.y -= dy / this.imageCamera.scale;
@@ -275,7 +287,7 @@ export class MapView {
 
   hover(event) {
     const room = this.roomAt(event);
-    this.canvas.style.cursor = room === null ? "grab" : "pointer";
+    this.canvas.style.cursor = room !== null ? "pointer" : this.expanded ? "grab" : "default";
     this.canvas.title = room === null ? "" : `Room ${room} — click to travel`;
   }
 
@@ -354,7 +366,8 @@ export class MapView {
     const line = color("--map-line");
     const label = color("--ink-dim");
     const size = Math.max(4, Math.min(20, unit * 0.5));
-    const font = (px_) => `500 ${px_}px "Alegreya Sans", sans-serif`;
+    const family = color("--ui");
+    const font = (px_) => `500 ${px_}px ${family}`;
     g.lineCap = "round";
     g.textAlign = "center";
 
