@@ -699,3 +699,5 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 .dock.plain > .cog { position: absolute; z-index: 4; top: 3px; left: 3px; display: grid; width: 26px; height: 26px; background: var(--raised); border: 1px solid var(--rule); color: var(--gold-bright); opacity: 0; transition: opacity .12s; }
 .dock.plain:hover > .cog, .dock.plain > .cog:is(:focus-visible, [aria-expanded="true"]) { opacity: 1; }
 .dock.plain .map { background: none; } .dock.plain .scroller { outline: none; }
+/* Going between the characters page and a game is one app, not two pages. */
+@view-transition { navigation: auto; }

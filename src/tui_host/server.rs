@@ -239,6 +239,10 @@ fn router(state: Shared) -> Router {
             get(|| crate::frontend::web::server::lumen::serve("characters.html")),
         )
         .route("/lumen/{*name}", get(lumen_asset))
+        // The game pages again, inside the installed app's own address space:
+        // a phone opens anything outside it as a web page, browser bars and all.
+        .route("/lumen/s/{name}/ws", get(relay_ws))
+        .route("/lumen/s/{name}/{*rest}", get(relay_get))
         .route("/pairing-core.js", get(pairing_core))
         .route("/despana/macros.js", get(macros_js))
         .route("/sessions", get(phone_sessions))
@@ -964,6 +968,11 @@ async fn relay_get(
         .ok()
         .flatten()
     else {
+        // A game page kept open or bookmarked past its login: the characters
+        // page is where to log in again.
+        if rest == "lumen/" {
+            return to_characters().await;
+        }
         return (
             StatusCode::NOT_FOUND,
             "no Vellum web server for this session",
@@ -1157,6 +1166,25 @@ mod integration {
             out.push(format!("/{}", parts.join("/")));
         }
         out
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_game_page_without_its_game_leads_to_the_characters() {
+        let addr = start().await;
+        for page in ["/s/sh/lumen/", "/lumen/s/sh/lumen/"] {
+            let url = format!("http://{addr}{page}");
+            let (status, to) = tokio::task::spawn_blocking(move || {
+                let agent = ureq::AgentBuilder::new().redirects(0).build();
+                let reply = agent.get(&url).call().unwrap();
+                (reply.status(), reply.header("location").map(str::to_owned))
+            })
+            .await
+            .unwrap();
+            assert_eq!((status, to.as_deref()), (307, Some("/lumen/characters")), "{page}");
+        }
+        assert_eq!(get(addr, "/lumen/s/sh/sessions").await.0, 401);
+        // What a page loads still fails plainly.
+        assert_eq!(get(addr, "/s/sh/lumen/app.js").await.0, 404);
     }
 
     #[tokio::test(flavor = "multi_thread")]

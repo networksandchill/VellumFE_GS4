@@ -13,8 +13,10 @@ const { PairingCore } = globalThis;
 const TOKEN_KEY = "vellum-token";
 const LIST_MS = 10_000;
 const RETRY_MS = 3000;
-const LOGIN_TRIES = 60;
+const LOGIN_MS = 120_000;
 const LOGIN_POLL_MS = 2000;
+/** Between characters when launching several, so their logins don't collide. */
+const LAUNCH_GAP_MS = 1000;
 const OPTIONS = [["figure", "Injuries"], ["room", "Room"], ["hands", "Held items"], ["effects", "Effects running out"]];
 const DEFAULT_OPTIONS = { figure: true, room: true, hands: true, effects: true };
 
@@ -29,8 +31,10 @@ let offline = [];
 let options = DEFAULT_OPTIONS;
 let state = "loading";
 let dolls = null;
-let signingIn = null;
-let refusal = null;
+/** Characters logging in: session name to { until, open }; `open` goes there when it's up. */
+const launches = new Map();
+/** Why a login failed, by session name. */
+const refusals = new Map();
 
 // ---- Pairing token -----------------------------------------------------------
 
@@ -58,8 +62,13 @@ function saveToken(value) {
 
 let token = readToken();
 
-function playUrl(port) {
-  return `${PairingCore.sessionHttpBase(location, port)}/lumen/${token ? `#token=${encodeURIComponent(token)}` : ""}`;
+/**
+ * A session `tui-host` runs is opened under this page's own address, which
+ * keeps an installed phone app in the app.
+ */
+function playUrl({ port, session }) {
+  const base = session ? new URL(`s/${encodeURIComponent(session)}`, location.href).href.split("#")[0] : PairingCore.sessionHttpBase(location, port);
+  return `${base}/lumen/${token ? `#token=${encodeURIComponent(token)}` : ""}`;
 }
 
 // ---- Sessions ------------------------------------------------------------------
@@ -69,7 +78,7 @@ async function refresh() {
   state = result.state;
   if (state === "network" || state === "forbidden") {
     schedule();
-    return [];
+    return;
   }
   const live = result.sessions.filter((row) => row.port && !row.offline);
   offline = result.sessions.filter((row) => row.offline);
@@ -80,12 +89,17 @@ async function refresh() {
   }
   for (const row of live) {
     if (peers.has(row.port)) continue;
-    const peer = Object.assign(newPeer(row), { listed: row.character });
+    const peer = Object.assign(newPeer(row), { listed: row.character, session: row.session });
     peers.set(row.port, peer);
     watch(peer);
   }
+  for (const row of live) {
+    const launch = launches.get(row.session);
+    if (!launch) continue;
+    launches.delete(row.session);
+    if (launch.open) location.href = playUrl(row);
+  }
   schedule();
-  return live;
 }
 
 /** Follow one session's status. Reconnects for as long as it is listed. */
@@ -137,32 +151,58 @@ async function loadDolls(peer) {
   }
 }
 
-/** Log in a character the host knows but isn't running, then open it. */
-async function signIn(row) {
-  if (signingIn) return;
-  signingIn = row.session;
-  refusal = null;
-  schedule();
-  let started = false;
-  try {
-    const reply = await fetch(`../api/sessions/${encodeURIComponent(row.session)}/start`, {
-      method: "POST", headers: { "x-vellum-token": token },
-    });
-    started = reply.ok;
-  } catch {
-    // Reported below.
+const host = (path, options = {}) => fetch(`../api/sessions${path}`, { ...options, headers: { "x-vellum-token": token } });
+
+/** Log in a character the host knows but isn't running. */
+async function launch(row, open) {
+  const { session } = row;
+  if (launches.has(session)) {
+    // Tapped while it was coming up in the background: go there once it is.
+    if (open) launches.get(session).open = true;
+    schedule();
+    return;
   }
-  for (let tries = 0; started && tries < LOGIN_TRIES; tries += 1) {
+  // Only the last one tapped opens.
+  if (open) for (const other of launches.values()) other.open = false;
+  refusals.delete(session);
+  launches.set(session, { until: Date.now() + LOGIN_MS, open, started: false });
+  schedule();
+  const reply = await host(`/${encodeURIComponent(session)}/start`, { method: "POST" }).catch(() => null);
+  if (!reply?.ok) refuse(session, "Couldn't start. Tap to try again");
+  else if (launches.has(session)) launches.get(session).started = true;
+  followLaunches();
+}
+
+function refuse(session, text) {
+  launches.delete(session);
+  refusals.set(session, text);
+  schedule();
+}
+
+async function launchAll() {
+  const waiting = offline.filter((row) => !launches.has(row.session));
+  for (const [index, row] of waiting.entries()) {
+    if (index) await new Promise((resolve) => setTimeout(resolve, LAUNCH_GAP_MS));
+    launch(row, false);
+  }
+}
+
+let following = false;
+async function followLaunches() {
+  if (following) return;
+  following = true;
+  while (launches.size) {
     await new Promise((resolve) => setTimeout(resolve, LOGIN_POLL_MS));
-    const live = (await refresh()).find((entry) => entry.character?.toLowerCase() === row.character.toLowerCase());
-    if (live) {
-      location.href = playUrl(live.port);
-      return;
+    await refresh();
+    const reply = await host("").then((answer) => (answer.ok ? answer.json() : null)).catch(() => null);
+    for (const [session, { until, started }] of launches) {
+      // The host's login script ends at once when the login fails.
+      const ended = started && reply?.sessions.some((row) => row.name === session && !row.running);
+      if (ended) refuse(session, "The login failed. Tap to try again");
+      else if (Date.now() > until) refuse(session, "Didn't come up. Tap to try again");
     }
   }
-  signingIn = null;
-  refusal = { session: row.session, text: started ? "Didn't come up. Tap to try again" : "Couldn't start. Tap to try again" };
-  schedule();
+  following = false;
 }
 
 // ---- Drawing ---------------------------------------------------------------------
@@ -181,8 +221,9 @@ function cardFor(peer) {
   }));
   const chips = h("div.chips");
   const hands = h("div.hands-line");
-  const el = h("a.person", { href: playUrl(peer.port) },
-    h("header", null, name, timer), where,
+  const company = h("div.company");
+  const el = h("a.person", { href: playUrl(peer) },
+    h("header", null, name, company, timer), where,
     h("div.vital-sheet", null, figureBox, h("div.bars", null, Object.values(bars).map((bar) => bar.el))),
     chips, hands);
   peer.card = {
@@ -194,6 +235,7 @@ function cardFor(peer) {
     },
     paint() {
       name.textContent = peer.character || `Port ${peer.port}`;
+      company.textContent = peer.company || "";
       const lost = !peer.connected || !/^(connected|reconnecting)$/.test(peer.game);
       el.classList.toggle("lost", lost);
       el.classList.toggle("dead", Boolean(peer.indicators.dead));
@@ -215,10 +257,11 @@ function cardFor(peer) {
       chips.replaceChildren(
         ...CONDITIONS.filter(([id]) => peer.indicators[id]).map(([, label, tone]) => h("span.chip", { class: tone }, label)),
         ...names.map((text) => h("span.chip", { title: "Runs out within two minutes" }, icon("hourglass"), text)));
-      chips.hidden = !chips.childElementCount;
+      chips.classList.toggle("none", !chips.childElementCount);
       const items = [["R", peer.right], ["L", peer.left], ["S", peer.spell]].filter(([, item]) => item);
       hands.replaceChildren(...items.map(([slot, item]) => h("span", null, h("small", null, slot), item)));
-      hands.hidden = !options.hands || !items.length;
+      hands.hidden = !options.hands;
+      hands.classList.toggle("none", !items.length);
       this.tick();
     },
   };
@@ -226,11 +269,13 @@ function cardFor(peer) {
 }
 
 function awayCard(row) {
-  const busy = signingIn === row.session;
-  const failed = refusal?.session === row.session;
-  return h("button.person.away", { disabled: Boolean(signingIn) && !busy, onclick: () => signIn(row) },
-    busy ? h("div.spinner") : icon("person"), h("strong", null, row.character),
-    h("small", { class: failed ? "error" : null }, busy ? "Logging in…" : failed ? refusal.text : "Not logged in. Tap to log in"));
+  const launching = launches.get(row.session);
+  const failed = refusals.get(row.session);
+  const says = !launching ? failed || "Not logged in. Tap to log in"
+    : launching.open ? "Logging in. Opens when ready…" : "Logging in…";
+  return h("button.person.away", { onclick: () => launch(row, true) },
+    launching ? h("div.spinner") : icon("person"), h("strong", null, row.character),
+    h("small", { class: failed && !launching ? "error" : null }, says));
 }
 
 function pairingCard() {
@@ -249,6 +294,12 @@ function pairingCard() {
   input, h("button.button.primary", { type: "submit" }, "Pair"));
 }
 
+function partyNode({ leader, members }) {
+  return h("section.party", { class: leader === null ? null : "together" },
+    leader === null ? null : h("h2", null, leader ? `With ${leader}` : "In a group"),
+    members.map((peer) => cardFor(peer).el));
+}
+
 let shape = "";
 let queued = false;
 
@@ -262,18 +313,28 @@ function draw() {
   $("note").textContent = state === "network" ? "Can't reach Vellum. Trying again…" : "";
   const list = [...peers.values()].sort((a, b) => a.character.localeCompare(b.character) || a.port - b.port);
   const groups = groupPeers(list);
+  for (const { leader, members } of groups) {
+    for (const peer of members) {
+      peer.company = leader === null ? "" : !leader ? "In a group" : leader === peer.character ? "Leading" : `With ${leader}`;
+    }
+  }
+  // By name whether logged in or not, so a card keeps its place as it comes up.
+  const places = [
+    ...groups.map((group) => ({ name: group.members[0].character, node: () => partyNode(group) })),
+    ...offline.map((row) => ({ name: row.character, node: () => awayCard(row) })),
+  ].sort((a, b) => a.name.localeCompare(b.name));
+  const idle = offline.filter((row) => !launches.has(row.session));
+  $("launch-all").hidden = !idle.length || state === "forbidden";
+  $("launch-all").textContent = idle.length > 1 || !list.length ? "Launch all" : `Launch ${idle[0]?.character}`;
   // Rebuild only when who is where changes; otherwise update in place.
   const next = JSON.stringify([state === "forbidden" ? "pair" : state === "loading",
-    groups.map((group) => [group.leader, group.members.map((peer) => peer.port)]), offline, signingIn, refusal, token]);
+    groups.map((group) => [group.leader, group.members.map((peer) => peer.port)]), offline, [...launches].map(([session, { open }]) => [session, open]), [...refusals], token]);
   if (next !== shape) {
     shape = next;
     if (state === "forbidden") wall.replaceChildren(pairingCard());
     else {
       wall.replaceChildren(
-        ...groups.map(({ leader, members }) => h("section.party", { class: leader === null ? null : "together" },
-          leader === null ? null : h("h2", null, leader ? `With ${leader}` : "In a group"),
-          members.map((peer) => cardFor(peer).el))),
-        ...offline.map(awayCard),
+        ...places.map(({ node }) => node()),
         ...(list.length || offline.length || state === "loading" || state === "network" ? [] : [
           h("div.connect-card", null, h("h1", null, "Nobody is playing"), h("p", null, "Characters appear here once Vellum is running for them.")),
         ]));
@@ -282,6 +343,7 @@ function draw() {
   for (const peer of list) cardFor(peer).paint();
 }
 
+$("launch-all").addEventListener("click", launchAll);
 $("options").append(icon("gear"));
 $("options").addEventListener("click", () => {
   openMenu($("options"), [{ heading: "Show on cards" }, ...OPTIONS.map(([key, label]) => ({

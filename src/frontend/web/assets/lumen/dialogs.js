@@ -811,7 +811,7 @@ export class LichWindows {
 
   /** Listen for this character's windows. Called on every game connection. */
   watchHost() {
-    const session = /^\/s\/([^/]+)\//.exec(location.pathname)?.[1];
+    const session = /^(?:\/lumen)?\/s\/([^/]+)\//.exec(location.pathname)?.[1];
     if (!session) return; // Not behind tui-host.
     clearTimeout(this.hostRetry);
     this.host?.close();

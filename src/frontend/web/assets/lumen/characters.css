@@ -37,7 +37,28 @@ html, body.characters { height: auto; min-height: 100%; overflow: visible; }
 .person.away small { color: var(--ink-dim); font-size: 14px; }
 #wall > .connect-card { margin: 12vh auto 0; }
 
+.person .company { color: var(--ink-dim); font-size: 14px; white-space: nowrap; }
+.none { display: none !important; }
+
+/* A desktop has the room: every card is the same size, on a grid, with a
+   place kept for each part so nothing moves as it comes and goes. */
+@media (min-width: 760px) {
+  #wall { display: grid; grid-template-columns: repeat(auto-fit, 400px); grid-auto-rows: 1fr; align-items: stretch; justify-content: center; gap: 20px; padding-top: 20px; }
+  .party, .party.together { display: contents; }
+  .party > h2 { display: none; }
+  .person { width: auto; min-height: 450px; padding: 18px 20px; gap: 12px; grid-template-rows: auto auto 1fr auto auto; align-content: stretch; }
+  .person header { min-height: 27px; } .person header strong { font-size: 25px; }
+  .person .where { min-height: 1.4em; }
+  .vital-sheet { gap: 20px; } .wound-figure { flex-basis: 96px; } .wound-figure .figure { height: 190px; } .bars { gap: 9px; }
+  .person .chips.none { display: flex !important; } .person .chips { height: 58px; align-content: flex-start; overflow: hidden; }
+  .person .hands-line.none { display: grid !important; } .person .hands-line { height: 64px; align-content: start; }
+  .person.away { grid-template: none; align-content: center; justify-items: center; gap: 12px; text-align: center; }
+  .person.away :is(.icon, .spinner) { width: 64px; height: 64px; } .person.away strong { font-size: 25px; } .person.away small { font-size: 16px; }
+  #wall > .connect-card { grid-column: 1 / -1; }
+}
+
 @media (max-width: 759px) {
+  .person .company { display: none; }
   .wall-bar { padding: 10px 12px; }
   #wall { padding: 2px 10px 24px; gap: 10px; }
   .person, .party { width: 100%; max-width: none; }
