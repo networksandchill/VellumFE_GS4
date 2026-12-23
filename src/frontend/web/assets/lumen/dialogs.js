@@ -674,6 +674,8 @@ export class LichWindows {
   constructor(ctx) {
     this.ctx = ctx;
     this.open = new Map();
+    /** Windows the host serves, by its id. */
+    this.hosted = new Map();
     this.drafts = globalThis.WebuiCore.createDraftStore();
     this.renderer = globalThis.WebuiRender.create({
       drafts: this.drafts,
@@ -686,9 +688,12 @@ export class LichWindows {
   }
 
   menuItems() {
-    return this.ctx.session.webui.pages.map((page) => ({
-      label: page.title || page.id, icon: "window", hint: page.script, run: () => this.show(page.id),
-    }));
+    return [
+      ...[...this.hosted.values()].map(({ el, name }) => ({ label: name, icon: "window", hint: "open", run: () => this.raise(el) })),
+      ...this.ctx.session.webui.pages.map((page) => ({
+        label: page.title || page.id, icon: "window", hint: page.script, run: () => this.show(page.id),
+      })),
+    ];
   }
 
   show(page) {
@@ -698,28 +703,108 @@ export class LichWindows {
     }
     const spec = this.ctx.session.webui.pages.find((entry) => entry.id === page);
     const body = h("div.lich-body", null, emptyNote("Loading…"));
-    const bar = h("header", null, icon("window"), h("strong", null, spec?.title || page), iconButton("close", "Close", () => this.close(page)));
-    const el = h("section.lich-window", { role: "dialog", "aria-label": spec?.title || page }, bar, body);
+    const { el } = this.frame(spec?.title || page, body, () => this.close(page));
     if (spec?.size) el.style.width = `${Math.min(innerWidth - 32, spec.size[0] + 34)}px`;
-    const offset = 60 + this.open.size * 28;
+    this.open.set(page, { el, body, seq: 0, tree: null });
+    this.ctx.session.sendFrame("webui_subscribe", { page });
+  }
+
+  /** A window on the page: title bar to drag it by, close button, body. */
+  frame(name, body, onclose) {
+    const title = h("strong", null, name);
+    const bar = h("header", null, icon("window"), title, iconButton("close", "Close", onclose));
+    const el = h("section.lich-window", { role: "dialog", "aria-label": name }, bar, body);
+    const offset = 60 + ((this.open.size + this.hosted.size) % 8) * 28;
     el.style.left = `${offset}px`;
     el.style.top = `${offset}px`;
     bar.addEventListener("pointerdown", (event) => {
       if (event.target.closest("button")) return;
       const [dx, dy] = [event.clientX - el.offsetLeft, event.clientY - el.offsetTop];
       bar.setPointerCapture(event.pointerId);
+      // An iframe under the pointer would swallow the moves.
+      el.classList.add("moving");
       const move = (moved) => {
         el.style.left = `${Math.max(0, Math.min(innerWidth - 80, moved.clientX - dx))}px`;
         el.style.top = `${Math.max(0, Math.min(innerHeight - 40, moved.clientY - dy))}px`;
       };
       bar.addEventListener("pointermove", move);
-      bar.addEventListener("lostpointercapture", () => bar.removeEventListener("pointermove", move), { once: true });
+      bar.addEventListener("lostpointercapture", () => {
+        el.classList.remove("moving");
+        bar.removeEventListener("pointermove", move);
+      }, { once: true });
     });
     el.addEventListener("pointerdown", () => this.raise(el));
     document.body.append(el);
-    this.open.set(page, { el, body, seq: 0, tree: null });
     this.raise(el);
-    this.ctx.session.sendFrame("webui_subscribe", { page });
+    return { el, title };
+  }
+
+  // Lich 5.28 and later serves its windows itself. `tui-host` runs Lich, so it
+  // hears of each one and serves it to us as a page to put in an iframe.
+
+  /** Listen for this character's windows. Called on every game connection. */
+  watchHost() {
+    const session = /^\/s\/([^/]+)\//.exec(location.pathname)?.[1];
+    if (!session) return; // Not behind tui-host.
+    clearTimeout(this.hostRetry);
+    this.host?.close();
+    const url = `${location.origin.replace(/^http/, "ws")}/ws/${session}/windows`;
+    const socket = new WebSocket(url);
+    this.host = socket;
+    let heard = false;
+    socket.onopen = () => socket.send(JSON.stringify({ t: "auth", token: this.ctx.session.token }));
+    socket.onmessage = ({ data }) => {
+      if (this.host !== socket) return;
+      const event = JSON.parse(data);
+      if (event.t === "lich_windows") {
+        heard = true;
+        for (const id of this.hosted.keys()) if (!event.open.includes(id)) this.dropHosted(id);
+      } else if (event.t === "lich_window") this.showHosted(event);
+      else if (event.t === "lich_window_closed") this.dropHosted(event.id);
+    };
+    // Never answered means a host without this, or a refusal: leave it be.
+    socket.onclose = () => {
+      if (this.host === socket && heard) this.hostRetry = setTimeout(() => this.watchHost(), 3000);
+    };
+  }
+
+  showHosted({ id, src, w, h: height }) {
+    const url = new URL(`/${src}`, location.origin).href;
+    if (this.hosted.get(id)?.url === url) return;
+    this.dropHosted(id);
+    // The host admits the iframe, which can carry no header, by this cookie.
+    document.cookie = `vellum_tui=${encodeURIComponent(this.ctx.session.token)}; path=/l/; SameSite=Strict${location.protocol === "https:" ? "; Secure" : ""}`;
+    const page = h("iframe.lich-page", { src: url, title: "Lich window" });
+    const { el, title } = this.frame("Lich", page, () => {
+      if (this.host?.readyState === 1) this.host.send(JSON.stringify({ t: "lich_close", id }));
+      this.dropHosted(id);
+    });
+    el.classList.add("hosted");
+    el.style.width = `${Math.min(innerWidth - 32, w || 560)}px`;
+    el.style.height = `${Math.min(innerHeight - 90, (height || 440) + 36)}px`;
+    const entry = { el, url, name: "Lich window" };
+    this.hosted.set(id, entry);
+    page.addEventListener("load", () => {
+      // Same origin through the host, so the window can take the page's title.
+      const inside = page.contentDocument;
+      const follow = () => {
+        const name = inside?.title?.trim();
+        if (!name || name === entry.name) return;
+        entry.name = title.textContent = name;
+        el.setAttribute("aria-label", name);
+        this.ctx.onwindows?.();
+      };
+      follow();
+      if (inside?.head) new MutationObserver(follow).observe(inside.head, { subtree: true, childList: true, characterData: true });
+    });
+    this.ctx.onwindows?.();
+  }
+
+  dropHosted(id) {
+    if (!this.hosted.has(id)) return;
+    this.hosted.get(id).el.remove();
+    this.hosted.delete(id);
+    this.ctx.onwindows?.();
   }
 
   raise(el) {
@@ -742,6 +827,7 @@ export class LichWindows {
    * already talking to Lich's window server.
    */
   resubscribe() {
+    this.watchHost();
     if (this.ctx.view()?.session?.webui_available) this.ctx.session.sendFrame("webui_connect");
     for (const [page, entry] of this.open) {
       entry.seq = 0;

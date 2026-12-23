@@ -604,6 +604,7 @@ for (const [title, , items] of MENUS) {
 function paintLichMenu() {
   $("lich-menu").hidden = !lichItems().length;
 }
+ctx.onwindows = paintLichMenu;
 paintLichMenu();
 
 function palette() {

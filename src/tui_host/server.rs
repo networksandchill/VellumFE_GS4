@@ -120,6 +120,20 @@ impl HostState {
         }
         relay::endpoint_on_port(name.parse().ok()?)
     }
+
+    /// The configured session behind `/s/<name>/`, where `name` may also be
+    /// the port of its Vellum web server.
+    fn session_behind(&self, name: &str) -> Option<String> {
+        if let Some(spec) = self.cfg.session(name) {
+            return Some(spec.name.clone());
+        }
+        let port: u16 = name.parse().ok()?;
+        self.cfg
+            .sessions
+            .iter()
+            .find(|spec| self.endpoint_for(&spec.name).is_some_and(|e| e.port == port))
+            .map(|spec| spec.name.clone())
+    }
 }
 
 /// Constant-time comparison (length still leaks; tokens are fixed length).
@@ -232,6 +246,7 @@ fn router(state: Shared) -> Router {
         .route("/api/sessions/{name}/start", post(start_session))
         .route("/api/sessions/{name}/stop", post(stop_session))
         .route("/ws/{name}", get(term_ws))
+        .route("/ws/{name}/windows", get(windows_ws))
         .route("/s/{name}/ws", get(relay_ws))
         .route("/s/{name}", get(relay_bare))
         .route("/s/{name}/", get(relay_root))
@@ -618,6 +633,85 @@ fn lich_frame(name: &str, event: &lich::Event) -> Message {
         })),
         lich::Event::Closed(id) => frame(serde_json::json!({"t":"lich_window_closed","id":id})),
         lich::Event::OpenUrl(url) => frame(serde_json::json!({"t":"open_url","url":url})),
+    }
+}
+
+/// Only a session's Lich windows, for pages that draw the game themselves
+/// (Lumen) and so never attach to the terminal. The browser authenticates as
+/// for the terminal and may send `lich_close`.
+async fn windows_ws(
+    State(state): State<Shared>,
+    Path(name): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    ws.on_upgrade(move |socket| windows_socket(socket, state, name))
+}
+
+async fn windows_socket(mut socket: WebSocket, state: Shared, name: String) {
+    let first = tokio::time::timeout(AUTH_TIMEOUT, socket.recv()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = first else {
+        return;
+    };
+    let authorized = matches!(
+        serde_json::from_str::<ClientFrame>(&text),
+        Ok(ClientFrame::Auth { token, .. }) if state.token_ok(&token)
+    );
+    let found = if authorized {
+        let state = Arc::clone(&state);
+        tokio::task::spawn_blocking(move || state.session_behind(&name))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let Some(name) = found else {
+        let error = if authorized {
+            "no such session"
+        } else {
+            "unauthorized"
+        };
+        let _ = socket
+            .send(frame(serde_json::json!({"t":"error","error":error})))
+            .await;
+        return;
+    };
+    let (open, mut events) = state.lich.subscribe(&name);
+    // The whole list first, so a returning page drops what closed meanwhile.
+    let ids: Vec<u64> = open.iter().map(|w| w.id).collect();
+    let mut greeting = vec![frame(serde_json::json!({"t":"lich_windows","open":ids}))];
+    greeting.extend(
+        open.into_iter()
+            .map(|w| lich_frame(&name, &lich::Event::Opened(w))),
+    );
+    for message in greeting {
+        if socket.send(message).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(ClientFrame::LichClose { id }) = serde_json::from_str(&text) {
+                        state.lich.request_close(id);
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(_)) => {}
+            },
+            event = events.recv() => match event {
+                // The game connection carries links to open by itself.
+                Ok(lich::Event::OpenUrl(_)) => {}
+                Ok(event) => {
+                    if socket.send(lich_frame(&name, &event)).await.is_err() {
+                        return;
+                    }
+                }
+                // Missed some: the page reconnects and gets the list again.
+                Err(_) => return,
+            },
+        }
     }
 }
 
@@ -1074,6 +1168,35 @@ mod integration {
             get(addr, &format!("/s/1/sessions?token={TOKEN}")).await.0,
             404
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn windows_socket_checks_the_token_and_lists_windows() {
+        let addr = start().await;
+        let mut first = Vec::new();
+        for (name, token) in [("sh", "wrong"), ("nope", TOKEN), ("sh", TOKEN)] {
+            let (mut ws, _) =
+                tokio_tungstenite::connect_async(format!("ws://{addr}/ws/{name}/windows"))
+                    .await
+                    .unwrap();
+            ws.send(Tg::text(format!(r#"{{"t":"auth","token":"{token}"}}"#)))
+                .await
+                .unwrap();
+            let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let v: serde_json::Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            first.push(v);
+        }
+        assert_eq!(first[0]["error"], "unauthorized");
+        assert_eq!(first[1]["error"], "no such session");
+        assert_eq!(first[2]["t"], "lich_windows");
+        assert_eq!(first[2]["open"], serde_json::json!([]));
+        // Listening for windows must not start the character.
+        let (_, body) = get(addr, &format!("/api/sessions?token={TOKEN}")).await;
+        assert!(body.contains(r#""running":false"#), "{body}");
     }
 
     async fn recv_until(

@@ -509,6 +509,9 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 
 .lich-window { position: fixed; z-index: 20; display: flex; flex-direction: column; min-width: 260px; max-width: calc(100vw - 16px); max-height: 80dvh; background: var(--panel-solid); border: 1px solid var(--gold); border-radius: 7px; box-shadow: 0 16px 50px rgb(0 0 0 / .5); resize: both; overflow: hidden; }
 .lich-window header { display: flex; align-items: center; gap: 8px; padding: 4px 5px 4px 12px; background: var(--well); border-bottom: 1px solid var(--rule); color: var(--gold-bright); cursor: move; touch-action: none; }
+.lich-page { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--surface); }
+.lich-window.moving .lich-page { pointer-events: none; }
+[data-mode="compact"] .lich-window.hosted { inset: 8px !important; width: auto !important; height: auto !important; max-height: none; resize: none; }
 .lich-window strong { flex: 1; font: 700 15px/1 var(--caps); }
 /* webui.css is shared with the phone client; give it this theme's colors. */
 .lich-body { --bg: var(--surface); --bg-panel: var(--raised); --border: color-mix(in srgb, var(--gold) 45%, transparent); --fg: var(--ink); --fg-dim: var(--ink-dim); overflow: auto; padding: 12px; }
