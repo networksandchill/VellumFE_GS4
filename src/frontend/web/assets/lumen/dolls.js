@@ -18,6 +18,9 @@ export function parseFile(file) {
   return figure ? { style: style || set, figure } : { style: stem, figure: null };
 }
 
+/** Where a picture is. A changed one has a new address, so browsers keep them. */
+export const dollPath = ({ file, version }) => `dolls/${encodeURIComponent(file)}${version ? `?v=${version}` : ""}`;
+
 export function groupStyles(dolls) {
   const styles = new Map();
   for (const doll of dolls) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chooseDoll, groupStyles, parseFile, sortStyles } from "./dolls.js";
+import { chooseDoll, dollPath, groupStyles, parseFile, sortStyles } from "./dolls.js";
 
 const files = ["stealth_male.png", "stealth_female.png", "stealth_male_rogues_black_leather.png",
   "stealth_female_rogues_black_leather.png", "stealth_male_amber.png", "dwarf_ranger.png"];
@@ -22,4 +22,9 @@ test("a doll follows the class unless one was chosen", () => {
   assert.equal(pick({ style: "drawn" }, "Rogue"), undefined);
   assert.equal(chooseDoll(undefined, "Rogue", new Map()), null);
   assert.equal(sortStyles(styles)[0].name, "Rogue's black leather");
+});
+
+test("a picture's address changes when the picture does", () => {
+  assert.equal(dollPath({ file: "a b.png", version: "1f-2" }), "dolls/a%20b.png?v=1f-2");
+  assert.equal(dollPath({ file: "a.png" }), "dolls/a.png");
 });

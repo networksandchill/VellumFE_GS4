@@ -73,3 +73,19 @@ test("requests fail at once while offline", async () => {
   });
   await assert.rejects(session.request("settings_get"), /Not connected/);
 });
+
+test("a page greeted before the host knew the character learns the name later", () => {
+  const { session, receive } = connected();
+  receive("hello", { session: "e2", character: null, streams: [] });
+  receive("snapshot", { mode: "full" });
+  const names = [];
+  session.subscribe((event) => names.push(event.state?.character));
+  receive("lumen_config", { global: {}, character: null, character_name: null });
+  assert.ok(!names.includes("Irim"));
+  receive("lumen_config", { global: {}, character: {}, character_name: "Irim" });
+  assert.equal(names.at(-1), "Irim");
+  // Once known, settings never rename the player.
+  receive("lumen_config", { global: {}, character: {}, character_name: "Other" });
+  assert.equal(names.at(-1), "Irim");
+  session.close();
+});

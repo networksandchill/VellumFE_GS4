@@ -985,11 +985,14 @@ async fn relay_get(
         None => rest,
     };
     match relay::fetch(&endpoint, path).await {
-        Ok((status, content_type, body)) => Response::builder()
-            .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
-            .header(header::CONTENT_TYPE, content_type)
-            .header(header::CACHE_CONTROL, "no-cache")
-            .body(Body::from(body))
+        Ok(reply) => Response::builder()
+            .status(StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY))
+            .header(header::CONTENT_TYPE, reply.content_type)
+            .header(
+                header::CACHE_CONTROL,
+                reply.cache_control.as_deref().unwrap_or("no-cache"),
+            )
+            .body(Body::from(reply.body))
             .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response()),
         Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
     }

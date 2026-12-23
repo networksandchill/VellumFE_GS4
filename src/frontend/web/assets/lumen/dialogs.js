@@ -120,7 +120,7 @@ function appearancePage(body, ctx) {
     toggle("backdrop", "Scenic backdrop", "The landscape behind the windows. The Terminal theme never shows it"),
     toggle("prompts", "Show prompts", "The bare > lines between game messages"),
     toggle("numpad", "Numpad walks", "8 north, 5 out, 0 down, . up"),
-    h("div.row", null, h("button.button", { onclick: () => { ctx.workspace.reset(); ctx.toast("Windows are back in their original places"); } }, "Reset window layout")),
+    h("div.row", null, h("button.button", { onclick: () => { ctx.workspace.reset(); ctx.toast("Windows are back in their default places"); } }, "Reset window layout")),
   );
 }
 

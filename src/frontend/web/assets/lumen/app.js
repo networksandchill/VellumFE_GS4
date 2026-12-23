@@ -3,7 +3,7 @@ import DesktopInteractionCoordinator from "../despana/interactions.js";
 import { DesktopMacros } from "../despana/macros.js";
 import { SharedConfig } from "./config.js";
 import { thisDevice } from "./device.js";
-import { chooseDoll, groupStyles } from "./dolls.js";
+import { chooseDoll, dollPath, groupStyles } from "./dolls.js";
 import { ConnectScreen, LichWindows, expandPanel, openSettings, settingsPages } from "./dialogs.js";
 import { h, icon } from "./dom.js";
 import { GameSession } from "./game-session.js";
@@ -128,6 +128,16 @@ config.listeners.add(() => {
   workspace.redraw("injuries");
 });
 
+/** What "Reset layout" goes back to, and what a new character starts with. */
+function keepLayout(scope) {
+  if (!config.canSave(scope)) {
+    toast("The settings haven't arrived yet. Try again in a moment.", "error");
+    return;
+  }
+  config.patch(scope, { defaultLayout: workspace.layout });
+  toast(scope === "global" ? "New characters will start with these windows" : `${character}'s layout resets to these windows from now on`);
+}
+
 let askedAt = -Infinity;
 const loadConfig = () => {
   askedAt = performance.now();
@@ -136,7 +146,8 @@ const loadConfig = () => {
 
 /** At a login the page can be here before the host knows who is playing. */
 function settleConfig() {
-  if (character && !config.isFor(character) && performance.now() - askedAt > 1000) loadConfig();
+  const settled = config.characterName && (!character || config.isFor(character));
+  if (view?.connection.status === "connected" && !settled && performance.now() - askedAt > 1000) loadConfig();
 }
 
 // ---- Injury dolls ------------------------------------------------------------------------
@@ -158,7 +169,7 @@ async function loadDolls() {
   try {
     const reply = await fetch(ctx.assetUrl("dolls.json"));
     if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
-    const dolls = (await reply.json()).map((doll) => ({ ...doll, src: ctx.assetUrl(`dolls/${encodeURIComponent(doll.file)}`) }));
+    const dolls = (await reply.json()).map((doll) => ({ ...doll, src: ctx.assetUrl(dollPath(doll)) }));
     ctx.dolls.styles = groupStyles(dolls);
     workspace.redraw("injuries");
   } catch {
@@ -595,6 +606,12 @@ function windowItems() {
         label, checked: !workspace.layout.collapsed.includes(zone), hint: showKey(keyOf(zone, prefs.get("keys"))), run: () => workspace.toggleZone(zone),
       })),
       { label: "Reset layout", icon: "refresh", run: () => workspace.reset() },
+      {
+        label: "Make this layout the default", icon: "window", items: [
+          { label: `For ${character || "this character"}`, icon: "person", run: () => keepLayout("character") },
+          { label: "For new characters", icon: "plus", run: () => keepLayout("global") },
+        ],
+      },
     ]),
   ];
 }

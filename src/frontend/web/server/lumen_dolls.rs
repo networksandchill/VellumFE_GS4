@@ -20,6 +20,8 @@ use super::{token_matches, WebState};
 #[derive(Serialize)]
 struct Doll {
     file: String,
+    /// Changes with the picture, so a browser can keep each one for good.
+    version: String,
     #[serde(flatten)]
     facts: DollSkinPayload,
 }
@@ -34,6 +36,18 @@ fn allowed(params: &HashMap<String, String>, state: &WebState) -> bool {
     params
         .get("token")
         .is_some_and(|token| token_matches(token, &state.auth_token))
+}
+
+fn version(picture: &std::path::Path) -> String {
+    let Ok(facts) = std::fs::metadata(picture) else {
+        return String::new();
+    };
+    let changed = facts
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |age| age.as_secs());
+    format!("{changed:x}-{:x}", facts.len())
 }
 
 /// CORS-open like `/doll.json`: the characters page asks sessions on other
@@ -60,6 +74,7 @@ async fn list(
                 parts: Default::default(),
             };
             Doll {
+                version: version(&image.abs_path),
                 file: image.file_name,
                 facts: payload_from_doll(&skin, None),
             }
@@ -89,11 +104,17 @@ async fn picture(
         Some(ext) if ext.eq_ignore_ascii_case("bmp") => "image/bmp",
         _ => "image/jpeg",
     };
+    // The list gives each picture an address of its own that changes with it.
+    let keep = if params.get("v").is_some_and(|v| !v.is_empty()) {
+        "private, max-age=31536000, immutable"
+    } else {
+        "private, max-age=86400"
+    };
     match tokio::fs::read(&image.abs_path).await {
         Ok(bytes) => (
             [
                 (header::CONTENT_TYPE, kind),
-                (header::CACHE_CONTROL, "private, max-age=86400"),
+                (header::CACHE_CONTROL, keep),
             ],
             bytes,
         )

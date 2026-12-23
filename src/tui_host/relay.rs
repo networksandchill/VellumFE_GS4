@@ -239,12 +239,20 @@ pub async fn pipe_websocket(mut browser: WebSocket, endpoint: WebEndpoint, host_
     }
 }
 
-/// Fetch `path?query` from the session's web server (GET only). Returns
-/// status, content type and body.
+/// What a session's web server answered.
+pub struct Fetched {
+    pub status: u16,
+    pub content_type: String,
+    /// How long the browser may keep it, as that server put it.
+    pub cache_control: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// Fetch `path?query` from the session's web server (GET only).
 pub async fn fetch(
     endpoint: &WebEndpoint,
     path_and_query: String,
-) -> Result<(u16, String, Vec<u8>), String> {
+) -> Result<Fetched, String> {
     let url = format!(
         "http://{}:{}/{}",
         host_for_url(&endpoint.host),
@@ -262,6 +270,7 @@ pub async fn fetch(
         };
         let status = response.status();
         let content_type = response.content_type().to_string();
+        let cache_control = response.header("cache-control").map(str::to_owned);
         let mut body = Vec::new();
         use std::io::Read;
         response
@@ -269,7 +278,12 @@ pub async fn fetch(
             .take(32 * 1024 * 1024)
             .read_to_end(&mut body)
             .map_err(|e| e.to_string())?;
-        Ok((status, content_type, body))
+        Ok(Fetched {
+            status,
+            content_type,
+            cache_control,
+            body,
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -292,6 +306,28 @@ mod tests {
             .expect("test process has a parent");
         assert!(descends_from(&system, me, parent));
         assert!(!descends_from(&system, parent, me));
+    }
+
+    /// Without it a browser fetches every injury doll again on each visit.
+    #[tokio::test]
+    async fn the_servers_cache_rule_survives_the_relay() {
+        use axum::{http::header::CACHE_CONTROL, routing::get, Router};
+        let app = Router::new()
+            .route("/kept", get(|| async { ([(CACHE_CONTROL, "max-age=9")], "x") }))
+            .route("/plain", get(|| async { "y" }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = WebEndpoint {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            character: "Irim".into(),
+            token: None,
+        };
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let kept = fetch(&endpoint, "kept?v=1".into()).await.unwrap();
+        assert_eq!((kept.status, kept.body.as_slice()), (200, &b"x"[..]));
+        assert_eq!(kept.cache_control.as_deref(), Some("max-age=9"));
+        let plain = fetch(&endpoint, "plain".into()).await.unwrap();
+        assert_eq!(plain.cache_control, None);
     }
 
     #[test]

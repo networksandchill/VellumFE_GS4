@@ -82,7 +82,18 @@ export class GameSession extends DesktopSession {
     super._handleSnapshot(payload);
   }
 
+  /**
+   * A page opened in the first moments of a login is greeted before the host
+   * knows who is playing, and only a greeting carries the name.
+   */
+  _learnCharacter(name) {
+    if (!name || this._state.character) return;
+    this._replaceState({ character: name });
+    this._emit("state", { changed: Object.freeze(["character"]) });
+  }
+
   _handleDelta(type, seq, payload) {
+    if (type === "lumen_config") this._learnCharacter(payload?.character_name);
     if (REPLIES.has(type)) {
       // Without a request id it announces a change made in another browser.
       if (type === "lumen_config" && !payload?.request_id) {

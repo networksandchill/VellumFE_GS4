@@ -121,6 +121,10 @@ export class Workspace {
     } else if (readJson(`lumen-layout:${name}`)) {
       // From before the host kept layouts: move this browser's there.
       this.ctx.config.patch("character", { layout: this.layout });
+    } else {
+      const next = this.usualLayout();
+      drawn = JSON.stringify(next) === JSON.stringify(this.layout);
+      this.layout = next;
     }
     const tabs = model.normalizePhoneTabs(saved.phone?.tabs);
     if (tabs.join() !== this.strip.tabs.join()) {
@@ -137,7 +141,13 @@ export class Workspace {
   }
 
   reset() {
-    this.commit(model.defaultLayout());
+    this.commit(this.usualLayout());
+  }
+
+  /** The character's own default, the one for everybody, or Lumen's. */
+  usualLayout() {
+    const { config } = this.ctx;
+    return model.normalizeLayout(config.get("character").defaultLayout || config.get("global").defaultLayout);
   }
 
   // ---- Panels ----------------------------------------------------------------

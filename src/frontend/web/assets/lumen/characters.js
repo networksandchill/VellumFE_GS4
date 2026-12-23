@@ -1,6 +1,6 @@
 /** Every character at a glance; picking one opens Lumen for it. */
 import { thisDevice } from "./device.js";
-import { chooseDoll, groupStyles } from "./dolls.js";
+import { chooseDoll, dollPath, groupStyles } from "./dolls.js";
 import { h, icon } from "./dom.js";
 import { bodyFigure, paintFigure, withoutMinorScars } from "./figure.js";
 import { openMenu } from "./menus.js";
@@ -126,11 +126,11 @@ function watch(peer) {
 async function loadDolls(peer) {
   if (dolls) return;
   dolls = new Map();
-  const url = (path) => `${PairingCore.sessionHttpBase(location, peer.port)}/${path}?token=${encodeURIComponent(token)}`;
+  const url = (path) => `${PairingCore.sessionHttpBase(location, peer.port)}/${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
   try {
     const reply = await fetch(url("dolls.json"));
     if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
-    dolls = groupStyles((await reply.json()).map((doll) => ({ ...doll, src: url(`dolls/${encodeURIComponent(doll.file)}`) })));
+    dolls = groupStyles((await reply.json()).map((doll) => ({ ...doll, src: url(dollPath(doll)) })));
     schedule();
   } catch {
     dolls = null;
