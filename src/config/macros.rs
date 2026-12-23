@@ -59,6 +59,10 @@ pub struct MacroButton {
     /// Hex color for the button face (e.g. "#d9b44f").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Lumen picture by name (e.g. "sword", "g:dragon"); without one it is
+    /// guessed from the label and command. Other clients preserve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default)]
     pub confirm: bool,
     /// Type-in button: the client types `command` into its input box
@@ -162,18 +166,45 @@ impl MacrosConfig {
     /// Merge the local overlay onto the base: same-named groups gain the
     /// local buttons (appended), unknown local groups are added, floating
     /// buttons append. Everything from `local` is marked editable.
+    /// A local button that replaces a hidden base one of the same name takes
+    /// its place, so editing a button does not move it.
     pub fn merge(base: Self, mut local: Self) -> Self {
+        fn take(buttons: &mut Vec<MacroButton>, label: &str) -> Option<MacroButton> {
+            let at = buttons.iter().position(|b| b.label == label)?;
+            let mut button = buttons.remove(at);
+            button.editable = true;
+            Some(button)
+        }
         let mut merged = base;
+        for hidden in &local.hidden {
+            let (theirs, ours) = match &hidden.group {
+                Some(name) => (
+                    merged.groups.iter_mut().find(|g| g.name == *name).map(|g| &mut g.buttons),
+                    local.groups.iter_mut().find(|g| g.name == *name).map(|g| &mut g.buttons),
+                ),
+                None => (Some(&mut merged.floating), Some(&mut local.floating)),
+            };
+            let (Some(theirs), Some(ours)) = (theirs, ours) else {
+                continue;
+            };
+            if let Some(at) = theirs.iter().position(|b| b.label == hidden.label && !b.editable) {
+                if let Some(button) = take(ours, &hidden.label) {
+                    theirs[at] = button;
+                }
+            }
+        }
         // Apply tombstones to the base set before local buttons come in,
         // so a re-created button with a hidden label still shows.
         for hidden in &local.hidden {
             match &hidden.group {
                 Some(name) => {
                     if let Some(group) = merged.groups.iter_mut().find(|g| g.name == *name) {
-                        group.buttons.retain(|b| b.label != hidden.label);
+                        group.buttons.retain(|b| b.editable || b.label != hidden.label);
                     }
                 }
-                None => merged.floating.retain(|b| b.label != hidden.label),
+                None => merged
+                    .floating
+                    .retain(|b| b.editable || b.label != hidden.label),
             }
         }
         merged.groups.retain(|g| !g.buttons.is_empty());
@@ -202,15 +233,26 @@ impl MacrosConfig {
     /// Insert or replace a button in this (local-overlay) config.
     /// `group`: Some(name) targets a rail group (created if missing),
     /// None targets the floating set. `original` identifies an existing
-    /// local button being edited: (group name or None-for-floating, label).
+    /// local button being edited: (group name or None-for-floating, label);
+    /// within one group the new version keeps its place.
     pub fn upsert_button(
         &mut self,
         group: Option<&str>,
         button: MacroButton,
         original: Option<(Option<&str>, &str)>,
     ) {
-        if let Some(original) = original {
-            self.delete_button(original.0, original.1);
+        if let Some((from, label)) = original {
+            if from == group {
+                let buttons = match group {
+                    Some(name) => self.groups.iter_mut().find(|g| g.name == name).map(|g| &mut g.buttons),
+                    None => Some(&mut self.floating),
+                };
+                if let Some(old) = buttons.and_then(|all| all.iter_mut().find(|b| b.label == label)) {
+                    *old = button;
+                    return;
+                }
+            }
+            self.delete_button(from, label);
         }
         match group {
             Some(name) => match self.groups.iter_mut().find(|g| g.name == name) {
@@ -222,6 +264,14 @@ impl MacrosConfig {
             },
             None => self.floating.push(button),
         }
+    }
+
+    pub fn has_button(&self, group: Option<&str>, label: &str) -> bool {
+        let buttons = match group {
+            Some(name) => self.groups.iter().find(|g| g.name == name).map(|g| &g.buttons),
+            None => Some(&self.floating),
+        };
+        buttons.is_some_and(|all| all.iter().any(|b| b.label == label))
     }
 
     /// Remove a button by (group-or-floating, label). Returns true if
@@ -549,5 +599,40 @@ mod tests {
         assert_eq!(macros.resolve("g:9:b:0"), None);
         assert_eq!(macros.resolve("bogus"), None);
         assert_eq!(macros.resolve("g:0:b:0:o:5"), None);
+    }
+
+    #[test]
+    fn edited_buttons_keep_their_place_and_icon() {
+        let button = |label: &str, icon: Option<&str>| MacroButton {
+            label: label.into(),
+            command: Some("look".into()),
+            icon: icon.map(str::to_string),
+            ..Default::default()
+        };
+        let base = MacrosConfig {
+            groups: vec![MacroGroup {
+                name: "A".into(),
+                buttons: ["one", "two", "three"].map(|l| button(l, None)).to_vec(),
+            }],
+            ..Default::default()
+        };
+        let mut local = MacrosConfig::default();
+        local.hide_button(Some("A"), "two");
+        local.upsert_button(Some("A"), button("two", Some("g:dragon")), Some((Some("A"), "two")));
+        local.upsert_button(Some("A"), button("four", None), None);
+        local.upsert_button(Some("A"), button("five", None), None);
+        local.upsert_button(Some("A"), button("4", Some("sword")), Some((Some("A"), "four")));
+        let local: MacrosConfig =
+            toml::from_str(&toml::to_string_pretty(&local).unwrap()).unwrap();
+        let merged = MacrosConfig::merge(base.clone(), local.clone());
+        let labels = |m: &MacrosConfig| -> Vec<String> {
+            m.groups[0].buttons.iter().map(|b| b.label.clone()).collect()
+        };
+        assert_eq!(labels(&merged), ["one", "two", "three", "4", "five"]);
+        assert_eq!(merged.groups[0].buttons[1].icon.as_deref(), Some("g:dragon"));
+        // Deleting the edited one must not bring the base one back.
+        let mut without = local;
+        without.delete_button(Some("A"), "two");
+        assert_eq!(labels(&MacrosConfig::merge(base, without)), ["one", "three", "4", "five"]);
     }
 }

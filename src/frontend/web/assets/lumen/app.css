@@ -493,6 +493,19 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 .field textarea { font-family: var(--mono); font-size: 13.5px; resize: vertical; }
 .field .row { margin: 0; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.key-row { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.key-row > span, .key-row > input { flex: 1; min-width: 0; } .key-row > small { color: var(--ink-faint); font-size: 13.5px; } .key-row > .icon { color: var(--ink-dim); }
+.key-field { display: grid; justify-items: end; } .key-field > div { display: flex; align-items: center; gap: 2px; } .key-field small { max-width: 300px; text-align: right; font-size: 13px; } .key-field small:empty { display: none; }
+.key { min-width: 104px; height: 32px; padding: 0 10px; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 5px; background: var(--raised); font: 500 14px/1 var(--ui); }
+.key:hover { border-color: var(--gold); } .key.none { color: var(--ink-faint); background: none; } .key.listening { border-color: var(--gold-bright); color: var(--gold-bright); }
+.key-row + .button { margin-top: 10px; } .field .key-field { justify-items: start; } .field .key-field small { text-align: left; }
+.icon-picker .button .icon { width: 20px; height: 20px; } .icon-picker .button .icon:last-child { width: 14px; height: 14px; }
+.icon-drawer { margin-top: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--well); }
+.icon-drawer input { flex: 1; } .icon-grid { max-height: 300px; overflow-y: auto; }
+.icon-grid section { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: 4px; } .icon-grid h4 { grid-column: 1 / -1; margin: 8px 0 1px; font-size: 13.5px; color: var(--ink-dim); }
+.glyph { display: grid; place-items: center; height: 42px; border: 1px solid transparent; border-radius: 5px; color: var(--ink-dim); } .glyph .icon { width: 24px; height: 24px; }
+.glyph:hover { color: var(--gold-bright); background: var(--raised); } .glyph[aria-pressed="true"] { border-color: var(--gold-bright); color: var(--gold-bright); }
+.icon-drawer [hidden] { display: none; }
 .form-status { min-height: 1.4em; color: var(--ink-dim); }
 .expanded { width: calc(100vw - 48px); height: calc(100dvh - 48px); max-width: none; max-height: none; overflow: hidden; }
 .expanded .panel { position: absolute; }

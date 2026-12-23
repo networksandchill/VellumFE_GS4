@@ -6,8 +6,9 @@
 import { projectInventoryItems } from "../despana/inventory-tree.js";
 import { isCommandMacro } from "../despana/macros.js";
 import { h, icon, iconButton, emptyNote, renderIfChanged } from "./dom.js";
-import { bodyFigure, paintFigure } from "./figure.js";
-import { actionIcon } from "./icons.js";
+import { bodyFigure, paintFigure, withoutMinorScars } from "./figure.js";
+import { actionIcon, buttonIcon } from "./icons.js";
+import { showKey } from "./keys.js";
 import { MapView } from "./map-view.js";
 import { openMenu } from "./menus.js";
 import { EFFECT_KINDS } from "./prefs.js";
@@ -45,23 +46,34 @@ function entityLink(entity) {
   return node;
 }
 
+/** Total experience at which a character is capped. */
+export const EXP_CAP = 7572500;
+
+/** Rounded down, so 100% means capped. */
+export const percentOfCap = (total) => `${(Math.floor((total / EXP_CAP) * 10000 + 1e-6) / 100).toFixed(2)}%`;
+
 // ---- Character -------------------------------------------------------------
 
 const character = {
   id: "character", title: "Character", icon: "person",
   slices: ["hands", "preparedSpell", "charInfo", "character", "session"],
-  create() {
+  menu: ({ prefs }) => [{
+    label: "Experience as percent of cap", icon: "star", checked: prefs.get("expOfCap"), keep: true,
+    run: () => prefs.set({ expOfCap: !prefs.get("expOfCap") }),
+  }],
+  create(ctx) {
     const el = h("div.pad.character");
     return {
       el,
       update(view) {
         const info = view.charInfo;
-        renderIfChanged(el, [view.hands, view.preparedSpell, info, view.character], () => {
+        const ofCap = ctx.prefs.get("expOfCap");
+        renderIfChanged(el, [view.hands, view.preparedSpell, info, view.character, ofCap], () => {
           const held = (item) => (item && item !== "Empty" ? h("b", null, item) : h("i", null, "empty"));
           const spell = view.preparedSpell && view.preparedSpell !== "None" ? view.preparedSpell : null;
           const { mind, encumbrance, fieldExp } = info.gauges;
           const facts = info.experience.map((line) => /^([^:]+):\s*(.+)$/.exec(line)).filter(Boolean)
-            .filter(([, key]) => !/^(mind|level|field)/i.test(key));
+            .filter(([, key]) => !(ofCap ? /^(mind|level|field|next level)/i : /^(mind|level|field)/i).test(key));
           return [
             h("div.identity", null,
               h("strong", null, view.character || "—"),
@@ -75,7 +87,11 @@ const character = {
               `${fieldExp.value.toLocaleString()} / ${fieldExp.max.toLocaleString()}`, "gold") : null,
             encumbrance ? meter("Load", encumbrance.value, encumbrance.text || `${encumbrance.value}%`,
               encumbrance.value >= 50 ? "warn" : "") : null,
-            facts.length ? h("dl.facts", null, facts.map(([, key, value]) => [
+            ofCap || facts.length ? h("dl.facts", null, ofCap ? [
+              h("dt", null, "Experience cap"),
+              h("dd", { title: info.totalExp === null ? "The game hasn't said yet" : `${info.totalExp.toLocaleString()} of ${EXP_CAP.toLocaleString()} total experience` },
+                info.totalExp === null ? "—" : percentOfCap(info.totalExp)),
+            ] : null, facts.map(([, key, value]) => [
               h("dt", null, key), h("dd", null, value.replace(/ until next level$/, " exp")),
             ])) : null,
           ].filter(Boolean);
@@ -154,13 +170,17 @@ const effects = {
 
 const injuries = {
   id: "injuries", title: "Injuries", icon: "bandage", slices: ["injuries", "charInfo"],
+  menu: (ctx) => [{
+    label: "Hide rank 1 scars", icon: "bandage", checked: ctx.prefs.get("hideMinorScars"), keep: true,
+    run: () => ctx.prefs.set({ hideMinorScars: !ctx.prefs.get("hideMinorScars") }),
+  }, ctx.device === "mobile" ? null : { label: "Choose the doll…", icon: "person", run: () => ctx.openDialog("doll") }],
   create(ctx) {
     const figure = bodyFigure();
     return {
       el: h("div.pad.injuries", null, figure,
         ctx.device === "mobile" ? null : iconButton("gear", "Choose the doll", () => ctx.openDialog("doll"), { class: "doll-gear" })),
       update(view) {
-        paintFigure(figure, view.injuries, ctx.dolls.current());
+        paintFigure(figure, ctx.prefs.get("hideMinorScars") ? withoutMinorScars(view.injuries) : view.injuries, ctx.dolls.current());
       },
     };
   },
@@ -298,11 +318,11 @@ const actions = {
           groupButton.replaceChildren(group?.name || "Actions", icon("chevron"));
           return (group?.buttons || []).map((button) => {
             const tile = h("button.tile", {
-              title: [button.command?.replace(/\r/g, " ⏎ "), button.hotkey].filter(Boolean).join("  ·  ") || button.label,
+              title: [button.command?.replace(/\r/g, " ⏎ "), showKey(button.hotkey)].filter(Boolean).join("  ·  ") || button.label,
               style: { "--tone": button.color },
               onclick: () => runMacro(button, ctx, tile),
-            }, icon(actionIcon(button.label, button.command)), h("span", null, button.label),
-            button.hotkey ? h("kbd", null, button.hotkey) : null);
+            }, icon(buttonIcon(button)), h("span", null, button.label),
+            button.hotkey ? h("kbd", null, showKey(button.hotkey)) : null);
             return tile;
           });
         });

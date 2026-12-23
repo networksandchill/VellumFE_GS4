@@ -112,7 +112,7 @@ export class DesktopMacroEditor {
         if (hotkey && hotkey === existingKey) throw new Error("Hotkey already used by " + entry.button.label + ".");
       }
       const data = { label, group, hotkey: hotkey || null, command, confirm: this.field("confirm").checked,
-        color: this.selected?.button.color || null, insert: false, client: null, options: [],
+        color: this.selected?.button.color || null, icon: this.selected?.button.icon || null, insert: false, client: null, options: [],
         original: this.selected ? { group: this.selected.group, label: this.selected.button.label } : null };
       if (this.send({ kind: "macro-save", data })) this.pending = { kind: "save", data };
     } catch (error) { this.output.textContent = error.message; }

@@ -1,4 +1,4 @@
-import { ICONS } from "./icons.js";
+import { ICONS, iconMarkup } from "./icons.js";
 
 /** Build an element: h("button.tile", { onclick }, "Text", node, null). */
 export function h(spec, props = null, ...children) {
@@ -24,7 +24,7 @@ export function icon(name, className = "") {
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("class", `icon ${className}`.trim());
   svg.setAttribute("aria-hidden", "true");
-  svg.innerHTML = ICONS[name] || ICONS.spark;
+  svg.innerHTML = iconMarkup(name) || ICONS.spark;
   return svg;
 }
 

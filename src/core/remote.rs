@@ -80,6 +80,8 @@ pub struct RemoteMacroButton {
     pub hotkey: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     pub confirm: bool,
     /// Type-in button: the client inserts `command` into its input box
     /// instead of sending the id back (a trailing `\r` also submits).
@@ -305,6 +307,7 @@ impl RemoteMacros {
                 label: button.label.clone(),
                 hotkey: button.hotkey.clone(),
                 color: button.color.clone(),
+                icon: button.icon.clone(),
                 confirm: button.confirm,
                 insert: button.insert,
                 client: button.client.clone(),
@@ -755,6 +758,7 @@ pub enum RemoteEvent {
         /// Empty when the button is a menu (options-only) button.
         command: String,
         color: Option<String>,
+        icon: Option<String>,
         confirm: bool,
         /// Type-in button: the client inserts the text instead of
         /// sending the id (options carry their own flag).
@@ -1143,6 +1147,9 @@ pub struct RemoteCharInfo {
     pub level: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub experience: Vec<String>,
+    /// The game's "Total Exp": absorbed plus ascension experience.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_exp: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub encumbrance: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1483,6 +1490,7 @@ impl RemoteStateSnapshot {
                 info.profession = game_state.character.profession.clone();
                 info.level = crate::core::character_state::normalized_level_text(&exp.level_text)
                     .or_else(|| game_state.character.level.clone());
+                info.total_exp = exp.exp.map(|own| own + exp.ascension_exp.unwrap_or(0));
                 if !exp.level_text.is_empty() {
                     info.experience.push(exp.level_text.clone());
                 }
@@ -2304,6 +2312,23 @@ mod tests {
             .encumbrance
             .iter()
             .any(|l| l == "Light (17%)"));
+    }
+
+    #[test]
+    fn total_experience_adds_ascension_and_is_absent_until_known() {
+        let mut gs = GameState::new();
+        let total = |gs: &GameState| {
+            RemoteStateSnapshot::from_game_state(gs, &[])
+                .char_info
+                .total_exp
+        };
+        assert_eq!(total(&gs), None);
+        let exp = &mut gs.gs4_experience;
+        exp.update_exp_attrs(None, None, Some(21_717_015), None, None, None, None, None);
+        assert_eq!(total(&gs), Some(21_717_015));
+        let exp = &mut gs.gs4_experience;
+        exp.update_exp_attrs(None, None, None, Some(7_664_813), None, None, None, None);
+        assert_eq!(total(&gs), Some(29_381_828));
     }
 
     #[test]

@@ -2493,6 +2493,7 @@ fn handle_remote_event(
             hotkey,
             command,
             color,
+            icon,
             confirm,
             insert,
             client,
@@ -2509,6 +2510,7 @@ fn handle_remote_event(
                 client,
                 options,
                 color,
+                icon,
                 confirm,
                 insert,
                 ..Default::default()

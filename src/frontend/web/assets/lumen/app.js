@@ -7,7 +7,8 @@ import { chooseDoll, groupStyles } from "./dolls.js";
 import { ConnectScreen, LichWindows, expandPanel, openSettings, settingsPages } from "./dialogs.js";
 import { h, icon } from "./dom.js";
 import { GameSession } from "./game-session.js";
-import { actionIcon } from "./icons.js";
+import { actionIcon, buttonIcon } from "./icons.js";
+import { boundTo, eventKey, keyOf, showKey } from "./keys.js";
 import { closeMenu, openMenu, openPalette } from "./menus.js";
 import { PANELS, macroGroups, pickGroup, runMacro } from "./panels.js";
 import { Prefs, readJson, writeJson } from "./prefs.js";
@@ -510,6 +511,30 @@ input.addEventListener("keydown", (event) => {
   }
 });
 
+const toggleSide = (side) => (workspace.mode === "compact" ? workspace.openDrawer(side) : workspace.toggleZone(side));
+
+const KEY_ACTIONS = {
+  left: () => toggleSide("left"),
+  right: () => toggleSide("right"),
+  top: () => { if (workspace.mode !== "compact") workspace.toggleZone("top"); },
+  map: () => ctx.expandPanel("map"),
+  search: () => palette(),
+  settings: () => ctx.openDialog(),
+  command: () => input.focus(),
+};
+
+/** Run what the player bound to this key in Settings > Keybinds, if anything. */
+function pressKey(event) {
+  if (event.target !== input && event.target.closest?.("input, textarea, select, [contenteditable]")) return false;
+  const bound = boundTo(eventKey(event), { keys: prefs.get("keys"), keyCommands: prefs.get("keyCommands") });
+  if (!bound) return false;
+  event.preventDefault();
+  if (event.repeat) return true;
+  if (bound.id) KEY_ACTIONS[bound.id]();
+  else ctx.send(bound.command);
+  return true;
+}
+
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
@@ -517,6 +542,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   const blocked = Boolean(document.querySelector("dialog[open], .menu:popover-open")) || !$("connect").hidden;
+  if (!blocked && pressKey(event)) return;
   if (ctx.macros.handleKey(event, { commandInput: input, blocked }) || blocked) return;
   const elsewhere = event.target !== input && event.target.closest?.("input, textarea, select, [contenteditable]");
   if (elsewhere || event.isComposing) return;
@@ -556,7 +582,7 @@ function windowItems() {
     ...(workspace.mode === "compact" ? [] : [
       { heading: "Areas" },
       ...[["left", "Left column"], ["top", "Top row"], ["right", "Right column"]].map(([zone, label]) => ({
-        label, checked: !workspace.layout.collapsed.includes(zone), run: () => workspace.toggleZone(zone),
+        label, checked: !workspace.layout.collapsed.includes(zone), hint: showKey(keyOf(zone, prefs.get("keys"))), run: () => workspace.toggleZone(zone),
       })),
       { label: "Reset layout", icon: "refresh", run: () => workspace.reset() },
     ]),
@@ -618,7 +644,7 @@ function palette() {
   const nested = MENUS.flatMap(([group, , items]) => items().flatMap((item) => (item.items ? item.items : [item]))
     .filter((item) => item.run && !item.disabled).map((item) => ({ ...item, group })));
   const macros = ctx.macros.entries.map(({ button }) => ({
-    label: button.label, icon: actionIcon(button.label, button.command), group: "Action", run: () => runMacro(button, ctx, input),
+    label: button.label, icon: buttonIcon(button), group: "Action", run: () => runMacro(button, ctx, input),
   }));
   openPalette([...macros, ...nested], (text) => ctx.send(text));
 }
@@ -631,8 +657,8 @@ $("menu-button").addEventListener("click", () => openMenu($("menu-button"),
 $("palette-button").addEventListener("click", palette);
 if (!/Mac|iP/.test(navigator.platform)) $("palette-button").querySelector("kbd").textContent = "Ctrl K";
 $("place").addEventListener("click", () => workspace.reveal("room"));
-$("left-button").addEventListener("click", () => (workspace.mode === "compact" ? workspace.openDrawer("left") : workspace.toggleZone("left")));
-$("right-button").addEventListener("click", () => (workspace.mode === "compact" ? workspace.openDrawer("right") : workspace.toggleZone("right")));
+$("left-button").addEventListener("click", () => toggleSide("left"));
+$("right-button").addEventListener("click", () => toggleSide("right"));
 $("compass-button").addEventListener("click", () => {
   const open = compass.classList.toggle("shown");
   $("compass-button").setAttribute("aria-pressed", String(open));

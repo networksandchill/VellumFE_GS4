@@ -4,6 +4,7 @@
  * The host holds the real copy; this browser keeps one to paint with at once.
  */
 
+import { normalizeKeyCommands, normalizeKeys } from "./keys.js";
 import { inkOn, readableColor } from "./streams.js";
 
 const KEY = "lumen-prefs-v2";
@@ -66,7 +67,7 @@ export const BUTTON_SIZES = Object.freeze([
 ]);
 
 export const DEFAULTS = Object.freeze({
-  appearance: Object.freeze({ theme: "sapphire", font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", storyColor: "", storyOpacity: 100, customBase: "sapphire", ...NO_COLORS, effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), numpad: true, mapMode: "drawn" }),
+  appearance: Object.freeze({ theme: "sapphire", font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", storyColor: "", storyOpacity: 100, customBase: "sapphire", ...NO_COLORS, effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), numpad: true, mapMode: "drawn", hideMinorScars: false, expOfCap: false, keys: Object.freeze({}), keyCommands: Object.freeze([]) }),
   /** `windows` holds the ones with a font of their own: { id: { font, size } }. */
   desktop: Object.freeze({ size: 17, backdrop: true, windows: Object.freeze({}) }),
   mobile: Object.freeze({ size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15, windows: Object.freeze({}) }),
@@ -103,6 +104,8 @@ export function normalizePrefs(raw) {
   if (!known(appearance.customBase)) appearance.customBase = DEFAULTS.appearance.customBase;
   appearance.storyOpacity = Math.min(100, Math.max(0, Math.round(appearance.storyOpacity)));
   for (const key of ["font", "terminalFont"]) if (!knownFont(appearance[key])) appearance[key] = DEFAULTS.appearance[key];
+  appearance.keys = normalizeKeys(appearance.keys);
+  appearance.keyCommands = normalizeKeyCommands(appearance.keyCommands);
   // Each kind once, with any that are missing at the end.
   const kinds = DEFAULTS.appearance.effectsOrder;
   const order = Array.isArray(appearance.effectsOrder) ? appearance.effectsOrder : [];

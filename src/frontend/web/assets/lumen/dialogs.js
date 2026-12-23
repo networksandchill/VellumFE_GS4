@@ -1,7 +1,9 @@
 /** Modal work: settings, highlights, actions, login, and Lich's own windows. */
-import { commandToEditor, editorToCommand, macroEntries, normalizeHotkey } from "../despana/macros.js";
+import { commandToEditor, editorToCommand, macroEntries } from "../despana/macros.js";
 import { h, icon, iconButton, emptyNote } from "./dom.js";
-import { actionIcon } from "./icons.js";
+import { buttonIcon, iconChoices } from "./icons.js";
+import { actionData, keyField, keyProblem, keysPage } from "./keys-page.js";
+import { showKey } from "./keys.js";
 import { DEFAULT_DOLL, chooseDoll, sortStyles } from "./dolls.js";
 import { STORY } from "./layout-model.js";
 import { PANELS, describePanel } from "./panels.js";
@@ -30,6 +32,7 @@ function statusLine() {
 const PAGES = [
   { id: "appearance", title: "Appearance", icon: "palette", build: appearancePage },
   { id: "macros", title: "Actions", icon: "bolt", build: macrosPage },
+  { id: "keys", title: "Keybinds", icon: "keyboard", build: keysPage },
   { id: "highlights", title: "Highlights", icon: "star", build: highlightsPage },
   { id: "doll", title: "Injury doll", icon: "bandage", build: dollPage },
   { id: "phone", title: "Phone", icon: "phone", build: phonePage },
@@ -195,11 +198,13 @@ function dollPage(body, ctx) {
     }, doll ? h("img", { src: doll.src, alt: "", loading: "lazy" }) : h("div.no-doll", null, icon("person")), h("span", null, name));
     const pick = (style) => chooseDoll({ ...choice, style }, profession, styles);
     const scroll = body.scrollTop;
+    const { toggle } = prefControls(ctx.prefs);
     body.replaceChildren(
       h("p.lead-note", null, `The doll for ${ctx.view()?.character || "this character"}, here, on phones and on the characters page.`),
       h("div.segmented.fit", { role: "group", "aria-label": "Figure" }, [["male", "Male figure"], ["female", "Female figure"]].map(([id, name]) => h("button", {
         "aria-pressed": String(choice.figure === id), onclick: () => { ctx.dolls.choose({ figure: id }); paint(); },
       }, name))),
+      toggle("hideMinorScars", "Hide rank 1 scars", "For every character and device"),
       h("div.doll-grid", null,
         tile("auto", profession ? `Match class (${profession})` : "Match class", pick("auto")),
         tile("drawn", "Simple drawing", null),
@@ -454,9 +459,9 @@ function macrosPage(body, ctx) {
       ...[...groups].map(([name, rows]) => h("section", null, h("h3", null, name), rows.map(({ group, button }) => h("button.rule", {
         disabled: !button.editable, title: button.editable ? "Edit" : "Edit this one in macros.toml",
         onclick: () => edit({ group, button }),
-      }, icon(actionIcon(button.label, button.command)), h("span", null, button.label),
+      }, icon(buttonIcon(button)), h("span", null, button.label),
       h("code", null, button.options?.length ? `${button.options.length} choices` : commandToEditor(button.command).replace(/\n/g, " ⏎ ")),
-      button.hotkey ? h("kbd", null, button.hotkey) : null)))),
+      button.hotkey ? h("kbd", null, showKey(button.hotkey)) : null)))),
     );
     if (!entries.length) body.append(emptyNote("No actions yet"));
   };
@@ -468,7 +473,12 @@ function macrosPage(body, ctx) {
     const names = [...new Set((ctx.view().macros?.groups || []).map(({ name }) => name))];
     const group = h("input", { type: "text", value: entry ? entry.group || "" : ctx.prefs.get("macroGroup") || names[0] || "Basics", list: "macro-groups" });
     const command = h("textarea", { rows: 4, value: commandToEditor(button.command), spellcheck: false, placeholder: "incant 101\n;bigshot" });
-    const hotkey = h("input", { type: "text", value: button.hotkey || "", placeholder: "ctrl+shift+h, f2, num_plus", spellcheck: false });
+    let hotkey = button.hotkey || "";
+    const shortcut = keyField({
+      key: hotkey, label: "this action", check: (key) => keyProblem(ctx, key, { button }), onpick: (key) => { hotkey = key; },
+    });
+    const picture = iconPicker(button.icon, () => ({ label: label.value, command: command.value }));
+    for (const box of [label, command]) box.addEventListener("input", () => picture.guess());
     const color = h("input", { type: "color", value: button.color || "#c9a35c" });
     const tint = h("input", { type: "checkbox", checked: Boolean(button.color) });
     color.addEventListener("input", () => { tint.checked = true; });
@@ -488,15 +498,15 @@ function macrosPage(body, ctx) {
       event.preventDefault();
       try {
         send("macro-save", {
+          ...actionData({ group: null, button }),
           group: group.value.trim() || null,
           label: label.value.trim(),
-          hotkey: hotkey.value.trim() ? normalizeHotkey(hotkey.value) : null,
+          hotkey: hotkey || null,
+          icon: picture.value,
           command: complex ? button.command || "" : editorToCommand(command.value),
           color: tint.checked ? color.value : null,
           confirm: ask.checked,
           insert: insert.checked,
-          client: button.client || null,
-          options: button.options || [],
           original: entry ? { group: entry.group, label: button.label } : null,
         });
       } catch (error) {
@@ -509,7 +519,8 @@ function macrosPage(body, ctx) {
       h("div.pair", null, field("Name", label), field("Set", group)),
       complex ? h("p.lead-note", null, "This action opens a menu; its choices are edited in macros.toml.")
         : field("Commands", command, "One per line. Anything you could type, including ;scripts."),
-      h("div.pair", null, field("Shortcut", hotkey), h("div.field", null, h("span", null, "Color"), h("div.row", null, tint, color))),
+      h("div.pair", null, h("div.field", null, h("span", null, "Shortcut"), shortcut), h("div.field", null, h("span", null, "Color"), h("div.row", null, tint, color))),
+      h("div.field", null, h("span", null, "Icon"), picture.el),
       h("label.toggle", null, ask, h("span", null, "Ask before sending")),
       h("label.toggle", null, insert, h("span", null, "Type it into the command line instead of sending")),
       status,
@@ -520,6 +531,47 @@ function macrosPage(body, ctx) {
         h("button.button.primary", { type: "submit" }, "Save action"))));
   };
   list();
+}
+
+/** Pick a picture for an action, or leave it to its name. `like` describes the action. */
+function iconPicker(chosen, like) {
+  const picker = { el: h("div.icon-picker"), value: chosen || null, guess: () => { if (!picker.value) paint(); } };
+  const now = h("button.button", { "aria-expanded": "false", onclick: () => {
+    drawer.hidden = !drawer.hidden;
+    now.setAttribute("aria-expanded", String(!drawer.hidden));
+    if (!drawer.childElementCount) fill();
+  } });
+  const drawer = h("div.icon-drawer", { hidden: true });
+  const names = new Map(iconChoices().flatMap(({ icons }) => icons.map(({ id, name }) => [id, name])));
+  const paint = () => {
+    now.replaceChildren(icon(buttonIcon({ ...like(), icon: picker.value })), names.get(picker.value) || "Chosen by its name", icon("chevron"));
+    for (const node of drawer.querySelectorAll("[data-icon]")) node.setAttribute("aria-pressed", String(node.dataset.icon === (picker.value || "")));
+  };
+  const pick = (id) => { picker.value = id || null; paint(); };
+  const fill = () => {
+    const groups = iconChoices().map(({ name, icons }) => h("section", null, h("h4", null, name), icons.map((entry) => h("button.glyph", {
+      title: entry.name, "aria-label": entry.name, dataset: { icon: entry.id }, onclick: () => pick(entry.id),
+    }, icon(entry.id)))));
+    const none = emptyNote("No icon by that name");
+    none.hidden = true;
+    const search = h("input", { type: "search", placeholder: "Find an icon", "aria-label": "Find an icon", autocomplete: "off",
+      onkeydown: (event) => { if (event.key === "Enter") event.preventDefault(); },
+      oninput: () => {
+        const words = search.value.trim().toLowerCase();
+        for (const group of groups) {
+          const all = group.firstElementChild.textContent.toLowerCase().includes(words);
+          for (const node of group.querySelectorAll(".glyph")) node.hidden = !all && !node.title.includes(words);
+          group.hidden = !group.querySelector(".glyph:not([hidden])");
+        }
+        none.hidden = groups.some((group) => !group.hidden);
+      } });
+    drawer.append(h("div.toolbar", null, search,
+      h("button.button", { dataset: { icon: "" }, onclick: () => pick("") }, "Choose by its name")), h("div.icon-grid", null, groups, none));
+    paint();
+  };
+  picker.el.append(now, drawer);
+  paint();
+  return picker;
 }
 
 // ---- Full-size view of one panel --------------------------------------------------------

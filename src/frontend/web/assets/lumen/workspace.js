@@ -380,12 +380,16 @@ export class Workspace {
       class: "pull", "aria-haspopup": "menu",
     });
     const active = this.panel(dock.active);
+    let selected = false;
     const node = h("section.dock", { class: story ? "story" : null, dataset: { dock: dock.id, zone }, style: { "--weight": dock.weight ?? 1 } },
       h("header.dock-bar", null, strip, dock.active === STORY && !compact ? this.ctx.roomBar : null, pull),
       h("div.dock-body", {
+        onpointerdown: () => { selected = !getSelection().isCollapsed; },
         oncontextmenu: (event) => {
-          // Leave the browser's own menu to typing, copying and touch.
-          if (compact || event.target.closest("input, textarea, select") || !getSelection().isCollapsed) return;
+          // Leave the browser's own menu to typing, copying and touch. Safari
+          // selects the word under a right-click; that isn't copying.
+          if (compact || event.target.closest("input, textarea, select") || selected) return;
+          getSelection().removeAllRanges();
           openContextMenu(event, this.tabMenu(dock.active), { title: describePanel(dock.active, this.ctx).title });
         },
       }, active?.host));

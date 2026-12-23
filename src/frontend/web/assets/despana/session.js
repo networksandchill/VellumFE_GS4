@@ -343,6 +343,7 @@ function normalizeCharInfo(value) {
     profession: nullableString(info.profession),
     level: nullableString(info.level),
     experience: stringArray(info.experience),
+    totalExp: Number.isSafeInteger(info.total_exp) && info.total_exp >= 0 ? info.total_exp : null,
     encumbrance: stringArray(info.encumbrance),
     bounty: stringArray(info.bounty),
     society: stringArray(info.society),

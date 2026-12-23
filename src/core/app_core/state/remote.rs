@@ -199,22 +199,18 @@ impl AppCore {
             return;
         }
         let label = button.label.clone();
-        // Editing: remove the original from the overlay, or tombstone it
+        // Editing: replace the original in the overlay, or tombstone it
         // when it comes from the hand-written base file (never rewritten).
-        if let Some((orig_group, orig_label)) = &original {
-            if !self
-                .config
-                .macros_local
-                .delete_button(orig_group.as_deref(), orig_label)
-            {
-                self.config
-                    .macros_local
-                    .hide_button(orig_group.as_deref(), orig_label);
+        let original = original
+            .as_ref()
+            .map(|(group, label)| (group.as_deref(), label.as_str()));
+        let local = &mut self.config.macros_local;
+        if let Some((orig_group, orig_label)) = original {
+            if !local.has_button(orig_group, orig_label) {
+                local.hide_button(orig_group, orig_label);
             }
         }
-        self.config
-            .macros_local
-            .upsert_button(group.as_deref(), button, None);
+        local.upsert_button(group.as_deref(), button, original);
         self.persist_and_push_macros(&format!("Saved macro '{}'", label));
     }
 

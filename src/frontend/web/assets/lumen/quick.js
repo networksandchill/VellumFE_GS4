@@ -8,7 +8,7 @@
  */
 import { macroEntries } from "../despana/macros.js";
 import { h, icon, emptyNote } from "./dom.js";
-import { actionIcon } from "./icons.js";
+import { buttonIcon } from "./icons.js";
 
 const HOLD_MS = 450;
 const MOVE_PX = 6;
@@ -107,7 +107,7 @@ export class QuickLayer {
   node(entry) {
     const { button } = entry;
     const node = h("button.quick", { style: { "--tone": button.color } },
-      icon(actionIcon(button.label, button.command)), h("span", null, button.label));
+      icon(buttonIcon(button)), h("span", null, button.label));
     let start = null;
     let moved = false;
     let hold = null;
@@ -162,5 +162,5 @@ export function quickChecklist(ctx, onchange) {
         checked: buttons.some((candidate) => sameAction(candidate, entry)),
         onchange: () => { ctx.phone.setButtons(toggleButton(ctx.phone.buttons(), entry)); onchange?.(); },
       }),
-      icon(actionIcon(entry.label, entry.button.command)), h("span", null, entry.label)))));
+      icon(buttonIcon(entry.button)), h("span", null, entry.label)))));
 }

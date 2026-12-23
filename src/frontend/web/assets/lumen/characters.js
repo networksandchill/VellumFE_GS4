@@ -2,7 +2,7 @@
 import { thisDevice } from "./device.js";
 import { chooseDoll, groupStyles } from "./dolls.js";
 import { h, icon } from "./dom.js";
-import { bodyFigure, paintFigure } from "./figure.js";
+import { bodyFigure, paintFigure, withoutMinorScars } from "./figure.js";
 import { openMenu } from "./menus.js";
 import { Prefs } from "./prefs.js";
 import { mergePatch } from "./config.js";
@@ -200,7 +200,7 @@ function cardFor(peer) {
       where.hidden = !options.room && !lost;
       where.textContent = !peer.connected ? "Reaching this session…" : lost ? "Not in the game" : peer.room || "Somewhere";
       figureBox.hidden = !options.figure;
-      paintFigure(figure, peer.injuries, chooseDoll(peer.doll, peer.profession, dolls || new Map()));
+      paintFigure(figure, prefs.get("hideMinorScars") ? withoutMinorScars(peer.injuries) : peer.injuries, chooseDoll(peer.doll, peer.profession, dolls || new Map()));
       for (const [id, bar] of Object.entries(bars)) {
         const { percent, text } = vital(peer, id);
         bar.el.style.setProperty("--fill", `${percent}%`);

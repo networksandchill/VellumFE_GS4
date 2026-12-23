@@ -1914,7 +1914,7 @@ async fn macro_save_and_delete_arrive_as_events() {
 
     client
         .send_text(
-            r##"{"t":"macro_save","d":{"group":"Couch","label":"Nap","hotkey":"f7","command":"sleep","color":"#d9b44f","confirm":true,"original":{"group":null,"label":"Old nap"}}}"##,
+            r##"{"t":"macro_save","d":{"group":"Couch","label":"Nap","hotkey":"f7","command":"sleep","icon":"g:dragon","color":"#d9b44f","confirm":true,"original":{"group":null,"label":"Old nap"}}}"##,
         )
         .await;
     let event = tokio::time::timeout(std::time::Duration::from_secs(5), event_rx.recv())
@@ -1927,6 +1927,7 @@ async fn macro_save_and_delete_arrive_as_events() {
         hotkey,
         command,
         color,
+        icon,
         confirm,
         insert,
         client: client_action,
@@ -1941,6 +1942,7 @@ async fn macro_save_and_delete_arrive_as_events() {
     assert_eq!(hotkey.as_deref(), Some("f7"));
     assert_eq!(command, "sleep");
     assert_eq!(color.as_deref(), Some("#d9b44f"));
+    assert_eq!(icon.as_deref(), Some("g:dragon"));
     assert!(confirm);
     assert!(!insert);
     assert_eq!(client_action, None);

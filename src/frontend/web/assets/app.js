@@ -4924,6 +4924,7 @@ function openMacroEditor(existing) {
         confirm: confirmToggle.checked,
         original: existing ? { group: existing.group, label: existing.btn.label } : null,
         hotkey: existing?.btn.hotkey || null,
+        icon: existing?.btn.icon || null,
       },
     }));
     closeSheet();

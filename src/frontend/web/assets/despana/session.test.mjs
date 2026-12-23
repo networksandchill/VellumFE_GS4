@@ -980,6 +980,7 @@ test("a replacement snapshot clears omitted parity projections", () => {
     profession: null,
     level: null,
     experience: [],
+    totalExp: null,
     encumbrance: [],
     bounty: [],
     society: [],

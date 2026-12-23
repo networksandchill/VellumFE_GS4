@@ -807,6 +807,7 @@ pub enum ClientMessage {
         hotkey: Option<String>,
         command: String,
         color: Option<String>,
+        icon: Option<String>,
         confirm: bool,
         insert: bool,
         /// Client-side action (wheel-slice vocabulary); wins over
@@ -1122,6 +1123,7 @@ pub fn parse_client_message(raw: &str) -> Option<ClientMessage> {
                 hotkey: opt_str(msg.d.get("hotkey")),
                 command,
                 color: opt_str(msg.d.get("color")),
+                icon: opt_str(msg.d.get("icon")),
                 confirm: msg
                     .d
                     .get("confirm")

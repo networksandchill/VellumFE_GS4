@@ -2,7 +2,13 @@
 // lives here: activation sends an id to Vellum's existing macro dispatcher.
 const MODIFIERS = ["ctrl", "alt", "shift", "meta"];
 const NAMED_KEYS = new Set(["up", "down", "left", "right", "home", "end", "page_up", "page_down", "insert", "delete"]);
+/** Punctuation goes by its place on the keyboard: Option and Shift change what it types. */
+const PUNCTUATION = {
+  BracketLeft: "[", BracketRight: "]", Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".",
+  Slash: "/", Minus: "-", Equal: "=", Backquote: "`",
+};
 const RESERVED = new Set([
+  "ctrl+[", "ctrl+]", "ctrl+-", "ctrl+=", "ctrl+shift+-", "ctrl+shift+=", "ctrl+`", "ctrl+,",
   "ctrl+a", "ctrl+c", "ctrl+x", "ctrl+v", "ctrl+z", "ctrl+y",
   "ctrl+l", "ctrl+t", "ctrl+w", "ctrl+n", "ctrl+r", "ctrl+f", "ctrl+p",
   "ctrl+s", "ctrl+d", "ctrl+h", "ctrl+j", "ctrl+u",
@@ -20,7 +26,8 @@ export function normalizeHotkey(raw) {
     throw new Error("Use modifiers such as ctrl+shift+h, then one key.");
   }
   if (!/^[a-z0-9]$/.test(key) && !/^f([1-9]|1[0-2])$/.test(key)
-      && !/^num_([0-9]|plus|minus|multiply|divide|decimal)$/.test(key) && !NAMED_KEYS.has(key)) {
+      && !/^num_([0-9]|plus|minus|multiply|divide|decimal)$/.test(key) && !NAMED_KEYS.has(key)
+      && !Object.values(PUNCTUATION).includes(key)) {
     throw new Error("Use a letter/number with a modifier, a function key, or a numpad key.");
   }
   const normalized = [...MODIFIERS.filter((part) => mods.includes(part)), key].join("+");
@@ -39,18 +46,29 @@ export function normalizeHotkey(raw) {
   return normalized;
 }
 
-export function eventHotkey(event) {
-  if (event.isComposing || event.keyCode === 229 || event.getModifierState?.("AltGraph")) return "";
+/** The keys held in an event, as "ctrl+shift+h", allowed or not; "" for none. */
+export function rawHotkey(event) {
+  // Firefox on a Mac calls the Option key AltGraph.
+  const option = event.altKey && /Mac/.test(globalThis.navigator?.platform || "");
+  if (event.isComposing || event.keyCode === 229 || (event.getModifierState?.("AltGraph") && !option)) return "";
   const numpad = {
     NumpadAdd: "num_plus", NumpadSubtract: "num_minus", NumpadMultiply: "num_multiply",
     NumpadDivide: "num_divide", NumpadDecimal: "num_decimal",
   };
   const names = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
     PageUp: "page_up", PageDown: "page_down" };
+  const typed = String(event.key || "").toLowerCase();
+  // Option+H types a symbol on a Mac, and Shift+1 an exclamation mark.
+  const place = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(event.code || "");
   const key = /^Numpad[0-9]$/.test(event.code) ? "num_" + event.code.slice(-1)
-    : numpad[event.code] || names[event.key] || String(event.key || "").toLowerCase();
+    : numpad[event.code] || names[event.key] || PUNCTUATION[event.code]
+      || (place && !/^[a-z0-9]$/.test(typed) ? (place[1] || place[2]).toLowerCase() : typed);
   const modifiers = MODIFIERS.filter((mod) => event[mod === "ctrl" ? "ctrlKey" : mod + "Key"]);
-  try { return normalizeHotkey([...modifiers, key].join("+")); } catch { return ""; }
+  return key ? [...modifiers, key].join("+") : "";
+}
+
+export function eventHotkey(event) {
+  try { return normalizeHotkey(rawHotkey(event)); } catch { return ""; }
 }
 
 export function macroEntries(definitions) {

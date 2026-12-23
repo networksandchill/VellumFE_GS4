@@ -1,3 +1,5 @@
+import { GLYPH_GROUPS } from "./glyphs.js";
+
 /** Stroke icons on a 24-unit grid; colour and weight come from CSS. */
 export const ICONS = Object.freeze({
   menu: '<path d="M4 7h16M4 12h16M4 17h10"/>',
@@ -45,8 +47,29 @@ export const ICONS = Object.freeze({
   hourglass: '<path d="M7 4h10M7 20h10M8 4c0 5 8 6 8 10.5V20M16 4c0 5-8 6-8 10.5V20"/>',
   bandage: '<path d="m5.5 13 7.5-7.5a3.9 3.9 0 0 1 5.5 5.5L11 18.5A3.9 3.9 0 0 1 5.5 13Zm3.2-3.2 5.5 5.5"/>',
   phone: '<path d="M8 3.5h8a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Zm3 14.5h2"/>',
+  keyboard: '<path d="M3.5 6.5h17v11h-17Zm3.5 4h.01m3.3 0h.01m3.3 0h.01m3.3 0h.01M8 14.2h8"/>',
   arrow: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
 });
+
+/** A picture's markup: a line icon by name, or "g:" and a glyph's name. */
+export function iconMarkup(name) {
+  if (Object.hasOwn(ICONS, name || "")) return ICONS[name];
+  const outline = name?.startsWith("g:") ? GLYPHS.get(name.slice(2)) : null;
+  return outline ? `<path fill="currentColor" stroke="none" d="${outline}"/>` : null;
+}
+
+const GLYPHS = new Map(Object.values(GLYPH_GROUPS).flatMap((group) => Object.entries(group)));
+
+/** Every picture an action can have, by group: [{ name, icons: [{ id, name }] }]. */
+export function iconChoices() {
+  const readable = (name) => name.replace(/_/g, " ");
+  return [
+    ...Object.entries(GLYPH_GROUPS).map(([name, group]) => ({ name, icons: Object.keys(group).map((id) => ({ id: `g:${id}`, name: readable(id) })) })),
+    { name: "Line drawings", icons: Object.keys(ICONS).filter((id) => !CONTROLS.has(id)).map((id) => ({ id, name: readable(id) })) },
+  ];
+}
+/** Parts of the page's own buttons, not pictures. */
+const CONTROLS = new Set(["menu", "chevron", "back", "next", "check", "close", "expand", "window", "type"]);
 
 const ACTION_ICONS = [
   [/\b(incant|cast|prep|channel|evoke|spell)\b/i, "spark"],
@@ -66,6 +89,11 @@ const ACTION_ICONS = [
   [/\b(group|join|disband|who)\b/i, "people"],
   [/^;/, "bolt"],
 ];
+
+/** An action's own picture, or the one its name suggests. */
+export function buttonIcon(button) {
+  return iconMarkup(button.icon) ? button.icon : actionIcon(button.label, button.command);
+}
 
 /** A picture for a command button, guessed from its label, then command. */
 export function actionIcon(label, command = "") {

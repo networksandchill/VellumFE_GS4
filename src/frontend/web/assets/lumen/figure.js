@@ -24,6 +24,9 @@ export function bodyFigure() {
   return h("div.figure");
 }
 
+/** Injuries with the faintest scars (level 4) left out. */
+export const withoutMinorScars = (injuries) => Object.fromEntries(Object.entries(injuries).filter(([, level]) => level !== 4));
+
 /**
  * Levels 1-3 are wounds, 4-6 scars. `doll` is { file, src, anchors, dots } or
  * null; a picture that fails to load gives way to the drawn body.
