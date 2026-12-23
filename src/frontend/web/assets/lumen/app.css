@@ -191,6 +191,9 @@ kbd { font: 500 11px/1 var(--ui); color: var(--ink-faint); border: 1px solid var
 .panel.sized > .pad { zoom: var(--own-zoom, 1); }
 .panel.sized :is(.lines, .prose) { font-size: calc(var(--own-size) / var(--own-zoom, 1)) !important; }
 .window-text { display: grid; gap: 12px; width: 300px; max-width: 100%; padding: 6px 8px 8px; }
+.order { width: 230px; max-width: 100%; padding: 2px 4px 4px; }
+.order-row { display: flex; align-items: center; gap: 4px; padding-left: 8px; } .order-row span { flex: 1; }
+.order .up .icon { rotate: 180deg; } .order button:disabled { opacity: .3; }
 .window-text .button { justify-self: start; }
 .pad { height: 100%; overflow: auto; padding: 10px 12px 12px; overscroll-behavior: contain; }
 .empty { color: var(--ink-faint); font-style: italic; }
@@ -302,11 +305,12 @@ button.chip:hover { border-color: var(--gold); color: var(--ink); }
 .chip.primary { border-color: var(--gold); color: var(--gold-bright); }
 .chip.bad { border-color: var(--bad); color: var(--bad); } .chip.warn { border-color: var(--warn); color: var(--warn); } .chip.good { border-color: var(--good); color: var(--good); }
 
-.foe { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border-left: 2px solid transparent; border-radius: 3px;
+.foe { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 9px; white-space: nowrap; border-left: 2px solid transparent; border-radius: 3px;
   background: linear-gradient(90deg, color-mix(in srgb, var(--health) 58%, transparent) var(--fill, 0%), var(--well) 0); }
 .foe + .foe { margin-top: 3px; }
-.foe small { color: var(--ink-dim); font-size: 13px; font-variant-numeric: tabular-nums; }
-.foe .link { flex: 1; color: var(--ink); font-size: 16px; }
+.foe .tags { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.foe .space { flex: 1; }
+.foe .link { flex: none; color: var(--ink); font-size: 16px; }
 .foe.current { border-left-color: var(--gold-bright); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--gold-bright) 60%, transparent); }
 
 .stance-label { display: flex; justify-content: space-between; color: var(--ink-dim); font-size: 14px; }
@@ -566,7 +570,7 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
   .zone.drawer { overflow-y: auto; }
   .zone.drawer .dock { flex: none; } .zone.drawer .dock-bar { height: 32px; }
   .zone.drawer .dock-body, .zone.drawer .panel { position: static; } .zone.drawer .pad { height: auto; } .zone.drawer .pad.injuries { height: 300px; } .tab.solo { padding: 0 8px; font-size: 14.5px; }
-  .foe .icon-button { width: 36px; height: 36px; }
+  .foe { height: 42px; } .foe .icon-button { width: 36px; height: 36px; }
   .menu { inset: auto 0 0 !important; width: 100%; max-width: none; max-height: 72dvh; padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); border-radius: 14px 14px 0 0; border-width: 1px 0 0; }
   .menu::backdrop { background: rgb(2 7 11 / .55); }
   .menu-item { padding: 12px 10px; font-size: 17px; } .menu-heading { font-size: 14.5px; }
@@ -650,7 +654,7 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 [data-theme="terminal"] .line.room-title span { border-radius: 0; padding-block: 0; }
 [data-theme="terminal"] .effect { margin: 0 0 1px; padding: 1px 5px; border-radius: 0; background: linear-gradient(90deg, var(--tone, var(--accent)) var(--fill), transparent 0); }
 [data-theme="terminal"] .effect time { color: inherit; } [data-theme="terminal"] .effect time:not(:empty)::before { content: "["; } [data-theme="terminal"] .effect time:not(:empty)::after { content: "]"; }
-[data-theme="terminal"] .foe { border-radius: 0; background: linear-gradient(90deg, var(--health) var(--fill, 0%), transparent 0); } [data-theme="terminal"] .foe small { color: inherit; }
+[data-theme="terminal"] .foe { border-radius: 0; background: linear-gradient(90deg, var(--health) var(--fill, 0%), transparent 0); }
 [data-theme="terminal"]:root .vital { justify-content: center; gap: 1ch; border-radius: 11px; box-shadow: none; background: color-mix(in srgb, var(--tone) 30%, var(--surface)); text-shadow: none; font-size: 14px; }
 [data-theme="terminal"] .vital::before { background: var(--tone); } [data-theme="terminal"] .vital span { text-transform: lowercase; } [data-theme="terminal"] .vital b { font-weight: 400; }
 [data-theme="terminal"] .zone.drawer .dock-bar { height: 21px; } [data-theme="terminal"] .tab.solo { padding: 0 5px; background: var(--surface); font-size: 14px; }

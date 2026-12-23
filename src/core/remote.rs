@@ -1110,6 +1110,13 @@ pub struct RemoteTarget {
     pub noun: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Everything affecting it, in full ("stunned", "prone").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<String>,
+    /// The same as short tags ("stu", "prn"), by the player's own table.
+    /// Filled in by AppCore, which holds the config.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Health left, 0-100, when `<crtrStatus>` reports hit points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub health: Option<u32>,
@@ -1424,6 +1431,11 @@ impl RemoteStateSnapshot {
                         name: c.name.clone(),
                         noun: c.noun.clone(),
                         status: c.status.clone(),
+                        statuses: match &c.flags {
+                            Some(f) => f.condition.iter().chain(&f.statuses).cloned().collect(),
+                            None => c.status.clone().into_iter().collect(),
+                        },
+                        tags: Vec::new(),
                         health: c.flags.as_ref().and_then(|f| f.health_percent()),
                         current: c.id == game_state.target_list.current_target,
                     })
@@ -2555,6 +2567,7 @@ mod tests {
                 flags: Some(CreatureFlags {
                     hostile: true,
                     health: Some(176),
+                    statuses: vec!["stunned".to_string(), "prone".to_string()],
                     max_health: Some(300),
                     ..Default::default()
                 }),
@@ -2575,6 +2588,7 @@ mod tests {
         let ids: Vec<&str> = snap.targets.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, vec!["#1"], "only the non-excluded hostile survives");
         assert_eq!(snap.targets[0].health, Some(58));
+        assert_eq!(snap.targets[0].statuses, ["stunned", "prone"]);
     }
 
     #[test]

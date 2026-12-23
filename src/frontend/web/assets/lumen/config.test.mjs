@@ -93,3 +93,9 @@ test("a window's own font and size are kept per device and can be dropped", () =
   const saved = mergePatch({ desktop: prefs.desktop }, { desktop: { windows: { foes: { font: null, size: null } } } });
   assert.deepEqual(normalizePrefs(saved).desktop.windows, { "stream:speech": { size: 12 } });
 });
+
+test("the effects order holds every kind once", () => {
+  const order = (effectsOrder) => normalizePrefs({ appearance: { effectsOrder } }).appearance.effectsOrder;
+  assert.deepEqual(order(["Cooldowns", "nope", "Buffs", "Buffs"]), ["Cooldowns", "Buffs", "ActiveSpells", "Debuffs"]);
+  assert.deepEqual(order({}), ["ActiveSpells", "Buffs", "Debuffs", "Cooldowns"]);
+});

@@ -253,6 +253,8 @@ function normalizeTargets(value) {
       name: stringValue(target.name),
       noun: nullableString(target.noun),
       status: nullableString(target.status),
+      statuses: freezeArray(target.statuses),
+      tags: freezeArray(target.tags),
       health: Number.isFinite(target.health) ? target.health : null,
       current: target.current === true,
     })];

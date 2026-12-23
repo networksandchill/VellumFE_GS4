@@ -44,3 +44,18 @@ export function renderIfChanged(host, signature, build) {
   host.replaceChildren(...[build()].flat());
   return true;
 }
+
+/**
+ * Remember where a list was scrolled to and put it back after a redraw. The
+ * game empties a list and fills it again a moment later, and an empty list
+ * scrolls to its top; only a scroll by the player counts as a new place.
+ */
+export function keepScroll(el) {
+  let place = 0;
+  el.addEventListener("scroll", () => {
+    const end = el.scrollHeight - el.clientHeight;
+    const squeezed = el.scrollTop < place && end < place && el.scrollTop >= end - 1;
+    if (el.isConnected && el.clientHeight && !squeezed) place = el.scrollTop;
+  }, { passive: true });
+  return () => { if (place && el.scrollTop !== place) el.scrollTop = place; };
+}

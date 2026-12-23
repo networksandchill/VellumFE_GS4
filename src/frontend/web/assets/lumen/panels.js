@@ -10,6 +10,7 @@ import { bodyFigure, paintFigure } from "./figure.js";
 import { actionIcon } from "./icons.js";
 import { MapView } from "./map-view.js";
 import { openMenu } from "./menus.js";
+import { EFFECT_KINDS } from "./prefs.js";
 import { quickChecklist } from "./quick.js";
 import { StreamView, lineNode } from "./story.js";
 
@@ -86,10 +87,31 @@ const character = {
 
 // ---- Effects ---------------------------------------------------------------
 
-const EFFECT_TITLES = { ActiveSpells: "Spells", Buffs: "Buffs", Debuffs: "Debuffs", Cooldowns: "Cooldowns" };
+const EFFECT_TITLES = Object.fromEntries(EFFECT_KINDS.map(({ id, name }) => [id, name]));
+
+/** The kinds of effect with buttons to move each up or down. */
+function effectsOrder(prefs) {
+  const host = h("div.order");
+  const paint = () => {
+    const order = prefs.get("effectsOrder");
+    const move = (from, to) => {
+      const next = [...order];
+      next.splice(to, 0, ...next.splice(from, 1));
+      prefs.set({ effectsOrder: next });
+      paint();
+    };
+    host.replaceChildren(...order.map((kind, at) => h("div.order-row", null,
+      h("span", null, EFFECT_TITLES[kind]),
+      iconButton("chevron", `Move ${EFFECT_TITLES[kind]} up`, () => move(at, at - 1), { class: "up", disabled: at === 0 }),
+      iconButton("chevron", `Move ${EFFECT_TITLES[kind]} down`, () => move(at, at + 1), { disabled: at === order.length - 1 }))));
+  };
+  paint();
+  return host;
+}
 
 const effects = {
   id: "effects", title: "Effects", icon: "hourglass", slices: ["effects"],
+  menu: (ctx) => [{ label: "Order", icon: "layers", items: [{ node: () => effectsOrder(ctx.prefs) }] }],
   create(ctx) {
     const el = h("div.pad.effects");
     let timed = [];
@@ -119,6 +141,8 @@ const effects = {
           return rows.length ? h("section", { dataset: { kind: category } },
             h("h3", null, EFFECT_TITLES[category] || category), rows) : null;
         }).filter(Boolean);
+        const order = ctx.prefs.get("effectsOrder");
+        sections.sort((a, b) => order.indexOf(a.dataset.kind) - order.indexOf(b.dataset.kind));
         el.replaceChildren(...(sections.length ? sections : [emptyNote("No spells or effects")]));
         tick();
       },
@@ -180,15 +204,15 @@ const foes = {
       el,
       update(view) {
         renderIfChanged(el, view.targets, () => (view.targets.length ? view.targets.map((target) => {
-          const name = entityLink({ id: target.id, noun: target.noun || target.name, label: target.name });
-          const hurt = target.health !== null && target.health < 100;
+          const noun = target.noun || target.name.split(" ").at(-1);
+          const full = [target.name, target.health === null ? "" : `${target.health}% health`, ...target.statuses].filter(Boolean);
           return h("div.foe", {
-            class: target.current ? "current" : null, style: { "--fill": target.health === null ? null : `${target.health}%` },
-            title: target.health === null ? null : `${target.health}% health`,
+            class: target.current ? "current" : null, title: full.join(", "),
+            style: { "--fill": target.health === null ? null : `${target.health}%` },
           },
-            name,
-            hurt ? h("small", null, `${target.health}%`) : null,
-            target.status ? h("span.chip.status", null, target.status) : null,
+            entityLink({ id: target.id, noun, label: noun }),
+            target.tags.length ? h("span.tags", null, `[${target.tags.join(",")}]`) : null,
+            h("span.space"),
             iconButton("target", `Target ${target.name}`, () => ctx.send(`target #${target.id}`)),
             iconButton("sword", `Attack ${target.name}`, () => ctx.send(`attack #${target.id}`)));
         }) : emptyNote("No foes.")));

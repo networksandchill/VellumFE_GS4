@@ -6,7 +6,7 @@
  * Modes: "wide" (three columns), "medium" (left column becomes a drawer) and
  * "compact" (phones: one tab strip, with a drawer on each side).
  */
-import { h, icon, iconButton } from "./dom.js";
+import { h, icon, iconButton, keepScroll } from "./dom.js";
 import * as model from "./layout-model.js";
 import { openContextMenu, openMenu } from "./menus.js";
 import { PANELS, describePanel } from "./panels.js";
@@ -145,7 +145,7 @@ export class Workspace {
       if (!spec) return null;
       const instance = spec.create(this.ctx);
       const host = h("div.panel", { role: "tabpanel", "aria-label": spec.title, dataset: { panel: id } }, instance.el);
-      entry = { id, spec, instance, host };
+      entry = { id, spec, instance, host, rescroll: spec.stream ? null : keepScroll(instance.el) };
       this.panels.set(id, entry);
       this.styleText(entry);
       this.dirty.add(id);
@@ -193,6 +193,7 @@ export class Workspace {
       if (!this.dirty.delete(entry.id)) continue;
       try {
         entry.instance.update(view);
+        entry.rescroll?.();
       } catch (error) {
         console.error(`Panel ${entry.id} failed to draw`, error);
       }
@@ -348,6 +349,7 @@ export class Workspace {
     for (const entry of this.visible()) {
       this.unread.delete(entry.id);
       entry.instance.shown?.();
+      entry.rescroll?.();
     }
     this.paintBadges();
     this.flush();
@@ -441,6 +443,7 @@ export class Workspace {
     }
     return [
       text,
+      ...(describePanel(id, this.ctx).menu?.(this.ctx) || []),
       this.mode === "compact" ? null : {
         label: `Move ${title} to`, icon: "window",
         items: model.ZONES.map((zone) => ({

@@ -266,6 +266,13 @@ impl AppCore {
             &self.game_state,
             &self.config.target_list.excluded_nouns,
         );
+        for target in &mut snap.targets {
+            target.tags = target
+                .statuses
+                .iter()
+                .map(|s| self.config.target_list.abbreviate_status(s))
+                .collect();
+        }
         // Room identity lives on AppCore, not GameState. Under Lich the
         // decorated header supplies the map room number while `<nav rm>`
         // supplies a distinct navigation UID; preserve both instead of

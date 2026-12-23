@@ -51,6 +51,14 @@ const knownFont = (font) => FONTS.some(({ id }) => id === font);
 /** Text sizes on offer, in pixels. */
 export const SIZES = Object.freeze({ min: 10, max: 28 });
 
+/** The game's effect lists, in the order they are shown unless changed. */
+export const EFFECT_KINDS = Object.freeze([
+  { id: "ActiveSpells", name: "Spells" },
+  { id: "Buffs", name: "Buffs" },
+  { id: "Debuffs", name: "Debuffs" },
+  { id: "Cooldowns", name: "Cooldowns" },
+]);
+
 export const BUTTON_SIZES = Object.freeze([
   { id: "small", name: "Small" },
   { id: "medium", name: "Medium" },
@@ -58,7 +66,7 @@ export const BUTTON_SIZES = Object.freeze([
 ]);
 
 export const DEFAULTS = Object.freeze({
-  appearance: Object.freeze({ theme: "sapphire", font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", storyColor: "", storyOpacity: 100, customBase: "sapphire", ...NO_COLORS, numpad: true, mapMode: "drawn" }),
+  appearance: Object.freeze({ theme: "sapphire", font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", storyColor: "", storyOpacity: 100, customBase: "sapphire", ...NO_COLORS, effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), numpad: true, mapMode: "drawn" }),
   /** `windows` holds the ones with a font of their own: { id: { font, size } }. */
   desktop: Object.freeze({ size: 17, backdrop: true, windows: Object.freeze({}) }),
   mobile: Object.freeze({ size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15, windows: Object.freeze({}) }),
@@ -95,6 +103,10 @@ export function normalizePrefs(raw) {
   if (!known(appearance.customBase)) appearance.customBase = DEFAULTS.appearance.customBase;
   appearance.storyOpacity = Math.min(100, Math.max(0, Math.round(appearance.storyOpacity)));
   for (const key of ["font", "terminalFont"]) if (!knownFont(appearance[key])) appearance[key] = DEFAULTS.appearance[key];
+  // Each kind once, with any that are missing at the end.
+  const kinds = DEFAULTS.appearance.effectsOrder;
+  const order = Array.isArray(appearance.effectsOrder) ? appearance.effectsOrder : [];
+  appearance.effectsOrder = [...new Set([...order.filter((kind) => kinds.includes(kind)), ...kinds])];
   for (const device of [desktop, mobile]) device.windows = normalizeWindows(device.windows);
   if (!BUTTON_SIZES.some(({ id }) => id === mobile.buttonSize)) mobile.buttonSize = DEFAULTS.mobile.buttonSize;
   // Empty means: go with the theme.

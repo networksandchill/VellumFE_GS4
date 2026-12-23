@@ -184,20 +184,7 @@ impl Targets {
             } else {
                 let abbreviated: Vec<String> = statuses
                     .iter()
-                    .map(|s| {
-                        config
-                            .status_abbrev
-                            .get(&s.to_lowercase())
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                // No abbreviation defined - truncate to 3 chars
-                                if s.len() <= 3 {
-                                    s.to_string()
-                                } else {
-                                    s.chars().take(3).collect()
-                                }
-                            })
-                    })
+                    .map(|s| config.abbreviate_status(s))
                     .collect();
                 Some(format!("[{}]", abbreviated.join(",")))
             };

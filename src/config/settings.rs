@@ -590,6 +590,17 @@ fn default_target_truncation_mode() -> String {
     "noun".to_string()
 }
 
+impl TargetListConfig {
+    /// Short tag for a creature status: the configured one, else its first
+    /// three characters.
+    pub fn abbreviate_status(&self, status: &str) -> String {
+        self.status_abbrev
+            .get(&status.to_lowercase())
+            .cloned()
+            .unwrap_or_else(|| status.chars().take(3).collect())
+    }
+}
+
 fn default_status_abbrev() -> HashMap<String, String> {
     let mut map = HashMap::new();
     map.insert("stunned".to_string(), "stu".to_string());
