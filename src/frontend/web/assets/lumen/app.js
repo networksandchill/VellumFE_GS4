@@ -123,12 +123,21 @@ config.listeners.add(() => {
   const missing = prefs.stored ? ["appearance", "desktop"].filter((section) => !shared[section]) : [];
   if (missing.length) config.patch("global", Object.fromEntries(missing.map((section) => [section, prefs.shared()[section]])));
   prefs.adopt(config.get("global"));
-  if (config.characterName) workspace.adopt(config.characterName, config.get("character"));
+  if (config.isFor(character)) workspace.adopt(config.get("character"));
   paintQuick();
   workspace.redraw("injuries");
 });
 
-const loadConfig = () => config.load().catch(() => { /* the next snapshot asks again */ });
+let askedAt = -Infinity;
+const loadConfig = () => {
+  askedAt = performance.now();
+  return config.load().catch(() => { /* asked again below */ });
+};
+
+/** At a login the page can be here before the host knows who is playing. */
+function settleConfig() {
+  if (character && !config.isFor(character) && performance.now() - askedAt > 1000) loadConfig();
+}
 
 // ---- Injury dolls ------------------------------------------------------------------------
 
@@ -183,7 +192,7 @@ ctx.phone = {
 };
 
 function paintQuick() {
-  if (onPhone && config.loaded) quickLayer.update(ctx.phone.buttons());
+  if (onPhone && config.characterName) quickLayer.update(ctx.phone.buttons());
 }
 
 const input = $("command");
@@ -478,6 +487,7 @@ function adoptCharacter(name) {
   commands = Array.isArray(stored) ? stored.filter((entry) => typeof entry === "string") : [];
   cursor = commands.length;
   workspace.setCharacter(name);
+  if (config.isFor(name)) workspace.adopt(config.get("character"));
 }
 
 function recall(step) {
@@ -708,7 +718,10 @@ setInterval(() => {
   if (!view || document.hidden) return;
   paintTimer();
 }, 100);
-setInterval(() => { if (!document.hidden) workspace.tick(); }, 1000);
+setInterval(() => {
+  settleConfig();
+  if (!document.hidden) workspace.tick();
+}, 1000);
 
 session.subscribe((event) => {
   // The session swallows listener errors; say so here instead of nowhere.

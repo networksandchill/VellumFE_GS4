@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SharedConfig, joinPatches, mergePatch } from "./config.js";
+import { actionsToRestore, makeBackup, readBackup } from "./backup.js";
+import { SharedConfig, joinPatches, mergePatch, patchBetween } from "./config.js";
 import { detectDevice } from "./device.js";
 import { normalizePrefs } from "./prefs.js";
 import { defaultPlace, resolveButtons, savedForm, spread, toggleButton } from "./quick.js";
@@ -74,14 +75,61 @@ test("buttons step aside on a short screen and stay on it", () => {
 });
 
 test("colours are the theme's until chosen, and only Custom recolours it", () => {
-  const { appearance } = normalizePrefs({ appearance: {
+  const { desktop } = normalizePrefs({ desktop: {
     theme: "custom", customBase: "nope", colorLink: "#12ab34", colorText: "red", storyColor: "#101010", storyOpacity: 140,
   } });
-  assert.equal(appearance.theme, "custom");
-  assert.equal(appearance.customBase, "sapphire");
-  assert.deepEqual([appearance.colorLink, appearance.colorText, appearance.storyColor], ["#12ab34", "", "#101010"]);
-  assert.equal(appearance.storyOpacity, 100);
-  assert.equal(normalizePrefs({ appearance: { theme: "gone" } }).appearance.theme, "sapphire");
+  assert.equal(desktop.theme, "custom");
+  assert.equal(desktop.customBase, "sapphire");
+  assert.deepEqual([desktop.colorLink, desktop.colorText, desktop.storyColor], ["#12ab34", "", "#101010"]);
+  assert.equal(desktop.storyOpacity, 100);
+  assert.equal(normalizePrefs({ desktop: { theme: "gone" } }).desktop.theme, "sapphire");
+});
+
+test("phones and desktops part from the look they shared", () => {
+  const shared = { appearance: { theme: "ember", storyColor: "#101010" } };
+  const before = normalizePrefs(shared);
+  assert.deepEqual([before.desktop.theme, before.mobile.theme, before.mobile.storyColor], ["ember", "ember", "#101010"]);
+  const after = normalizePrefs({ ...shared, desktop: { theme: "terminal", storyColor: "" } });
+  assert.deepEqual([after.desktop.theme, after.desktop.storyColor, after.mobile.theme, after.mobile.storyColor], ["terminal", "", "ember", "#101010"]);
+});
+
+test("nothing is saved before the host has said whose settings they are", async () => {
+  const sent = [];
+  let name = null;
+  const config = new SharedConfig(async (type, data) => {
+    if (type === "lumen_config_put") sent.push(data);
+    return { global: {}, character: name ? { layout: "mine" } : {}, character_name: name };
+  });
+  config.patch("global", { a: 1 });
+  await config.load();
+  assert.equal(config.isFor("Irim"), false);
+  config.patch("character", { layout: "default" });
+  await config.flush();
+  assert.deepEqual(sent, []);
+  name = "Irim";
+  await config.load();
+  assert.equal(config.isFor("irim"), true);
+  assert.equal(config.get("character").layout, "mine");
+  config.patch("character", { layout: "new" });
+  await config.flush();
+  clearTimeout(config.timer);
+  assert.deepEqual(sent.map(({ patch }) => patch), [{ layout: "new" }]);
+});
+
+test("a backup comes back whole", () => {
+  const button = (label, extra = {}) => ({ id: label, label, command: label, editable: true, ...extra });
+  const macros = { groups: [{ name: "A", buttons: [button("one", { icon: "g:dragon" }), button("two")] }], floating: [] };
+  const docs = { global: { desktop: { theme: "terminal", size: 15 } }, character: { doll: { style: "x" }, layout: { v: 1, zones: { left: [1] } } } };
+  const text = JSON.stringify(makeBackup({ config: { characterName: "Irim", get: (scope) => docs[scope] }, macros, layout: docs.character.layout }));
+  const file = readBackup(text);
+  const lost = { desktop: { theme: "ember", numpad: 1 }, junk: true };
+  assert.deepEqual(mergePatch(lost, patchBetween(lost, file.everyone)), docs.global);
+  assert.deepEqual(mergePatch({}, patchBetween({}, file.own)), docs.character);
+  assert.deepEqual(patchBetween(docs.global, file.everyone), {});
+  assert.deepEqual(actionsToRestore(file.actions, macros), []);
+  const [changed, missing] = actionsToRestore(file.actions, { groups: [{ name: "A", buttons: [button("one")] }] });
+  assert.deepEqual([changed.icon, changed.original, missing.label, missing.original], ["g:dragon", { group: "A", label: "one" }, "two", null]);
+  for (const bad of ["{", "[]", "{}", '{"app":"vellum-lumen","version":9}', '{"app":"vellum-lumen","version":1,"own":[]}']) assert.throws(() => readBackup(bad), bad);
 });
 
 test("a window's own font and size are kept per device and can be dropped", () => {

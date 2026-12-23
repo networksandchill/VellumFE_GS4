@@ -69,11 +69,11 @@
   --health: #cf6a62; --mana: #7b9fdc; --stamina: #d9a44e; --spirit: #b3b6b4;
   --map-line: #a28d67; --map-room: #e3d2ab; --map-edge: #8d744a; --map-door: #cfa25a; --tint: rgb(243 234 214 / .45); --room-band: #d8bd84; --room-ink: #3b2608;
 }
-:is(:root, .panel)[data-font="sans"] { --story: "Alegreya Sans", system-ui, sans-serif; }
-:is(:root, .panel)[data-font="serif"] { --story: "Alegreya", Georgia, serif; }
-:is(:root, .panel)[data-font="system"] { --story: system-ui, sans-serif; }
-:is(:root, .panel)[data-font="mono"] { --story: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; }
-:is(:root, .panel)[data-font="proto"] { --story: "0xProto Nerd Font", ui-monospace, Menlo, Consolas, monospace; }
+:is(:root, .panel)[data-font="sans"] { --story: "Alegreya Sans", system-ui, sans-serif; --table: var(--mono); --table-size: .86em; }
+:is(:root, .panel)[data-font="serif"] { --story: "Alegreya", Georgia, serif; --table: var(--mono); --table-size: .86em; }
+:is(:root, .panel)[data-font="system"] { --story: system-ui, sans-serif; --table: var(--mono); --table-size: .86em; }
+:is(:root, .panel)[data-font="mono"] { --story: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; --table: var(--story); --table-size: 1em; }
+:is(:root, .panel)[data-font="proto"] { --story: "0xProto Nerd Font", ui-monospace, Menlo, Consolas, monospace; --table: var(--story); --table-size: 1em; }
 /* Vellum's own terminal screen: 0xProto Nerd Font on the 0x96f palette. */
 :root[data-theme="terminal"] {
   --surface: #262427; --panel: #262427; --panel-solid: #2d2b2e; --raised: #3b393c; --well: rgb(0 0 0 / .16);
@@ -217,7 +217,8 @@ kbd { font: 500 11px/1 var(--ui); color: var(--ink-faint); border: 1px solid var
 .lines { font: 400 var(--story-size)/1.42 var(--story); font-variant-numeric: lining-nums; overflow-wrap: anywhere; }
 [data-zone="left"] .lines, [data-zone="right"] .lines, [data-zone="top"] .lines { font-size: calc(var(--story-size) * .94); }
 .line { white-space: pre-wrap; max-width: 92ch; }
-.line.table { font-family: var(--mono); font-size: .86em; line-height: 1.45; max-width: none; }
+/* Columns need a fixed-width face; a story already in one keeps its own. */
+.line.table { font-family: var(--table, var(--mono)); font-size: var(--table-size, .86em); max-width: none; }
 .line.table { overflow-x: auto; white-space: pre; scrollbar-width: none; }
 .line.blank { height: .5em; }
 .line.prompt { height: .45em; overflow: hidden; visibility: hidden; }
@@ -673,7 +674,7 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 [data-theme="terminal"] .tab span:first-child { order: 2; } [data-theme="terminal"] .tab .badge:not([data-badge^="stream:"]) { order: 3; }
 [data-theme="terminal"] .dock.story .dock-body { margin: 1px; border-radius: 6px; background: color-mix(in srgb, var(--story-bg, var(--surface)) var(--story-alpha, 100%), transparent); overflow: hidden; }
 [data-theme="terminal"] .link { text-decoration: none; } [data-theme="terminal"] .link:hover { text-decoration: underline; }
-[data-theme="terminal"] .line { max-width: none; } [data-theme="terminal"] .line.table { font-size: 1em; line-height: inherit; }
+[data-theme="terminal"] .line { max-width: none; }
 [data-theme="terminal"] .line.room-title span { border-radius: 0; padding-block: 0; }
 [data-theme="terminal"] .effect { margin: 0 0 1px; padding: 1px 5px; border-radius: 0; background: linear-gradient(90deg, var(--tone, var(--accent)) var(--fill), transparent 0); }
 [data-theme="terminal"] .effect time { color: inherit; } [data-theme="terminal"] .effect time:not(:empty)::before { content: "["; } [data-theme="terminal"] .effect time:not(:empty)::after { content: "]"; }
@@ -687,3 +688,14 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 [data-theme="terminal"] #command-form { border-color: var(--gold); border-radius: 7px; background: none; } [data-theme="terminal"] #command { font-size: 15px; caret-shape: block; }
 [data-theme="terminal"] :is(.tile, .stance-track) { background: none; border-color: var(--gold); } [data-theme="terminal"] .tile .icon { color: var(--gold-bright); }
 [data-theme="terminal"] .map { background: none; }
+.icon.down { rotate: 180deg; }
+
+/* ---- Windows without a border: only what is in them, and a cog on hover ---- */
+.cog { display: none; }
+.dock.plain.plain { background: none; border-radius: 0; }
+.dock.plain.plain::before, .dock.plain.plain::after, .dock.plain > .dock-bar { display: none; }
+.dock.plain.plain > .dock-body { margin: 0; border-radius: 0; background: none; }
+[data-story-color="on"] .dock.plain.story > .dock-body { background: color-mix(in srgb, var(--story-bg) var(--story-alpha, 100%), transparent); }
+.dock.plain > .cog { position: absolute; z-index: 4; top: 3px; left: 3px; display: grid; width: 26px; height: 26px; background: var(--raised); border: 1px solid var(--rule); color: var(--gold-bright); opacity: 0; transition: opacity .12s; }
+.dock.plain:hover > .cog, .dock.plain > .cog:is(:focus-visible, [aria-expanded="true"]) { opacity: 1; }
+.dock.plain .map { background: none; } .dock.plain .scroller { outline: none; }

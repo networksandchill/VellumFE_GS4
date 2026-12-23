@@ -2,6 +2,7 @@
 import { commandToEditor, editorToCommand, macroEntries } from "../despana/macros.js";
 import { h, icon, iconButton, emptyNote } from "./dom.js";
 import { buttonIcon, iconChoices } from "./icons.js";
+import { backupPage } from "./backup.js";
 import { actionData, keyField, keyProblem, keysPage } from "./keys-page.js";
 import { showKey } from "./keys.js";
 import { DEFAULT_DOLL, chooseDoll, sortStyles } from "./dolls.js";
@@ -36,12 +37,13 @@ const PAGES = [
   { id: "highlights", title: "Highlights", icon: "star", build: highlightsPage },
   { id: "doll", title: "Injury doll", icon: "bandage", build: dollPage },
   { id: "phone", title: "Phone", icon: "phone", build: phonePage },
+  { id: "backup", title: "Backup", icon: "layers", build: backupPage },
   { id: "game", title: "Game settings", icon: "gear", build: gamePage },
 ];
 
-/** Phones only size things; the rest is set on a desktop and shared. */
+/** Phones only set their look and sizes; the rest is set on a desktop and shared. */
 export function settingsPages(device) {
-  return device === "mobile" ? [{ ...PAGES.find(({ id }) => id === "phone"), title: "Text and buttons" }] : PAGES;
+  return device === "mobile" ? [{ ...PAGES.find(({ id }) => id === "phone"), title: "Theme, text and buttons" }] : PAGES;
 }
 
 export function openSettings(ctx, page = "appearance") {
@@ -107,7 +109,7 @@ function appearancePage(body, ctx) {
     h("h3", null, "Font"), choices("font", FONTS, "fonts", () => ctx.prefs.fontKey),
     h("p.lead-note", null, "For game text. The Terminal theme remembers its own choice. Right-click any window to give it a font and size of its own."),
     h("h3", null, "Text size on desktops"), range("size", "Text size", 12, 28, " px"),
-    h("p.lead-note", null, "Phones have their own size, on the Phone page. Everything here is shared by all your browsers."),
+    h("p.lead-note", null, "Phones have their own theme, story background and text size, on the Phone page. The rest is shared by all your browsers."),
     h("h3", null, "Story window"),
     h("div.row", null, colorControl(ctx.prefs, "storyColor", "Background colour", "--surface")),
     h("p.lead-note", null, "How solid the background is. At 100% the scenery never shows through the story."),
@@ -126,19 +128,28 @@ function appearancePage(body, ctx) {
  * A colour setting that may be left to the theme: `css` is the variable that
  * shows what it is now.
  */
-function colorControl(prefs, key, label, css) {
+function colorControl(prefs, key, label, css, device = prefs.device) {
   const now = () => {
+    const root = document.documentElement;
+    const [theme, own] = [root.dataset.theme, root.style.getPropertyValue(css)];
+    if (device !== prefs.device) {
+      // Put that device's theme on for the moment it takes to look.
+      root.dataset.theme = prefs.baseThemeOf(device);
+      root.style.removeProperty(css);
+    }
     const probe = h("i", { style: { color: `var(${css})` } });
     document.body.append(probe);
     const [r, g, b] = getComputedStyle(probe).color.match(/[\d.]+/g).map(Number);
     probe.remove();
+    root.dataset.theme = theme;
+    if (own) root.style.setProperty(css, own);
     return `#${[r, g, b].map((value) => Math.round(value).toString(16).padStart(2, "0")).join("")}`;
   };
-  const input = h("input", { type: "color", "aria-label": label, oninput: () => prefs.set({ [key]: input.value }) });
-  const reset = h("button.button", { title: "Go back to the theme's colour", onclick: () => prefs.set({ [key]: "" }) }, "Reset");
+  const input = h("input", { type: "color", "aria-label": label, oninput: () => prefs.set({ [key]: input.value }, device) });
+  const reset = h("button.button", { title: "Go back to the theme's colour", onclick: () => prefs.set({ [key]: "" }, device) }, "Reset");
   const paint = () => {
-    input.value = prefs.get(key) || now();
-    reset.hidden = !prefs.get(key);
+    input.value = prefs.get(key, device) || now();
+    reset.hidden = !prefs.get(key, device);
   };
   paint();
   prefs.listeners.add(function follow() {
@@ -149,16 +160,17 @@ function colorControl(prefs, key, label, css) {
 }
 
 /** The built-in themes, Custom, and Custom's own colours while it is on. */
-function themeControls(prefs) {
+function themeControls(prefs, device = prefs.device) {
   const host = h("div");
   const pick = (theme) => {
-    const fresh = theme === CUSTOM.id && prefs.get("theme") !== CUSTOM.id && COLORS.every(({ key }) => !prefs.get(key));
-    prefs.set({ theme, ...(fresh ? { customBase: prefs.get("theme") } : {}) });
+    const now = prefs.get("theme", device);
+    const fresh = theme === CUSTOM.id && now !== CUSTOM.id && COLORS.every(({ key }) => !prefs.get(key, device));
+    prefs.set({ theme, ...(fresh ? { customBase: now } : {}) }, device);
   };
   let shown = null;
   const paint = () => {
-    const theme = prefs.get("theme");
-    const base = prefs.get("customBase");
+    const theme = prefs.get("theme", device);
+    const base = prefs.get("customBase", device);
     if (shown === `${theme}|${base}`) return;
     shown = `${theme}|${base}`;
     host.replaceChildren(
@@ -166,10 +178,10 @@ function themeControls(prefs) {
         "aria-pressed": String(theme === id), dataset: { theme: id }, onclick: () => pick(id),
       }, h("span.swatch"), name))),
       theme === CUSTOM.id ? h("div.custom-colors", null,
-        h("label.color-base", null, "Start from", h("select", { onchange: (event) => prefs.set({ customBase: event.target.value }) },
+        h("label.color-base", null, "Start from", h("select", { onchange: (event) => prefs.set({ customBase: event.target.value }, device) },
           THEMES.map(({ id, name }) => h("option", { value: id, selected: id === base }, name)))),
-        h("div.colors", null, COLORS.map(({ key, name, css }) => colorControl(prefs, key, name, css))),
-        h("button.button", { onclick: () => prefs.set(Object.fromEntries(COLORS.map(({ key }) => [key, ""]))) }, "Reset every colour")) : "");
+        h("div.colors", null, COLORS.map(({ key, name, css }) => colorControl(prefs, key, name, css, device))),
+        h("button.button", { onclick: () => prefs.set(Object.fromEntries(COLORS.map(({ key }) => [key, ""])), device) }, "Reset every colour")) : "");
   };
   paint();
   prefs.listeners.add(function follow() {
@@ -219,12 +231,15 @@ function dollPage(body, ctx) {
 function phonePage(body, ctx) {
   const { choices, toggle, range } = prefControls(ctx.prefs, "mobile");
   const sizes = [
+    h("h3", null, "Theme"), themeControls(ctx.prefs, "mobile"),
+    h("h3", null, "Story background"), h("div.row", null, colorControl(ctx.prefs, "storyColor", "Background colour", "--surface", "mobile")),
+    range("storyOpacity", "How solid the story background is", 0, 100, "%"),
     h("h3", null, "Text size"), range("size", "Text size on phones", 12, 28, " px"),
     h("h3", null, "Quick button size"), choices("buttonSize", BUTTON_SIZES),
     h("h3", null, "Quick button see-through"), range("buttonFade", "How see-through quick buttons are", 0, 80, "%"),
   ];
   if (ctx.device === "mobile") {
-    body.append(...sizes, h("p.lead-note.spaced", null, "Themes, highlights, actions and tabs are set in Lumen on a desktop and show up here."));
+    body.append(...sizes, h("p.lead-note.spaced", null, "Fonts, highlights, actions and tabs are set in Lumen on a desktop and show up here."));
     return;
   }
   const { workspace } = ctx;

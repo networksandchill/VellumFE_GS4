@@ -82,6 +82,31 @@ export function looksTabular(text, mono = false) {
   return /[^\s.!?"'] {3,}\S/.test(text) || /^ {4,}\S.*:\s/.test(text);
 }
 
+/**
+ * The game brackets a table in fixed-width output, and a short row such as
+ * "  Remaining Health Points:   345" only reads as one beside the others. So
+ * once such a stretch has a row that is plainly tabular, its indented lines
+ * all are. `add` returns the items (one per line) to set as table rows.
+ */
+export class TableBlock {
+  waiting = [];
+  table = false;
+
+  add(line, item) {
+    const text = lineText(line);
+    if (!text.trim()) return [];
+    if (!line.segments.some((segment) => segment.mono)) {
+      this.waiting = [];
+      this.table = false;
+      return looksTabular(text) ? [item] : [];
+    }
+    const tabular = looksTabular(text, true);
+    this.table ||= tabular;
+    if (tabular || (/^\s/.test(text) && text.length <= 100)) this.waiting.push(item);
+    return this.table ? this.waiting.splice(0) : [];
+  }
+}
+
 function luminance([r, g, b]) {
   const [lr, lg, lb] = [r, g, b].map((value) => {
     const c = value / 255;

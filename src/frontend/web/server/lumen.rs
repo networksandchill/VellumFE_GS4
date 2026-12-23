@@ -49,6 +49,7 @@ static ASSETS: &[Asset] = assets! {
     "index.html" => HTML,
     "app.css" => CSS,
     "app.js" => JS,
+    "backup.js" => JS,
     "characters.html" => HTML,
     "characters.css" => CSS,
     "characters.js" => JS,

@@ -66,11 +66,14 @@ export const BUTTON_SIZES = Object.freeze([
   { id: "large", name: "Large" },
 ]);
 
+/** A theme and what recolours it. Desktops and phones each have their own. */
+const LOOK = Object.freeze({ theme: "sapphire", customBase: "sapphire", ...NO_COLORS, storyColor: "", storyOpacity: 100 });
+
 export const DEFAULTS = Object.freeze({
-  appearance: Object.freeze({ theme: "sapphire", font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", storyColor: "", storyOpacity: 100, customBase: "sapphire", ...NO_COLORS, effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), numpad: true, mapMode: "drawn", hideMinorScars: false, expOfCap: false, keys: Object.freeze({}), keyCommands: Object.freeze([]) }),
-  /** `windows` holds the ones with a font of their own: { id: { font, size } }. */
-  desktop: Object.freeze({ size: 17, backdrop: true, windows: Object.freeze({}) }),
-  mobile: Object.freeze({ size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15, windows: Object.freeze({}) }),
+  appearance: Object.freeze({ font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), numpad: true, mapMode: "drawn", hideMinorScars: false, expOfCap: false, keys: Object.freeze({}), keyCommands: Object.freeze([]) }),
+  /** `windows` holds the ones set apart: { id: { font, size, plain } }; plain has no border or title. */
+  desktop: Object.freeze({ ...LOOK, size: 17, backdrop: true, windows: Object.freeze({}) }),
+  mobile: Object.freeze({ ...LOOK, size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15, windows: Object.freeze({}) }),
   /** This browser only. */
   local: Object.freeze({ macroGroup: "" }),
 });
@@ -85,6 +88,7 @@ function normalizeWindows(raw) {
     const kept = {};
     if (knownFont(own?.font)) kept.font = own.font;
     if (Number.isFinite(own?.size)) kept.size = clamp(own.size, SIZES.min, SIZES.max, SIZES.min);
+    if (own?.plain === true) kept.plain = true;
     if (Object.keys(kept).length) windows[id] = kept;
   }
   return windows;
@@ -95,14 +99,20 @@ export function normalizePrefs(raw) {
   for (const section of SECTIONS) {
     prefs[section] = { ...DEFAULTS[section] };
     for (const [key, fallback] of Object.entries(DEFAULTS[section])) {
-      if (typeof raw?.[section]?.[key] === typeof fallback) prefs[section][key] = raw[section][key];
+      // One look used to serve every device; go on from that.
+      const saved = raw?.[section]?.[key] ?? (key in LOOK ? raw?.appearance?.[key] : undefined);
+      if (typeof saved === typeof fallback) prefs[section][key] = saved;
     }
   }
   const { appearance, desktop, mobile } = prefs;
   const known = (theme) => THEMES.some(({ id }) => id === theme);
-  if (!known(appearance.theme) && appearance.theme !== CUSTOM.id) appearance.theme = DEFAULTS.appearance.theme;
-  if (!known(appearance.customBase)) appearance.customBase = DEFAULTS.appearance.customBase;
-  appearance.storyOpacity = Math.min(100, Math.max(0, Math.round(appearance.storyOpacity)));
+  for (const look of [desktop, mobile]) {
+    if (!known(look.theme) && look.theme !== CUSTOM.id) look.theme = LOOK.theme;
+    if (!known(look.customBase)) look.customBase = LOOK.customBase;
+    look.storyOpacity = Math.min(100, Math.max(0, Math.round(look.storyOpacity)));
+    // Empty means: go with the theme.
+    for (const key of ["storyColor", ...Object.keys(NO_COLORS)]) if (!HEX.test(look[key])) look[key] = "";
+  }
   for (const key of ["font", "terminalFont"]) if (!knownFont(appearance[key])) appearance[key] = DEFAULTS.appearance[key];
   appearance.keys = normalizeKeys(appearance.keys);
   appearance.keyCommands = normalizeKeyCommands(appearance.keyCommands);
@@ -112,8 +122,7 @@ export function normalizePrefs(raw) {
   appearance.effectsOrder = [...new Set([...order.filter((kind) => kinds.includes(kind)), ...kinds])];
   for (const device of [desktop, mobile]) device.windows = normalizeWindows(device.windows);
   if (!BUTTON_SIZES.some(({ id }) => id === mobile.buttonSize)) mobile.buttonSize = DEFAULTS.mobile.buttonSize;
-  // Empty means: go with the theme.
-  for (const key of ["roomColor", "storyColor", ...Object.keys(NO_COLORS)]) if (!HEX.test(appearance[key])) appearance[key] = "";
+  if (!HEX.test(appearance.roomColor)) appearance.roomColor = "";
   desktop.size = clamp(desktop.size, 12, 28, DEFAULTS.desktop.size);
   mobile.size = clamp(mobile.size, 12, 28, DEFAULTS.mobile.size);
   mobile.buttonFade = Math.min(80, Math.max(0, Math.round(mobile.buttonFade)));
@@ -173,7 +182,11 @@ export class Prefs {
 
   /** The built-in theme in use, under any custom colours. */
   get baseTheme() {
-    const { theme, customBase } = this.values.appearance;
+    return this.baseThemeOf(this.device);
+  }
+
+  baseThemeOf(device) {
+    const { theme, customBase } = this.values[device];
     return theme === CUSTOM.id ? customBase : theme;
   }
 
@@ -182,12 +195,12 @@ export class Prefs {
     return this.baseTheme === "terminal" ? "terminalFont" : "font";
   }
 
-  /** One window's own { font, size }, either of which may be missing. */
+  /** One window's own { font, size, plain }, any of which may be missing. */
   windowText(id) {
     return this.get("windows")[id] || {};
   }
 
-  /** Change one window's font or size; null goes back to the general one. */
+  /** Change one window's own settings; null goes back to the general one. */
   setWindowText(id, change) {
     const windows = { ...this.get("windows"), [id]: { ...this.windowText(id), ...change } };
     const { device } = this;
@@ -202,7 +215,7 @@ export class Prefs {
 
   /** A custom colour, while the Custom theme is on. */
   color(key) {
-    return this.values.appearance.theme === CUSTOM.id ? this.values.appearance[key] : "";
+    return this.get("theme") === CUSTOM.id ? this.get(key) : "";
   }
 
   /** How far game colours are lifted. The terminal shows them as they are. */

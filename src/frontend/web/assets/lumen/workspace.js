@@ -92,8 +92,10 @@ export class Workspace {
   commit(next) {
     if (next === this.layout) return;
     this.layout = next;
-    if (this.character) writeJson(`lumen-layout:${this.character}`, next);
-    this.ctx.config.patch("character", { layout: next });
+    if (this.ctx.config.isFor(this.character)) {
+      writeJson(`lumen-layout:${this.character}`, next);
+      this.ctx.config.patch("character", { layout: next });
+    }
     this.render();
   }
 
@@ -101,16 +103,18 @@ export class Workspace {
     if (next === this.strip) return;
     const changed = next.tabs !== this.strip.tabs;
     this.strip = next;
-    if (changed) this.ctx.config.patch("character", { phone: { tabs: next.tabs } });
+    if (changed && this.ctx.config.isFor(this.character)) this.ctx.config.patch("character", { phone: { tabs: next.tabs } });
     this.render();
   }
 
   /** Take the host's saved windows. Which tab is in front stays as it is here. */
-  adopt(name, saved) {
-    if (name !== this.character) return;
+  adopt(saved) {
+    const name = this.character;
     let drawn = true;
     if (saved.layout) {
-      const next = model.keepActive(model.normalizeLayout(saved.layout), this.layout);
+      const theirs = model.normalizeLayout(saved.layout);
+      // A browser's first visit has no tabs of its own in front yet.
+      const next = readJson(`lumen-layout:${name}`) ? model.keepActive(theirs, this.layout) : theirs;
       drawn = JSON.stringify(next) === JSON.stringify(this.layout);
       this.layout = next;
       writeJson(`lumen-layout:${name}`, next);
@@ -159,6 +163,7 @@ export class Workspace {
    */
   styleText(only = null) {
     const { prefs } = this.ctx;
+    if (!only) this.styleDocks();
     for (const { id, host } of only ? [only] : this.panels.values()) {
       const { font, size } = prefs.windowText(id);
       if (font) host.dataset.font = font;
@@ -167,6 +172,16 @@ export class Workspace {
       host.style.setProperty("--own-size", size ? `${size}px` : "");
       host.style.setProperty("--own-zoom", size && !id.startsWith("stream:") ? size / prefs.usualSize(id) : "");
     }
+  }
+
+  /** Take the border and title off the windows set that way. */
+  styleDocks() {
+    for (const node of this.root.querySelectorAll("[data-front]")) node.classList.toggle("plain", this.isPlain(node.dataset.front));
+  }
+
+  /** Narrow screens always have the tab strip: it is the only way around. */
+  isPlain(id) {
+    return this.mode !== "compact" && Boolean(this.ctx.prefs.windowText(id).plain);
   }
 
   visible() {
@@ -380,8 +395,13 @@ export class Workspace {
       class: "pull", "aria-haspopup": "menu",
     });
     const active = this.panel(dock.active);
+    const menu = () => this.windowMenu(dock);
+    const menuTitle = { title: describePanel(dock.active, this.ctx)?.title };
+    const cog = compact ? null : iconButton("gear", `${menuTitle.title} window menu`, () => openMenu(cog, menu(), menuTitle), {
+      class: "cog", "aria-haspopup": "menu",
+    });
     let selected = false;
-    const node = h("section.dock", { class: story ? "story" : null, dataset: { dock: dock.id, zone }, style: { "--weight": dock.weight ?? 1 } },
+    const node = h("section.dock", { class: [story && "story", this.isPlain(dock.active) && "plain"].filter(Boolean).join(" ") || null, dataset: { dock: dock.id, zone, front: dock.active }, style: { "--weight": dock.weight ?? 1 } },
       h("header.dock-bar", null, strip, dock.active === STORY && !compact ? this.ctx.roomBar : null, pull),
       h("div.dock-body", {
         onpointerdown: () => { selected = !getSelection().isCollapsed; },
@@ -390,9 +410,9 @@ export class Workspace {
           // selects the word under a right-click; that isn't copying.
           if (compact || event.target.closest("input, textarea, select") || selected) return;
           getSelection().removeAllRanges();
-          openContextMenu(event, this.tabMenu(dock.active), { title: describePanel(dock.active, this.ctx).title });
+          openContextMenu(event, menu(), menuTitle);
         },
-      }, active?.host));
+      }, active?.host), cog);
     requestAnimationFrame(() => {
       const tab = strip.querySelector('[aria-selected="true"]');
       if (tab && strip.scrollWidth > strip.clientWidth) {
@@ -434,19 +454,34 @@ export class Workspace {
     ];
   }
 
+  /** Without its title, a window's menu is also where its tabs are. */
+  windowMenu(dock) {
+    const tabs = this.isPlain(dock.active) && dock.tabs.length > 1 ? dock.tabs.map((id) => ({
+      label: describePanel(id, this.ctx).title, icon: describePanel(id, this.ctx).icon, badge: this.badge(id) || null,
+      checked: id === dock.active, run: () => this.commit(model.activate(this.layout, id)),
+    })) : [];
+    return [...tabs, tabs.length ? { separator: true } : null, ...this.tabMenu(dock.active)];
+  }
+
   tabMenu(id) {
     const { title } = describePanel(id, this.ctx);
+    const own = this.ctx.prefs.windowText(id);
+    const border = this.mode === "compact" ? null : {
+      label: "Remove border", icon: "window", checked: Boolean(own.plain), keep: true,
+      run: () => this.ctx.prefs.setWindowText(id, { plain: this.isPlain(id) ? null : true }),
+    };
     const text = NO_TEXT.has(id) ? null : {
-      label: "Font and size", icon: "type", hint: Object.keys(this.ctx.prefs.windowText(id)).length ? "its own" : "",
+      label: "Font and size", icon: "type", hint: own.font || own.size ? "its own" : "",
       items: [{ node: () => windowTextControls(this.ctx.prefs, id) }],
     };
     if (id === STORY) {
-      return [text, this.onPhone
-        ? { label: "Text and button size…", icon: "phone", run: () => this.ctx.openDialog("phone") }
+      return [text, border, this.onPhone
+        ? { label: "Theme, text and buttons…", icon: "phone", run: () => this.ctx.openDialog("phone") }
         : { label: "Appearance for every window…", icon: "palette", run: () => this.ctx.openDialog("appearance") }];
     }
     return [
       text,
+      border,
       ...(describePanel(id, this.ctx).menu?.(this.ctx) || []),
       this.mode === "compact" ? null : {
         label: `Move ${title} to`, icon: "window",

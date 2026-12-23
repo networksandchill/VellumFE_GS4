@@ -1,6 +1,6 @@
 /** Rendering of game text: styled lines and the scrolling stream view. */
 import { h, icon } from "./dom.js";
-import { classifyLine, looksTabular, lineText, parseRoomTitle, readableColor } from "./streams.js";
+import { TableBlock, classifyLine, looksTabular, lineText, parseRoomTitle, readableColor } from "./streams.js";
 
 const MAX_LINES = 1200;
 /** Lines kept while the reader is scrolled back, before old ones go anyway. */
@@ -78,6 +78,7 @@ export class StreamView {
     this.scrollTop = 0;
     this.missed = 0;
     this.gap = false;
+    this.block = new TableBlock();
     this.lines = h("div.lines");
     this.scroller = h("div.scroller", {
       tabindex: "0", role: "log", "aria-label": ctx.streamLabel(stream), "aria-live": "off",
@@ -120,6 +121,7 @@ export class StreamView {
     let counted = 0;
     for (const entry of entries.slice(Math.max(from, entries.length - MAX_LINES))) {
       const node = lineNode(entry.line, this.ctx, { story, surface });
+      for (const row of this.block.add(entry.line, node)) if (row.classList.length === 1) row.classList.add("table");
       if (!node.matches(".prompt, .blank, .echo")) counted += 1;
       fresh.append(node);
     }
@@ -135,12 +137,14 @@ export class StreamView {
   /** Re-render everything, after a theme change moved the readable colours. */
   repaint(view) {
     this.lines.replaceChildren();
+    this.block = new TableBlock();
     this.lastSeq = 0;
     this.update(view);
   }
 
   reset() {
     this.lines.replaceChildren();
+    this.block = new TableBlock();
     this.lastSeq = 0;
     this.missed = 0;
     this.following = true;

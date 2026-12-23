@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  classifyLine, inkOn, isTabStream, looksTabular, parseRoomTitle, readableColor, sortStreams, streamLabel,
+  TableBlock, classifyLine, inkOn, isTabStream, looksTabular, parseRoomTitle, readableColor, sortStreams, streamLabel,
 } from "./streams.js";
 
 const line = (...texts) => ({ segments: texts.map((text) => ({ text })) });
@@ -44,6 +44,23 @@ test("tables are recognised, prose is not", () => {
   assert.ok(!looksTabular("    AS: +692 vs DS: +418 with AvD: +33 + d100 roll: +31 = +338"));
   assert.ok(!looksTabular("--- Lich: custom/mblow has exited.", true));
   assert.ok(looksTabular("go2  running  12", true));
+});
+
+test("a table's short rows go with the rest of it", () => {
+  const say = (text, mono = true) => ({ segments: text ? [{ text, mono }] : [] });
+  const rows = (lines) => {
+    const block = new TableBlock();
+    return lines.flatMap((entry) => block.add(entry, lineTextOf(entry).trim().split(":")[0]));
+  };
+  const lineTextOf = (entry) => entry.segments.map(({ text }) => text).join("");
+  assert.deepEqual(rows([
+    say("You have a scar across your face."), say(""), say("                Base  Enhanced"),
+    say("  Maximum Health Points:   235       345"), say("Remaining Health Points:   345".padStart(33)), say(""),
+    say(" Physical Damage Reduction: 47.18%"), say("--- Lich: go2 has exited."), say(" Later: prose", false),
+  ]), ["Base  Enhanced", "Maximum Health Points", "Remaining Health Points", "Physical Damage Reduction"]);
+  // A heading row that comes first is picked up when the table shows itself.
+  assert.deepEqual(rows([say("  Skill: ranks"), say("  Climbing  12")]), ["Skill", "Climbing  12"]);
+  assert.deepEqual(rows([say("  Skill: ranks"), say("done", false), say("  Climbing: 12")]), []);
 });
 
 test("stream lists hide internal streams and lead with the common ones", () => {

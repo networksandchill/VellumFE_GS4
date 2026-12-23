@@ -32,6 +32,21 @@ export function joinPatches(first, second) {
   return result;
 }
 
+/** The patch that turns one document into another. */
+export function patchBetween(from, to) {
+  const patch = {};
+  for (const key of Object.keys(from)) if (!(key in to)) patch[key] = null;
+  for (const [key, value] of Object.entries(to)) {
+    if (isObject(value) && isObject(from[key])) {
+      const inner = patchBetween(from[key], value);
+      if (Object.keys(inner).length) patch[key] = inner;
+    } else if (JSON.stringify(value) !== JSON.stringify(from[key])) patch[key] = value;
+  }
+  return patch;
+}
+
+const same = (a, b) => (a || "").toLowerCase() === (b || "").toLowerCase();
+
 export class SharedConfig {
   constructor(request) {
     this.request = request;
@@ -56,6 +71,11 @@ export class SharedConfig {
     this.receive(await this.request("lumen_config_get"));
   }
 
+  /** Are these the settings of the character being played? */
+  isFor(name) {
+    return this.loaded && Boolean(name) && same(this.characterName, name);
+  }
+
   /** A reply or an announcement from the host. */
   receive(payload) {
     this.base = { global: payload.global || {}, character: payload.character || {} };
@@ -64,7 +84,16 @@ export class SharedConfig {
     for (const listener of this.listeners) listener();
   }
 
+  /**
+   * Until the host has said whose settings these are, what is on screen is
+   * only the defaults; saving them would replace the player's own.
+   */
+  canSave(scope) {
+    return scope === "global" ? this.loaded : Boolean(this.characterName);
+  }
+
   patch(scope, change) {
+    if (!this.canSave(scope)) return;
     this.waiting[scope] = this.waiting[scope] ? joinPatches(this.waiting[scope], change) : change;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.flush(), SAVE_DELAY_MS);

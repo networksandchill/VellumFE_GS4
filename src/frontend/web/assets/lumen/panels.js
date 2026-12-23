@@ -52,6 +52,27 @@ export const EXP_CAP = 7572500;
 /** Rounded down, so 100% means capped. */
 export const percentOfCap = (total) => `${(Math.floor((total / EXP_CAP) * 10000 + 1e-6) / 100).toFixed(2)}%`;
 
+// ---- Stance ----------------------------------------------------------------
+
+function stanceBar(ctx) {
+  const stops = STANCES.map((name) => h("button", {
+    title: name, "aria-label": `Stance: ${name}`, onclick: () => ctx.send(`stance ${name}`),
+  }));
+  const label = h("b");
+  const el = h("div.stance", null,
+    h("div.stance-label", null, h("span", null, "Stance"), label),
+    h("div.stance-track", null, stops));
+  return {
+    el,
+    update(view) {
+      const value = view.charInfo.gauges.stance?.value;
+      const at = value === undefined ? -1 : Math.round((value / 100) * (STANCES.length - 1));
+      label.textContent = at < 0 ? "unknown" : `${STANCES[at]} · ${value}%`;
+      stops.forEach((stop, index) => stop.setAttribute("aria-pressed", String(index === at)));
+    },
+  };
+}
+
 // ---- Character -------------------------------------------------------------
 
 const character = {
@@ -62,18 +83,17 @@ const character = {
     run: () => prefs.set({ expOfCap: !prefs.get("expOfCap") }),
   }],
   create(ctx) {
-    const el = h("div.pad.character");
+    // The stance keeps its own node, so a redraw never swallows a click on it.
+    const [who, gauges, stance] = [h("div"), h("div"), stanceBar(ctx)];
     return {
-      el,
+      el: h("div.pad.character", null, who, stance.el, gauges),
       update(view) {
+        stance.update(view);
         const info = view.charInfo;
         const ofCap = ctx.prefs.get("expOfCap");
-        renderIfChanged(el, [view.hands, view.preparedSpell, info, view.character, ofCap], () => {
+        renderIfChanged(who, [view.hands, view.preparedSpell, info.profession, info.level, view.character], () => {
           const held = (item) => (item && item !== "Empty" ? h("b", null, item) : h("i", null, "empty"));
           const spell = view.preparedSpell && view.preparedSpell !== "None" ? view.preparedSpell : null;
-          const { mind, encumbrance, fieldExp } = info.gauges;
-          const facts = info.experience.map((line) => /^([^:]+):\s*(.+)$/.exec(line)).filter(Boolean)
-            .filter(([, key]) => !(ofCap ? /^(mind|level|field|next level)/i : /^(mind|level|field)/i).test(key));
           return [
             h("div.identity", null,
               h("strong", null, view.character || "—"),
@@ -82,6 +102,13 @@ const character = {
               h("dt", null, icon("hand"), "Right"), h("dd", null, held(view.hands.right)),
               h("dt.flip", null, icon("hand"), "Left"), h("dd", null, held(view.hands.left)),
               h("dt", null, icon("spark"), "Spell"), h("dd", null, spell ? h("b.spell", null, spell) : h("i", null, "none"))),
+          ];
+        });
+        renderIfChanged(gauges, [info, ofCap], () => {
+          const { mind, encumbrance, fieldExp } = info.gauges;
+          const facts = info.experience.map((line) => /^([^:]+):\s*(.+)$/.exec(line)).filter(Boolean)
+            .filter(([, key]) => !(ofCap ? /^(mind|level|field|next level)/i : /^(mind|level|field)/i).test(key));
+          return [
             mind ? meter("Mind", mind.value, mind.text || `${mind.value}%`, mind.value >= 90 ? "warn" : "mind") : null,
             fieldExp ? meter("Field exp", (fieldExp.value / fieldExp.max) * 100,
               `${fieldExp.value.toLocaleString()} / ${fieldExp.max.toLocaleString()}`, "gold") : null,
@@ -241,7 +268,7 @@ const foes = {
   },
 };
 
-// ---- Actions: stance and macro tiles ----------------------------------------
+// ---- Actions: macro tiles ---------------------------------------------------
 
 export function runMacro(button, ctx, anchor) {
   const type = (command) => {
@@ -293,26 +320,14 @@ export function pickGroup(anchor, ctx) {
 }
 
 const actions = {
-  id: "actions", title: "Actions", icon: "bolt", slices: ["macros", "charInfo"],
+  id: "actions", title: "Actions", icon: "bolt", slices: ["macros"],
   create(ctx) {
-    const stops = STANCES.map((name) => h("button", {
-      title: name, "aria-label": `Stance: ${name}`, onclick: () => ctx.send(`stance ${name}`),
-    }));
-    const stanceName = h("b");
-    const stance = h("div.stance", null,
-      h("div.stance-label", null, h("span", null, "Stance"), stanceName),
-      h("div.stance-track", null, stops));
     const groupButton = h("button.pulldown", { onclick: () => pickGroup(groupButton, ctx) });
     const tiles = h("div.tiles");
     const edit = h("button.pulldown", { title: "Add or edit actions", onclick: () => ctx.openDialog("macros") }, icon("plus"), "Edit");
     return {
-      el: h("div.pad.actions", null, stance, h("div.pulldowns", null, groupButton, ctx.device === "mobile" ? null : edit), tiles),
+      el: h("div.pad.actions", null, h("div.pulldowns", null, groupButton, ctx.device === "mobile" ? null : edit), tiles),
       update(view) {
-        const value = view.charInfo.gauges.stance?.value;
-        const at = value === undefined ? -1 : Math.round((value / 100) * (STANCES.length - 1));
-        stanceName.textContent = at < 0 ? "unknown" : `${STANCES[at]} · ${value}%`;
-        stance.style.setProperty("--at", Math.max(0, at) / (STANCES.length - 1));
-        stops.forEach((stop, index) => stop.setAttribute("aria-pressed", String(index === at)));
         const { group } = currentGroup(view, ctx);
         renderIfChanged(tiles, [group, "tiles"], () => {
           groupButton.replaceChildren(group?.name || "Actions", icon("chevron"));
