@@ -17,6 +17,10 @@ test("a snapshot sets everything, and absent parts are cleared", () => {
   applyFrame(irim, { t: "snapshot", d: { character: "Borin", vitals: { health: 80 } } });
   assert.equal(irim.group.leader.kind, "none");
   assert.deepEqual([irim.effects, vital(irim, "health").text], [[], "80%"]);
+  assert.equal(irim.mind, null);
+  applyFrame(irim, { t: "charinfo", d: { gauges: { mind: { value: 62, text: "muddled" } } } });
+  applyFrame(irim, { t: "charinfo", d: { profession: "Bard" } });
+  assert.deepEqual([irim.profession, irim.mind.value], ["Bard", 62]);
   assert.equal(applyFrame(irim, { t: "text", d: {} }), false);
   assert.equal(applyFrame(irim, { t: "constructor", d: {} }), false);
 });

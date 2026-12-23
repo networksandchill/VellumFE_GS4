@@ -485,6 +485,9 @@ pub enum RemoteDelta {
     Hands {
         left: Option<String>,
         right: Option<String>,
+        /// The game's one-word names, for displays without room for more.
+        left_noun: Option<String>,
+        right_noun: Option<String>,
     },
     Indicators(StatusInfo),
     /// Absolute vitals changed (current/max per vital).
@@ -972,6 +975,8 @@ pub struct RemoteStateSnapshot {
     pub room_description: Vec<crate::data::widget::StyledLine>,
     pub left_hand: Option<String>,
     pub right_hand: Option<String>,
+    pub left_noun: Option<String>,
+    pub right_noun: Option<String>,
     pub indicators: StatusInfo,
     /// Absolute vitals (current/max), where percentages are not enough --
     /// "51/51" tells a healer what "100%" cannot. Empty until the minivitals
@@ -1057,6 +1062,9 @@ pub struct RemoteRoomEntity {
     /// Exist id without the leading '#' (the link-tap exist_id).
     pub id: String,
     pub label: String,
+    /// The bare name, when `label` has the creature's status after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub noun: String,
 }
 
@@ -1065,6 +1073,15 @@ pub struct RemoteRoomEntity {
 fn entity_noun(noun: Option<&str>, name: &str) -> String {
     noun.map(str::to_string)
         .unwrap_or_else(|| name.rsplit(' ').next().unwrap_or(name).to_string())
+}
+
+fn hand_noun(
+    game_state: &GameState,
+    hand: crate::core::game_objects::Hand,
+) -> Option<String> {
+    let item = game_state.objects.hand(hand)?;
+    let noun = Some(item.noun.as_str()).filter(|noun| !noun.is_empty());
+    Some(entity_noun(noun, &item.name))
 }
 
 /// One creature card on the creature field, fully placed host-side: the
@@ -1399,6 +1416,8 @@ impl RemoteStateSnapshot {
             room_description: game_state.room_description.clone(),
             left_hand: game_state.left_hand.clone(),
             right_hand: game_state.right_hand.clone(),
+            left_noun: hand_noun(game_state, crate::core::game_objects::Hand::Left),
+            right_noun: hand_noun(game_state, crate::core::game_objects::Hand::Right),
             indicators: game_state.status.clone(),
             minivitals: RemoteVital::from_state(&game_state.minivitals),
             prepared_spell: game_state.spell.clone(),
@@ -1461,6 +1480,7 @@ impl RemoteStateSnapshot {
                             } else {
                                 format!("{} ({})", c.name, statuses.join(", "))
                             },
+                            name: (!statuses.is_empty()).then(|| c.name.clone()),
                             noun: entity_noun(c.noun.as_deref(), &c.name),
                         }
                     })
@@ -1471,6 +1491,7 @@ impl RemoteStateSnapshot {
                     .map(|o| RemoteRoomEntity {
                         id: o.id.trim_start_matches('#').to_string(),
                         label: o.name.clone(),
+                        name: None,
                         noun: entity_noun(o.noun.as_deref(), &o.name),
                     })
                     .collect(),
@@ -1480,6 +1501,7 @@ impl RemoteStateSnapshot {
                     .map(|p| RemoteRoomEntity {
                         id: p.id.trim_start_matches('#').to_string(),
                         label: p.name.clone(),
+                        name: None,
                         noun: p.name.clone(),
                     })
                     .collect(),
@@ -2149,10 +2171,20 @@ impl RemoteSink {
                 description: snap.room_description.clone(),
             });
         }
-        if snap.left_hand != self.last.left_hand || snap.right_hand != self.last.right_hand {
+        let hands = |s: &RemoteStateSnapshot| {
+            (
+                s.left_hand.clone(),
+                s.right_hand.clone(),
+                s.left_noun.clone(),
+                s.right_noun.clone(),
+            )
+        };
+        if hands(&snap) != hands(&self.last) {
             let _ = self.delta_tx.send(RemoteDelta::Hands {
                 left: snap.left_hand.clone(),
                 right: snap.right_hand.clone(),
+                left_noun: snap.left_noun.clone(),
+                right_noun: snap.right_noun.clone(),
             });
         }
         if snap.indicators != self.last.indicators {
@@ -2614,6 +2646,17 @@ mod tests {
         assert_eq!(ids, vec!["#1"], "only the non-excluded hostile survives");
         assert_eq!(snap.targets[0].health, Some(58));
         assert_eq!(snap.targets[0].statuses, ["stunned", "prone"]);
+        assert_eq!(snap.left_noun, None);
+        use crate::core::game_objects::{GameItem, Hand};
+        let basket = GameItem::new("9", "basket", "wicker basket of sticks");
+        gs.objects.set_hand(Hand::Left, Some(basket));
+        let snap = RemoteStateSnapshot::from_game_state(&gs, &excluded);
+        assert_eq!(snap.left_noun.as_deref(), Some("basket"));
+        // The room lists get the bare name beside the label with the status.
+        let nymph = &snap.entities.creatures[0];
+        assert_eq!(nymph.label, "sea nymph (58%, stunned, prone)");
+        assert_eq!(nymph.name.as_deref(), Some("sea nymph"));
+        assert_eq!(snap.entities.creatures[1].name, None);
     }
 
     #[test]

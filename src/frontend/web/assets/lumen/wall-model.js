@@ -7,7 +7,7 @@ export function newPeer(row) {
     port: row.port, character: row.character || "", connected: false,
     vitals: {}, minivitals: {}, indicators: {}, injuries: {}, group: NO_GROUP,
     until: 0, casting: false, clockOffset: 0,
-    right: null, left: null, spell: null, effects: [], room: "", profession: "",
+    right: null, left: null, spell: null, mind: null, effects: [], room: "", profession: "",
     game: "connected",
   };
 }
@@ -24,7 +24,10 @@ const APPLY = {
   hands: (peer, d) => { peer.right = held(d.right); peer.left = held(d.left); },
   prepared_spell: (peer, d) => { peer.spell = d.spell && d.spell !== "None" ? d.spell : null; },
   effects: (peer, d) => { peer.effects = Array.isArray(d) ? d : []; },
-  charinfo: (peer, d) => { if (d.profession) peer.profession = d.profession; },
+  charinfo: (peer, d) => {
+    if (d.profession) peer.profession = d.profession;
+    if (d.gauges?.mind) peer.mind = d.gauges.mind;
+  },
   session: (peer, d) => { peer.game = d.session_control === false ? "connected" : d.state || "connected"; },
   rt: (peer, d, now) => {
     const [round, cast] = [d.roundtime_end || 0, d.casttime_end || 0];

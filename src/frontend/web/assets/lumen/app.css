@@ -69,11 +69,11 @@
   --health: #cf6a62; --mana: #7b9fdc; --stamina: #d9a44e; --spirit: #b3b6b4;
   --map-line: #a28d67; --map-room: #e3d2ab; --map-edge: #8d744a; --map-door: #cfa25a; --tint: rgb(243 234 214 / .45); --room-band: #d8bd84; --room-ink: #3b2608;
 }
-:is(:root, .panel)[data-font="sans"] { --story: "Alegreya Sans", system-ui, sans-serif; --table: var(--mono); --table-size: .86em; }
-:is(:root, .panel)[data-font="serif"] { --story: "Alegreya", Georgia, serif; --table: var(--mono); --table-size: .86em; }
-:is(:root, .panel)[data-font="system"] { --story: system-ui, sans-serif; --table: var(--mono); --table-size: .86em; }
-:is(:root, .panel)[data-font="mono"] { --story: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; --table: var(--story); --table-size: 1em; }
-:is(:root, .panel)[data-font="proto"] { --story: "0xProto Nerd Font", ui-monospace, Menlo, Consolas, monospace; --table: var(--story); --table-size: 1em; }
+:is(:root, .panel, .own-text)[data-font="sans"] { --story: "Alegreya Sans", system-ui, sans-serif; --table: var(--mono); --table-size: .86em; }
+:is(:root, .panel, .own-text)[data-font="serif"] { --story: "Alegreya", Georgia, serif; --table: var(--mono); --table-size: .86em; }
+:is(:root, .panel, .own-text)[data-font="system"] { --story: system-ui, sans-serif; --table: var(--mono); --table-size: .86em; }
+:is(:root, .panel, .own-text)[data-font="mono"] { --story: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; --table: var(--story); --table-size: 1em; }
+:is(:root, .panel, .own-text)[data-font="proto"] { font-variant-ligatures: none; --story: "0xProto Nerd Font", ui-monospace, Menlo, Consolas, monospace; --table: var(--story); --table-size: 1em; }
 /* Vellum's own terminal screen: 0xProto Nerd Font on the 0x96f palette. */
 :root[data-theme="terminal"] {
   --surface: #262427; --panel: #262427; --panel-solid: #2d2b2e; --raised: #3b393c; --well: rgb(0 0 0 / .16);
@@ -192,6 +192,7 @@ kbd { font: 500 11px/1 var(--ui); color: var(--ink-faint); border: 1px solid var
 .panel[data-font] { --ui: var(--story); --caps: var(--story); font-family: var(--story); }
 .panel.sized > .pad { zoom: var(--own-zoom, 1); }
 .panel.sized :is(.lines, .prose) { font-size: calc(var(--own-size) / var(--own-zoom, 1)) !important; }
+.own-text[data-font] { --ui: var(--story); --caps: var(--story); font-family: var(--story); }
 .window-text { display: grid; gap: 12px; width: 300px; max-width: 100%; padding: 6px 8px 8px; }
 .order { width: 230px; max-width: 100%; padding: 2px 4px 4px; }
 .order-row { display: flex; align-items: center; gap: 4px; padding-left: 8px; } .order-row span { flex: 1; }
@@ -213,7 +214,9 @@ kbd { font: 500 11px/1 var(--ui); color: var(--ink-faint); border: 1px solid var
 /* ---- Game text ---- */
 .stream-view { height: 100%; }
 .scroller { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 8px 14px 12px; outline-offset: -3px; }
-/* One face, size and weight for everything the game or a script says. */
+/* One face, size and weight for everything the game or a script says. 0xProto
+   redraws i, l, m and t to suit their neighbours, so the same word can look
+   different from line to line; its rule above turns that off. */
 .lines { font: 400 var(--story-size)/1.42 var(--story); font-variant-numeric: lining-nums; overflow-wrap: anywhere; }
 [data-zone="left"] .lines, [data-zone="right"] .lines, [data-zone="top"] .lines { font-size: calc(var(--story-size) * .94); }
 .line { white-space: pre-wrap; max-width: 92ch; }
@@ -376,7 +379,7 @@ button.chip:hover { border-color: var(--gold); color: var(--ink); }
 .vital span { text-transform: capitalize; font-weight: 500; }
 .vital b { font-variant-numeric: tabular-nums; }
 :root:not([data-theme="parchment"]) .vital { color: #fff; text-shadow: 0 1px 2px rgb(0 0 0 / .75); }
-.vital[data-vital="mana"] { --tone: var(--mana); } .vital[data-vital="stamina"] { --tone: var(--stamina); } .vital[data-vital="spirit"] { --tone: var(--spirit); }
+.vital[data-vital="mana"] { --tone: var(--mana); } .vital[data-vital="stamina"] { --tone: var(--stamina); } .vital[data-vital="spirit"] { --tone: var(--spirit); } .vital[data-vital="exp"] { --tone: #7d5bb0; }
 .vital.low { animation: low 1.1s ease-in-out infinite alternate; }
 @keyframes low { to { box-shadow: inset 0 0 0 2px var(--bad); } }
 #command-form { position: relative; display: flex; align-items: center; height: 36px; padding: 0 3px; border: 1px solid color-mix(in srgb, var(--gold) 60%, transparent); border-radius: var(--radius); background: var(--well); overflow: hidden; }
@@ -390,6 +393,19 @@ button.chip:hover { border-color: var(--gold); color: var(--ink); }
 #roundtime-text { position: absolute; right: 46px; top: 0; line-height: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
 #send { position: relative; color: var(--gold-bright); }
 #compass-button { display: none; }
+#command-form.sized { height: max(36px, calc(var(--own-size) * 1.9)); } #command-form.sized#command-form > #command { font-size: var(--own-size); }
+#vitals.sized#vitals > .vital { height: max(21px, calc(var(--own-size) * 1.5)); font-size: var(--own-size); }
+/* Bars too narrow for a name and a number say HP, then only the number. */
+.vital { container-type: inline-size; padding: 0 min(9px, 7%); }
+@container (max-width: 7.7em) { .vital span { font-size: 0; } .vital span::before { content: attr(data-short); font-size: var(--own-size, 13.5px); } }
+@container (max-width: 5.6em) { .vital span { display: none; } .vital b { margin: auto; } }
+@container (max-width: 3.8em) { .vital b { font-size: .8em; } }
+@container (max-width: 3.1em) { .vital b { font-size: .64em; } }
+@container (max-width: 2.5em) { .vital b { font-size: .5em; } }
+/* Dragging the top edge scales the whole console. */
+#console > .splitter { position: absolute; inset: calc(-1 * var(--gap)) 0 auto; height: var(--gap); cursor: row-resize; } #console > .splitter::after { width: 34px; height: 2px; }
+:root:not([data-mode="compact"]) #console > :is(#compass, .console-main) { zoom: var(--console-zoom, 1); }
+#console.plain.plain { background: none; } #console.plain.plain::before { display: none; }
 
 #compass { flex: none; display: grid; grid-template-columns: repeat(3, 24px) 26px; grid-template-rows: repeat(3, 21px); gap: 1px; }
 #compass button { display: grid; place-items: center; border-radius: 3px; color: var(--gold-bright); }
@@ -609,8 +625,9 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 }
 /* ---- Phones: story, vitals, command line; everything else in drawers. ---- */
 [data-device="mobile"] {
-  #rail, #held { display: none; }
-  .status-row:has(#conditions:empty) { display: none; }
+  #rail { display: none; }
+  .status-row:has(#conditions:empty):has(#held:empty) { display: none; }
+  .status-row { align-items: center; min-height: 20px; }
   .vital { height: 22px; font-size: 13px; }
   [data-zone="center"] { position: relative; }
   .line.table { white-space: pre-wrap; font-size: .74em; }

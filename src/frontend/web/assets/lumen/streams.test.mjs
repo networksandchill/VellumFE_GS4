@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  TableBlock, classifyLine, inkOn, isTabStream, looksTabular, parseRoomTitle, readableColor, sortStreams, streamLabel,
+  TableBlock, classifyLine, inkOn, isTabStream, looksTabular, parseRoomTitle, readableColor, sortStreams, streamLabel, typedCommand,
 } from "./streams.js";
 
 const line = (...texts) => ({ segments: texts.map((text) => ({ text })) });
@@ -9,6 +9,10 @@ const line = (...texts) => ({ segments: texts.map((text) => ({ text })) });
 test("lines are classified the way the game sends them", () => {
   assert.equal(classifyLine(line(">")), "prompt");
   assert.equal(classifyLine(line("HR>")), "prompt");
+  assert.equal(classifyLine(line("s>")), "prompt");
+  assert.equal(classifyLine(line("s", ">", "resource")), "echo");
+  assert.equal(classifyLine(line("S", "P", ">", "look ", "troll")), "echo");
+  assert.equal(typedCommand(line("S", "P", ">", "look ", "troll").segments), "look troll");
   assert.equal(classifyLine(line(">", "look")), "echo");
   assert.equal(classifyLine(line("[Icemule Trace, Town Center - 2300] (u4042150)")), "room");
   assert.equal(classifyLine(line("[Help]-Someone: \"hi\"")), "text");
@@ -57,7 +61,10 @@ test("a table's short rows go with the rest of it", () => {
     say("You have a scar across your face."), say(""), say("                Base  Enhanced"),
     say("  Maximum Health Points:   235       345"), say("Remaining Health Points:   345".padStart(33)), say(""),
     say(" Physical Damage Reduction: 47.18%"), say("--- Lich: go2 has exited."), say(" Later: prose", false),
-  ]), ["Base  Enhanced", "Maximum Health Points", "Remaining Health Points", "Physical Damage Reduction"]);
+  ]), ["You have a scar across your face.", "Base  Enhanced", "Maximum Health Points", "Remaining Health Points", "Physical Damage Reduction", "--- Lich"]);
+  // RESOURCE: some rows have columns and some don't.
+  assert.deepEqual(rows([say("Health: 337/337     Mana: 59/59"), say("Voln Favor: 18,993,731"), say("Suffused Grit: 150")]),
+    ["Health", "Voln Favor", "Suffused Grit"]);
   // A heading row that comes first is picked up when the table shows itself.
   assert.deepEqual(rows([say("  Skill: ranks"), say("  Climbing  12")]), ["Skill", "Climbing  12"]);
   assert.deepEqual(rows([say("  Skill: ranks"), say("done", false), say("  Climbing: 12")]), []);

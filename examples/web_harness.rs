@@ -247,6 +247,7 @@ async fn main() {
             let entity = |label: &str, id: &str, noun: &str| RemoteRoomEntity {
                 id: id.into(),
                 label: label.into(),
+                name: None,
                 noun: noun.into(),
             };
             snap.entities.creatures = vec![

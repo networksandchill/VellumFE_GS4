@@ -84,6 +84,10 @@ struct RoomPayload {
 struct HandsPayload {
     left: Option<String>,
     right: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_noun: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    right_noun: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -223,6 +227,8 @@ pub fn snapshot_for(
         hands: HandsPayload {
             left: state.left_hand.clone(),
             right: state.right_hand.clone(),
+            left_noun: state.left_noun.clone(),
+            right_noun: state.right_noun.clone(),
         },
         indicators: state.indicators.clone(),
         minivitals: state.minivitals.clone(),
@@ -326,12 +332,19 @@ pub fn delta(delta: &RemoteDelta, last_seq: u64) -> String {
                 description: description.clone(),
             },
         ),
-        RemoteDelta::Hands { left, right } => encode(
+        RemoteDelta::Hands {
+            left,
+            right,
+            left_noun,
+            right_noun,
+        } => encode(
             "hands",
             last_seq,
             HandsPayload {
                 left: left.clone(),
                 right: right.clone(),
+                left_noun: left_noun.clone(),
+                right_noun: right_noun.clone(),
             },
         ),
         RemoteDelta::Indicators(status) => encode("indicators", last_seq, status.clone()),

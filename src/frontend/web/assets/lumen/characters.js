@@ -17,8 +17,8 @@ const LOGIN_MS = 120_000;
 const LOGIN_POLL_MS = 2000;
 /** Between characters when launching several, so their logins don't collide. */
 const LAUNCH_GAP_MS = 1000;
-const OPTIONS = [["figure", "Injuries"], ["room", "Room"], ["hands", "Held items"], ["effects", "Effects running out"]];
-const DEFAULT_OPTIONS = { figure: true, room: true, hands: true, effects: true };
+const OPTIONS = [["figure", "Injuries"], ["exp", "Experience"], ["room", "Room"], ["hands", "Held items"], ["effects", "Effects running out"]];
+const DEFAULT_OPTIONS = { figure: true, exp: true, room: true, hands: true, effects: true };
 
 const $ = (id) => document.getElementById(id);
 const wall = $("wall");
@@ -219,12 +219,14 @@ function cardFor(peer) {
     const value = h("b");
     return [id, { value, el: h("div.vital", { dataset: { vital: id } }, h("span", null, id), value) }];
   }));
+  const mind = h("b");
+  const exp = h("div.vital", { dataset: { vital: "exp" } }, h("span", null, "Exp"), mind);
   const chips = h("div.chips");
   const hands = h("div.hands-line");
   const company = h("div.company");
   const el = h("a.person", { href: playUrl(peer) },
     h("header", null, name, company, timer), where,
-    h("div.vital-sheet", null, figureBox, h("div.bars", null, Object.values(bars).map((bar) => bar.el))),
+    h("div.vital-sheet", null, figureBox, h("div.bars", null, Object.values(bars).map((bar) => bar.el), exp)),
     chips, hands);
   peer.card = {
     el,
@@ -249,6 +251,10 @@ function cardFor(peer) {
         bar.el.classList.toggle("low", peer.connected && percent < 34);
         bar.value.textContent = text;
       }
+      // How full of unabsorbed experience they are, as in the game's own bar.
+      exp.hidden = !options.exp;
+      exp.style.setProperty("--fill", `${Math.max(0, Math.min(100, peer.mind?.value || 0))}%`);
+      mind.textContent = peer.mind ? peer.mind.text || `${peer.mind.value}%` : "—";
       const soon = Date.now() / 1000 + peer.clockOffset + 120;
       const ending = options.effects
         ? peer.effects.flatMap((category) => category.effects || []).filter((effect) => effect.expires_at && effect.expires_at < soon)

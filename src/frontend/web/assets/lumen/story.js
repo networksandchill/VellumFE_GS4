@@ -1,6 +1,6 @@
 /** Rendering of game text: styled lines and the scrolling stream view. */
 import { h, icon } from "./dom.js";
-import { TableBlock, classifyLine, looksTabular, lineText, parseRoomTitle, readableColor } from "./streams.js";
+import { TableBlock, classifyLine, looksTabular, lineText, parseRoomTitle, readableColor, typedCommand } from "./streams.js";
 
 const MAX_LINES = 1200;
 /** Lines kept while the reader is scrolled back, before old ones go anyway. */
@@ -58,7 +58,7 @@ export function lineNode(line, ctx, { focusable = false, story = false, surface 
   if (kind !== "text") node.classList.add(kind);
   if (kind === "echo") {
     node.append(h("span.echo-mark", { "aria-hidden": "true" }, "›"),
-      segments.slice(1).map((segment) => segment.text).join("").trim().replace(/\r/g, " · "));
+      typedCommand(segments).replace(/\r/g, " · "));
     return node;
   }
   if (looksTabular(lineText(line), segments.some((segment) => segment.mono))) node.classList.add("table");

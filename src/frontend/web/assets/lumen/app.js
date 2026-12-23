@@ -292,6 +292,9 @@ compass.append(h("div.vertical", null, ["up", "down"].map((exit) => h("button", 
 }, icon("arrow")))));
 
 function paintVitals() {
+  const order = prefs.get("vitalsOrder");
+  const bars = $("vitals");
+  if (order.some((id, at) => bars.children[at] !== vitals[id].el)) bars.append(...order.map((id) => vitals[id].el));
   for (const id of VITALS) {
     const absolute = view.minivitals.find((entry) => entry.id === id);
     const percent = absolute?.max ? (absolute.value / absolute.max) * 100 : view.vitals[id];
@@ -325,6 +328,14 @@ function paintRoom() {
 }
 
 function paintHeldItems() {
+  if (onPhone) {
+    // Only what is held, in a word each: it shares a line with the conditions.
+    const { left, right, leftNoun, rightNoun } = view.hands;
+    const hand = (slot, item, noun) => (item && item !== "Empty"
+      ? h("span", { title: item }, h("small", null, slot), noun || item.split(" ").at(-1)) : null);
+    $("held").replaceChildren(...[hand("R", right, rightNoun), hand("L", left, leftNoun)].filter(Boolean));
+    return;
+  }
   const held = (item) => (item && item !== "Empty" ? item : "—");
   $("held").replaceChildren(
     h("span", null, h("small", null, "R"), held(view.hands.right)),

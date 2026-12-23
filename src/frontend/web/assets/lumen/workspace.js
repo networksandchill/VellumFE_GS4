@@ -9,7 +9,7 @@
 import { h, icon, iconButton, keepScroll } from "./dom.js";
 import * as model from "./layout-model.js";
 import { openContextMenu, openMenu } from "./menus.js";
-import { PANELS, describePanel } from "./panels.js";
+import { PANELS, describePanel, orderControl } from "./panels.js";
 import { FONTS, SIZES, readJson, writeJson } from "./prefs.js";
 import { classifyLine, sortStreams } from "./streams.js";
 
@@ -19,6 +19,7 @@ const MEDIUM = matchMedia("(max-width: 1179px)");
 const DRAWERS = { left: ["actions", "foes"], right: ["character", "effects", "injuries"] };
 const PHONE_DRAWERS = { left: ["quick", "foes"], right: ["injuries", "character", "effects"] };
 const ZONE_NAMES = { left: "Left column", top: "Top row", center: "Below the story", right: "Right column" };
+const VITAL_NAMES = { health: "Health", mana: "Mana", stamina: "Stamina", spirit: "Spirit" };
 const DRAG_THRESHOLD = 6;
 /** Windows that are pictures. */
 const NO_TEXT = new Set(["map", "injuries"]);
@@ -74,7 +75,17 @@ export class Workspace {
     for (const query of [COMPACT, MEDIUM]) {
       query.addEventListener("change", () => { this.drawer = null; this.render(); });
     }
+    /** The console's parts that can have a font and size of their own. */
+    this.console = root.querySelector("#console");
+    this.consoleText = [["command", "#command-form"], ["vitals", "#vitals"]].map(([id, at]) => ({ id, host: this.console.querySelector(at) }));
+    for (const { host } of this.consoleText) host.classList.add("own-text");
+    this.console.addEventListener("contextmenu", (event) => {
+      // Typing keeps the browser's own menu, for paste.
+      if (event.target.closest("input")) return;
+      openContextMenu(event, this.consoleMenu(), { title: "Command line" });
+    });
     this.bindSplitters();
+    this.styleText();
     this.render();
   }
 
@@ -174,7 +185,7 @@ export class Workspace {
   styleText(only = null) {
     const { prefs } = this.ctx;
     if (!only) this.styleDocks();
-    for (const { id, host } of only ? [only] : this.panels.values()) {
+    for (const { id, host } of only ? [only] : [...this.panels.values(), ...this.consoleText]) {
       const { font, size } = prefs.windowText(id);
       if (font) host.dataset.font = font;
       else delete host.dataset.font;
@@ -186,6 +197,7 @@ export class Workspace {
 
   /** Take the border and title off the windows set that way. */
   styleDocks() {
+    this.console.classList.toggle("plain", this.isPlain("command"));
     for (const node of this.root.querySelectorAll("[data-front]")) node.classList.toggle("plain", this.isPlain(node.dataset.front));
   }
 
@@ -330,6 +342,7 @@ export class Workspace {
     document.documentElement.dataset.mode = mode;
     this.root.dataset.drawer = this.drawer || "";
     for (const zone of ["left", "right", "top"]) this.root.style.setProperty(`--${zone}`, `${layout.sizes[zone]}px`);
+    this.styleConsole(layout);
 
     if (mode === "compact") {
       const { tabs, active } = this.strip;
@@ -473,17 +486,42 @@ export class Workspace {
     return [...tabs, tabs.length ? { separator: true } : null, ...this.tabMenu(dock.active)];
   }
 
-  tabMenu(id) {
-    const { title } = describePanel(id, this.ctx);
-    const own = this.ctx.prefs.windowText(id);
-    const border = this.mode === "compact" ? null : {
-      label: "Remove border", icon: "window", checked: Boolean(own.plain), keep: true,
+  borderItem(id) {
+    return this.mode === "compact" ? null : {
+      label: "Remove border", icon: "window", checked: Boolean(this.ctx.prefs.windowText(id).plain), keep: true,
       run: () => this.ctx.prefs.setWindowText(id, { plain: this.isPlain(id) ? null : true }),
     };
-    const text = NO_TEXT.has(id) ? null : {
-      label: "Font and size", icon: "type", hint: own.font || own.size ? "its own" : "",
+  }
+
+  textItem(id, label = "Font and size") {
+    const own = this.ctx.prefs.windowText(id);
+    return {
+      label, icon: "type", hint: own.font || own.size ? "its own" : "",
       items: [{ node: () => windowTextControls(this.ctx.prefs, id) }],
     };
+  }
+
+  /** For the compass, the health bars and the command line. */
+  consoleMenu() {
+    return [
+      this.textItem("command", "Command font and size"),
+      this.textItem("vitals", "Health bar font and size"),
+      { label: "Health bar order", icon: "layers", items: [{ node: () => orderControl(this.ctx.prefs, "vitalsOrder", VITAL_NAMES) }] },
+      this.borderItem("command"),
+      this.mode === "compact" || this.layout.sizes.console === 100 ? null : {
+        label: "Back to the usual height", icon: "refresh", run: () => this.commit(model.resizeZone(this.layout, "console", 100)),
+      },
+    ];
+  }
+
+  styleConsole(layout) {
+    this.console.style.setProperty("--console-zoom", layout.sizes.console / 100);
+  }
+
+  tabMenu(id) {
+    const { title } = describePanel(id, this.ctx);
+    const border = this.borderItem(id);
+    const text = NO_TEXT.has(id) ? null : this.textItem(id);
     if (id === STORY) {
       return [text, border, this.onPhone
         ? { label: "Theme, text and buttons…", icon: "phone", run: () => this.ctx.openDialog("phone") }
@@ -628,6 +666,20 @@ export class Workspace {
     return node;
   }
 
+  /** Dragging the console's top edge scales what is in it. */
+  bindConsoleSplitter(node) {
+    node.setAttribute("aria-label", "Resize the command line, compass and health bars");
+    this.splitter(node, (event) => {
+      const now = (this.pendingLayout || this.layout).sizes.console;
+      const box = getComputedStyle(this.console);
+      const padding = parseFloat(box.paddingTop) + parseFloat(box.paddingBottom);
+      const { height, bottom } = this.console.getBoundingClientRect();
+      const wanted = bottom - event.clientY - padding;
+      this.pendingLayout = model.resizeZone(this.pendingLayout || this.layout, "console", (now * wanted) / (height - padding));
+      this.styleConsole(this.pendingLayout);
+    }, (step) => model.resizeZone(this.layout, "console", this.layout.sizes.console - step * 10));
+  }
+
   bindSplitters() {
     const bounds = () => this.root.getBoundingClientRect();
     const size = {
@@ -637,6 +689,10 @@ export class Workspace {
     };
     for (const node of this.root.querySelectorAll(".splitter")) {
       const zone = node.dataset.splits;
+      if (zone === "console") {
+        this.bindConsoleSplitter(node);
+        continue;
+      }
       node.setAttribute("aria-label", `Resize ${ZONE_NAMES[zone].toLowerCase()}`);
       this.splitter(node, (event) => {
         this.pendingLayout = model.resizeZone(this.layout, zone, size[zone](event));

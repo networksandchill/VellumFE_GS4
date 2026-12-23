@@ -1385,6 +1385,7 @@ async fn entities_flow_in_snapshot_and_deltas() {
     let entity = |id: &str, label: &str, noun: &str| RemoteRoomEntity {
         id: id.to_string(),
         label: label.to_string(),
+        name: None,
         noun: noun.to_string(),
     };
     let mut snap = RemoteStateSnapshot::default();

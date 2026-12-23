@@ -15,7 +15,8 @@
 export const STORY = "stream:main";
 export const ZONES = Object.freeze(["left", "top", "center", "right"]);
 export const LAYOUT_VERSION = 1;
-const SIZE_LIMITS = Object.freeze({ left: [200, 460], right: [240, 640], top: [90, 460] });
+/** In pixels; the console (compass, vitals, command line) in percent. */
+const SIZE_LIMITS = Object.freeze({ left: [200, 460], right: [240, 640], top: [90, 460], console: [75, 240] });
 
 export function defaultLayout() {
   return {
@@ -34,7 +35,7 @@ export function defaultLayout() {
         dock("d9", ["map"], 1.2),
       ],
     },
-    sizes: { left: 268, right: 340, top: 212 },
+    sizes: { left: 268, right: 340, top: 212, console: 100 },
     collapsed: [],
     nextId: 10,
   };

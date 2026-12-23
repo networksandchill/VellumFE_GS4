@@ -108,3 +108,12 @@ test("another browser's layout arrives without switching tabs here", () => {
   assert.equal(m.findPanel(merged, "injuries").dock.active, "injuries");
   assert.equal(m.findPanel(merged, "tasks"), null);
 });
+
+test("the console's size is kept within limits and starts at the usual one", () => {
+  const { sizes, ...rest } = m.defaultLayout();
+  const { console: size, ...older } = sizes;
+  assert.equal(size, 100);
+  assert.equal(m.normalizeLayout({ ...rest, sizes: older }).sizes.console, 100);
+  assert.equal(m.resizeZone(m.defaultLayout(), "console", 999).sizes.console, 240);
+  assert.equal(m.resizeZone(m.defaultLayout(), "console", 1).sizes.console, 75);
+});

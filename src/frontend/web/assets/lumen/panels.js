@@ -132,21 +132,21 @@ const character = {
 
 const EFFECT_TITLES = Object.fromEntries(EFFECT_KINDS.map(({ id, name }) => [id, name]));
 
-/** The kinds of effect with buttons to move each up or down. */
-function effectsOrder(prefs) {
+/** What a setting puts in order, with buttons to move each up or down. */
+export function orderControl(prefs, key, titles) {
   const host = h("div.order");
   const paint = () => {
-    const order = prefs.get("effectsOrder");
+    const order = prefs.get(key);
     const move = (from, to) => {
       const next = [...order];
       next.splice(to, 0, ...next.splice(from, 1));
-      prefs.set({ effectsOrder: next });
+      prefs.set({ [key]: next });
       paint();
     };
     host.replaceChildren(...order.map((kind, at) => h("div.order-row", null,
-      h("span", null, EFFECT_TITLES[kind]),
-      iconButton("chevron", `Move ${EFFECT_TITLES[kind]} up`, () => move(at, at - 1), { class: "up", disabled: at === 0 }),
-      iconButton("chevron", `Move ${EFFECT_TITLES[kind]} down`, () => move(at, at + 1), { disabled: at === order.length - 1 }))));
+      h("span", null, titles[kind]),
+      iconButton("chevron", `Move ${titles[kind]} up`, () => move(at, at - 1), { class: "up", disabled: at === 0 }),
+      iconButton("chevron", `Move ${titles[kind]} down`, () => move(at, at + 1), { disabled: at === order.length - 1 }))));
   };
   paint();
   return host;
@@ -154,7 +154,7 @@ function effectsOrder(prefs) {
 
 const effects = {
   id: "effects", title: "Effects", icon: "hourglass", slices: ["effects"],
-  menu: (ctx) => [{ label: "Order", icon: "layers", items: [{ node: () => effectsOrder(ctx.prefs) }] }],
+  menu: (ctx) => [{ label: "Order", icon: "layers", items: [{ node: () => orderControl(ctx.prefs, "effectsOrder", EFFECT_TITLES) }] }],
   create(ctx) {
     const el = h("div.pad.effects");
     let timed = [];
@@ -225,7 +225,7 @@ const room = {
         renderIfChanged(el, [view.room, view.entities, ctx.prefs.surface], () => {
           const { creatures, players, objects } = view.entities;
           const group = (label, className, entries) => (entries.length ? h("p.also", { class: className },
-            h("span.tag", null, label), entries.map((entry, i) => [i ? ", " : "", entityLink(entry)])) : null);
+            h("span.tag", null, label), entries.map((entry, i) => [i ? ", " : "", entityLink({ ...entry, label: entry.name || entry.label })])) : null);
           return [
             view.room.name ? h("h2", null, view.room.name) : emptyNote("No room yet"),
             h("div.prose", null, view.room.description.map((line) => lineNode(line, ctx, { focusable: true }))),

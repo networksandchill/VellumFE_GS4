@@ -37,6 +37,20 @@ export function lineText(line) {
   return (line?.segments || []).map((segment) => segment.text || "").join("");
 }
 
+/** "s>" is sitting; the other states are capitals. */
+const PROMPT = /^[A-Z!s]{0,8}>$/;
+
+/** The command on an echoed line, or "". Each letter of a prompt can be a segment of its own. */
+export function typedCommand(segments) {
+  let prompt = "";
+  for (const [at, { text }] of segments.entries()) {
+    prompt += text;
+    if (PROMPT.test(prompt.trim())) return segments.slice(at + 1).map((segment) => segment.text).join("").trim();
+    if (prompt.length > 9) break;
+  }
+  return "";
+}
+
 /**
  * What a story line is, for styling:
  * "prompt" a bare prompt, "echo" a prompt with the typed command after it,
@@ -46,10 +60,10 @@ export function lineText(line) {
 export function classifyLine(line) {
   const text = lineText(line);
   if (!text.trim()) return "blank";
-  if (/^[A-Z!]{0,8}>\s*$/.test(text)) return "prompt";
+  if (PROMPT.test(text.trimEnd())) return "prompt";
   const segments = line.segments || [];
   if (segments.some((segment) => segment.mono)) return /^\[[^\]]+\]>/.test(text) ? "script" : "text";
-  if (/^[A-Z!]{0,8}>$/.test((segments[0]?.text || "").trim()) && segments.length > 1) return "echo";
+  if (typedCommand(segments)) return "echo";
   return isRoomTitle(text, segments) ? "room" : "text";
 }
 
@@ -85,8 +99,8 @@ export function looksTabular(text, mono = false) {
 /**
  * The game brackets a table in fixed-width output, and a short row such as
  * "  Remaining Health Points:   345" only reads as one beside the others. So
- * once such a stretch has a row that is plainly tabular, its indented lines
- * all are. `add` returns the items (one per line) to set as table rows.
+ * once such a stretch has a row that is plainly tabular, all of it is, so one
+ * command's output never mixes two fonts. `add` returns the items (one per line) to set as table rows.
  */
 export class TableBlock {
   waiting = [];
@@ -102,7 +116,7 @@ export class TableBlock {
     }
     const tabular = looksTabular(text, true);
     this.table ||= tabular;
-    if (tabular || (/^\s/.test(text) && text.length <= 100)) this.waiting.push(item);
+    if (tabular || text.length <= 100) this.waiting.push(item);
     return this.table ? this.waiting.splice(0) : [];
   }
 }

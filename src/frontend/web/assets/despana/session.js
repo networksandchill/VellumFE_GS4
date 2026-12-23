@@ -141,6 +141,8 @@ function normalizeHands(value) {
   return Object.freeze({
     left: nullableString(hands.left),
     right: nullableString(hands.right),
+    leftNoun: nullableString(hands.left_noun),
+    rightNoun: nullableString(hands.right_noun),
   });
 }
 
@@ -190,6 +192,7 @@ function normalizeEntities(value) {
       return [Object.freeze({
         id: entry.id,
         label: typeof entry.label === "string" ? entry.label : "",
+        ...(typeof entry.name === "string" ? { name: entry.name } : {}),
         noun: typeof entry.noun === "string" ? entry.noun : "",
       })];
     }),

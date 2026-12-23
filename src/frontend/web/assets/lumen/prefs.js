@@ -5,7 +5,7 @@
  */
 
 import { normalizeKeyCommands, normalizeKeys } from "./keys.js";
-import { inkOn, readableColor } from "./streams.js";
+import { SHORT_VITALS, inkOn, readableColor } from "./streams.js";
 
 const KEY = "lumen-prefs-v2";
 const FIRST_KEY = "lumen-prefs";
@@ -70,7 +70,7 @@ export const BUTTON_SIZES = Object.freeze([
 const LOOK = Object.freeze({ theme: "sapphire", customBase: "sapphire", ...NO_COLORS, storyColor: "", storyOpacity: 100 });
 
 export const DEFAULTS = Object.freeze({
-  appearance: Object.freeze({ font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), numpad: true, mapMode: "drawn", hideMinorScars: false, expOfCap: false, keys: Object.freeze({}), keyCommands: Object.freeze([]) }),
+  appearance: Object.freeze({ font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), vitalsOrder: Object.freeze(Object.keys(SHORT_VITALS)), numpad: true, mapMode: "drawn", hideMinorScars: false, expOfCap: false, keys: Object.freeze({}), keyCommands: Object.freeze([]) }),
   /** `windows` holds the ones set apart: { id: { font, size, plain } }; plain has no border or title. */
   desktop: Object.freeze({ ...LOOK, size: 17, backdrop: true, windows: Object.freeze({}) }),
   mobile: Object.freeze({ ...LOOK, size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15, windows: Object.freeze({}) }),
@@ -117,9 +117,11 @@ export function normalizePrefs(raw) {
   appearance.keys = normalizeKeys(appearance.keys);
   appearance.keyCommands = normalizeKeyCommands(appearance.keyCommands);
   // Each kind once, with any that are missing at the end.
-  const kinds = DEFAULTS.appearance.effectsOrder;
-  const order = Array.isArray(appearance.effectsOrder) ? appearance.effectsOrder : [];
-  appearance.effectsOrder = [...new Set([...order.filter((kind) => kinds.includes(kind)), ...kinds])];
+  for (const key of ["effectsOrder", "vitalsOrder"]) {
+    const kinds = DEFAULTS.appearance[key];
+    const order = Array.isArray(appearance[key]) ? appearance[key] : [];
+    appearance[key] = [...new Set([...order.filter((kind) => kinds.includes(kind)), ...kinds])];
+  }
   for (const device of [desktop, mobile]) device.windows = normalizeWindows(device.windows);
   if (!BUTTON_SIZES.some(({ id }) => id === mobile.buttonSize)) mobile.buttonSize = DEFAULTS.mobile.buttonSize;
   if (!HEX.test(appearance.roomColor)) appearance.roomColor = "";
@@ -210,6 +212,8 @@ export class Prefs {
 
   /** The size a window's text has when it has none of its own. */
   usualSize(id) {
+    if (id === "command") return this.baseTheme === "terminal" ? 15 : 17;
+    if (id === "vitals") return 14;
     return id.startsWith("stream:") ? this.get("size") : this.baseTheme === "terminal" ? 14 : 15;
   }
 
