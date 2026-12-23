@@ -109,6 +109,15 @@ fn dev_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The source of one of the page's text files, for tests that follow it.
+#[cfg(test)]
+pub(crate) fn asset_text(name: &str) -> Option<&'static str> {
+    let asset = ASSETS
+        .iter()
+        .find(|asset| asset.name == name && asset.mime != WOFF2 && asset.mime != SVG)?;
+    std::str::from_utf8(asset.bytes).ok()
+}
+
 /// One of the page's files. Also used by `tui-host`, which serves the
 /// characters page itself so it can offer the ones that aren't logged in.
 pub(crate) async fn serve(name: &str) -> Response {

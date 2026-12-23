@@ -240,6 +240,7 @@ fn router(state: Shared) -> Router {
         )
         .route("/lumen/{*name}", get(lumen_asset))
         .route("/pairing-core.js", get(pairing_core))
+        .route("/despana/macros.js", get(macros_js))
         .route("/sessions", get(phone_sessions))
         .route("/health", get(|| async { "ok" }))
         .route("/api/sessions", get(list_sessions))
@@ -301,6 +302,11 @@ async fn to_characters() -> Response {
 
 async fn lumen_asset(Path(name): Path<String>) -> Response {
     crate::frontend::web::server::lumen::serve(&name).await
+}
+
+/// The characters page reads the shared settings, whose keybinds need this.
+async fn macros_js() -> Response {
+    static_response(JS, include_bytes!("../frontend/web/assets/despana/macros.js"))
 }
 
 async fn pairing_core() -> Response {
@@ -992,6 +998,40 @@ async fn relay_get(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lumen's game pages come from each character's own web server, but the
+    /// characters page comes from here: all it loads must be here too.
+    #[test]
+    fn everything_the_characters_page_loads_is_served() {
+        let routes = include_str!("server.rs");
+        let mut waiting = vec!["characters.html".to_string()];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(name) = waiting.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let text = crate::frontend::web::server::lumen::asset_text(&name)
+                .unwrap_or_else(|| panic!("lumen/{name} is not served"));
+            for marker in ["from \"", "import(\"", "src=\""] {
+                for (at, _) in text.match_indices(marker) {
+                    let rest = &text[at + marker.len()..];
+                    let target = &rest[..rest.find('"').expect("closing quote")];
+                    if !target.ends_with(".js") {
+                        continue;
+                    }
+                    if let Some(local) = target.strip_prefix("./") {
+                        waiting.push(local.to_string());
+                    } else if let Some(shared) = target.strip_prefix("../") {
+                        assert!(
+                            routes.contains(&format!(".route(\"/{shared}\"")),
+                            "lumen/{name} loads /{shared}, which the host does not serve"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(seen.contains("keys.js"), "followed the imports");
+    }
 
     #[test]
     fn token_comparison() {
