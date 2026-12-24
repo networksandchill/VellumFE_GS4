@@ -32,3 +32,15 @@ test("commands learned since the last Tab count after a reset", () => {
   completer.reset();
   assert.equal(completer.next("kn", 1, { history: ["kneel"] }), "kneel");
 });
+
+test("the hint is what the next Tab would add", () => {
+  const completer = new Completer();
+  assert.equal(completer.hint("lo", sources), "ok in bag");
+  assert.equal(completer.hint("STANCE", sources), " def");
+  assert.equal(completer.hint("", sources), "");
+  assert.equal(completer.hint("zzz", sources), "");
+  // Asking does not disturb the cycle, and other matches are not hinted at.
+  const line = completer.next("lo", 1, sources);
+  assert.equal(completer.hint(line, sources), "");
+  assert.equal(completer.next(line, 1, sources), "look");
+});

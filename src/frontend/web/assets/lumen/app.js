@@ -81,6 +81,7 @@ const ctx = {
     }
     input.value = text;
     input.focus();
+    paintHint();
   },
   clientAction(action) {
     const targets = { "open:room": "room", "open:players": "room", "open:spells": "spells", "open:inv": "inventory", "open:map": "map" };
@@ -505,6 +506,23 @@ let draft = "";
 /** The client's own commands, such as ".reload", for Tab to complete. */
 let dotCommands = [];
 const completer = new Completer();
+const completionSources = () => ({ commands: dotCommands, history: commands });
+
+/** Show, faintly, what Tab would add to the command line. */
+function paintHint() {
+  const text = input.value;
+  const atEnd = input.selectionStart === text.length && input.selectionEnd === text.length;
+  const rest = atEnd ? completer.hint(text, completionSources()) : "";
+  $("tab-key").classList.toggle("idle", !rest);
+  const hint = $("command-hint");
+  // A line too long for the box scrolls, and the hint could not line up.
+  hint.hidden = !rest || input.scrollWidth > input.clientWidth;
+  if (hint.hidden) return;
+  const { font, letterSpacing } = getComputedStyle(input);
+  Object.assign(hint.style, { font, letterSpacing, left: `${input.offsetLeft}px`, width: `${input.offsetWidth}px` });
+  hint.children[0].textContent = text;
+  hint.children[1].textContent = rest;
+}
 
 function adoptCharacter(name) {
   if (name === character) return;
@@ -516,17 +534,28 @@ function adoptCharacter(name) {
   if (config.isFor(name)) workspace.adopt(config.get("character"));
 }
 
+function clearLine() {
+  input.value = "";
+  draft = "";
+  cursor = commands.length;
+  completer.reset();
+  paintHint();
+}
+
 function recall(step) {
   if (!commands.length) return;
   if (cursor === commands.length) draft = input.value;
   cursor = Math.max(0, Math.min(commands.length, cursor + step));
   input.value = cursor === commands.length ? draft : commands[cursor];
   input.setSelectionRange(input.value.length, input.value.length);
+  paintHint();
 }
 
 function complete(step) {
-  input.value = completer.next(input.value, step, { commands: dotCommands, history: commands });
+  input.value = completer.next(input.value, step, completionSources());
   input.setSelectionRange(input.value.length, input.value.length);
+  cursor = commands.length;
+  paintHint();
 }
 
 $("command-form").addEventListener("submit", (event) => {
@@ -535,20 +564,31 @@ $("command-form").addEventListener("submit", (event) => {
   const text = input.value.trim() || commands.at(-1);
   if (!text || !ctx.send(text)) return;
   if (commands.at(-1) !== text) commands = [...commands, text].slice(-HISTORY_LIMIT);
-  cursor = commands.length;
-  completer.reset();
-  draft = "";
-  input.value = "";
+  clearLine();
   if (character) writeJson(`lumen-history:${character}`, commands);
   workspace.panels.get("stream:main")?.instance.follow();
 });
 
 input.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    input.value = "";
-    cursor = commands.length;
-  }
+  if (event.key === "Escape") clearLine();
 });
+input.addEventListener("input", () => {
+  // An edited line is a new one: Up starts from the newest command again.
+  cursor = commands.length;
+  paintHint();
+});
+for (const type of ["keyup", "click", "select", "focus"]) input.addEventListener(type, paintHint);
+
+// The phone's Tab key must not take the focus, or the keyboard would close.
+for (const type of ["pointerdown", "mousedown", "touchstart"]) {
+  $("tab-key").addEventListener(type, (event) => event.preventDefault(), { passive: false });
+}
+$("tab-key").addEventListener("touchend", (event) => {
+  // Cancelling touchstart also cancels the click on iOS.
+  event.preventDefault();
+  complete(1);
+});
+$("tab-key").addEventListener("click", () => complete(1));
 
 const toggleSide = (side) => (workspace.mode === "compact" ? workspace.openDrawer(side) : workspace.toggleZone(side));
 
@@ -597,8 +637,10 @@ document.addEventListener("keydown", (event) => {
     // These work the command line wherever the last click left the focus.
     event.preventDefault();
     event.stopPropagation();
+    const wasFocused = document.activeElement === input;
     input.focus();
     if (event.key === "Tab") complete(event.shiftKey ? -1 : 1);
+    else if (event.key === "ArrowDown" && wasFocused && cursor === commands.length) clearLine();
     else recall(event.key === "ArrowUp" ? -1 : 1);
   } else if (event.key === "PageUp" || event.key === "PageDown") {
     event.preventDefault();

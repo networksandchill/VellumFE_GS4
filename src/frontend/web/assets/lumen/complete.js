@@ -27,6 +27,14 @@ export class Completer {
     return this.lines[this.at];
   }
 
+  /** The rest of the line Tab would show, when that line begins with `text`. */
+  hint(text, sources) {
+    const cycling = this.lines.length > 0 && this.lines[this.at] === text;
+    const line = cycling ? this.lines[(this.at + 1) % this.lines.length] : completions(text, sources)[0];
+    const longer = line && line.length > text.length && line.toLowerCase().startsWith(text.toLowerCase());
+    return longer ? line.slice(text.length) : "";
+  }
+
   reset() {
     this.lines = [];
     this.at = 0;

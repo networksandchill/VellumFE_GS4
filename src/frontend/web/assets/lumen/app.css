@@ -385,6 +385,10 @@ button.chip:hover { border-color: var(--gold); color: var(--ink); }
 #command-form:focus-within { border-color: var(--gold-bright); }
 #command { flex: 1; min-width: 0; height: 100%; padding: 0 9px; background: none; border: 0; outline: 0; font-size: 16.5px; position: relative; }
 #command::placeholder { color: var(--ink-faint); }
+#command-hint { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; padding: 0 9px; overflow: hidden; white-space: pre; pointer-events: none; }
+#command-hint[hidden] { display: none; }
+#command-hint > :first-child { visibility: hidden; } #command-hint > :last-child { color: var(--ink-faint); }
+#tab-key { display: none; }
 #roundtime { position: absolute; inset: 0; opacity: 0; pointer-events: none; transition: opacity .2s; }
 #roundtime.running { opacity: 1; }
 #roundtime::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--fill); background: color-mix(in srgb, var(--bad) 40%, transparent); }
@@ -625,6 +629,12 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 /* ---- Phones: story, vitals, command line; everything else in drawers. ---- */
 [data-device="mobile"] {
   #rail { display: none; }
+  /* A Tab key, while the keyboard is up. */
+  #command-form:has(#command:focus) {
+    #tab-key { display: block; position: relative; flex: none; height: 32px; padding: 0 11px; border: 1px solid var(--gold); border-radius: 6px; color: var(--gold-bright); font-size: 15px; }
+    #tab-key.idle { border-color: var(--rule); color: var(--ink-faint); }
+    #roundtime-text { right: 142px; }
+  }
   .status-row:has(#conditions:empty):has(#held:empty) { display: none; }
   .status-row { align-items: center; min-height: 20px; }
   .vital { height: 22px; font-size: 13px; }
