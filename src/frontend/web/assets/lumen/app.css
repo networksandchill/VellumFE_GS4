@@ -288,15 +288,15 @@ dl.facts dd { text-align: right; font-variant-numeric: tabular-nums; }
 }
 .dot[data-level="2"] { --tone: #e57b37; } .dot[data-level="3"] { --tone: #dc3f34; color: #fff; }
 .dot[data-level="4"] { --tone: #a9bac4; } .dot[data-level="5"] { --tone: #8b9fd0; } .dot[data-level="6"] { --tone: #9f7ed0; }
-/* Drawn markers: scratches, a drop, a gash; scars are stitched, and nerves spark instead of bleeding. */
+/* Drawn markers: scratches, a gash, a gash over scratches; scars are stitched, and nerves spark instead of bleeding. */
 .visceral .dot {
   --art: url("wounds/scar.png"); --d: max(18px, calc(var(--dot) * 180cqh)); isolation: isolate; border-radius: 0; background: none; box-shadow: none;
   color: #fff; font-size: calc(var(--d) * .36); font-weight: 800; -webkit-text-stroke: calc(var(--d) * .085) #000; paint-order: stroke fill;
 }
 .visceral .dot::after { content: ""; position: absolute; z-index: -1; inset: 0; background: var(--art) center / contain no-repeat; }
 .visceral .dot[data-level="1"] { --art: url("wounds/wound-1.png"); } .visceral .dot[data-level="3"] { --art: url("wounds/wound-3.png"); }
-.visceral .dot[data-level="2"] { --art: url("wounds/wound-2.png"); padding-top: calc(var(--d) * .22); }
-.visceral .dot[data-part="nsys"] { --art: url("wounds/nerve.png"); padding-top: 0; }
+.visceral .dot[data-level="2"] { --art: url("wounds/wound-2.png"); }
+.visceral .dot[data-part="nsys"] { --art: url("wounds/nerve.png"); }
 .visceral .dot[data-part="nsys"][data-level="2"]::after { filter: drop-shadow(0 0 calc(var(--d) * .05) #00e5ff); }
 .visceral .dot[data-part="nsys"][data-level="3"]::after { filter: drop-shadow(0 0 calc(var(--d) * .06) #00e5ff) drop-shadow(0 0 calc(var(--d) * .12) #00e5ff); }
 .visceral .dot[data-part="nsys"]:is([data-level="4"], [data-level="5"], [data-level="6"])::after { filter: grayscale(.9) brightness(1.35); }
