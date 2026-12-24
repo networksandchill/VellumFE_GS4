@@ -518,8 +518,9 @@ function paintHint() {
   // A line too long for the box scrolls, and the hint could not line up.
   hint.hidden = !rest || input.scrollWidth > input.clientWidth;
   if (hint.hidden) return;
-  const { font, letterSpacing } = getComputedStyle(input);
-  Object.assign(hint.style, { font, letterSpacing, left: `${input.offsetLeft}px`, width: `${input.offsetWidth}px` });
+  // One by one: the `font` shorthand reads as "" once ligatures are turned off.
+  const { fontFamily, fontSize, fontWeight, fontStyle, letterSpacing } = getComputedStyle(input);
+  Object.assign(hint.style, { fontFamily, fontSize, fontWeight, fontStyle, letterSpacing, left: `${input.offsetLeft}px`, width: `${input.offsetWidth}px` });
   hint.children[0].textContent = text;
   hint.children[1].textContent = rest;
 }
