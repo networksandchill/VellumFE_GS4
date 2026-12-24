@@ -54,6 +54,7 @@ static ASSETS: &[Asset] = assets! {
     "characters.html" => HTML,
     "characters.css" => CSS,
     "characters.js" => JS,
+    "complete.js" => JS,
     "config.js" => JS,
     "device.js" => JS,
     "dialogs.js" => JS,

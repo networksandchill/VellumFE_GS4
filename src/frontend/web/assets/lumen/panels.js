@@ -245,7 +245,7 @@ const room = {
 const foes = {
   id: "foes", title: "Foes", icon: "sword", slices: ["targets"],
   badge: (view) => view.targets.length,
-  create(ctx) {
+  create() {
     const el = h("div.pad.foes");
     return {
       el,
@@ -258,10 +258,7 @@ const foes = {
             style: { "--fill": target.health === null ? null : `${target.health}%` },
           },
             entityLink({ id: target.id, noun, label: noun }),
-            target.tags.length ? h("span.tags", null, `[${target.tags.join(",")}]`) : null,
-            h("span.space"),
-            iconButton("target", `Target ${target.name}`, () => ctx.send(`target #${target.id}`)),
-            iconButton("sword", `Attack ${target.name}`, () => ctx.send(`attack #${target.id}`)));
+            target.tags.length ? h("span.tags", null, `[${target.tags.join(",")}]`) : null);
         }) : emptyNote("No foes.")));
       },
     };

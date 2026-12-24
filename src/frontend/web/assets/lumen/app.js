@@ -1,6 +1,7 @@
 /** Lumen: wires the session to the workspace, footer, menus and keyboard. */
 import DesktopInteractionCoordinator from "../despana/interactions.js";
 import { DesktopMacros } from "../despana/macros.js";
+import { Completer } from "./complete.js";
 import { SharedConfig } from "./config.js";
 import { thisDevice } from "./device.js";
 import { chooseDoll, dollPath, groupStyles } from "./dolls.js";
@@ -436,7 +437,8 @@ function flush() {
 
 async function loadStreamCatalog() {
   try {
-    const { streams } = await session.request("streams_get");
+    const { streams, commands: known } = await session.request("streams_get");
+    dotCommands = known || [];
     ctx.streamCatalog = new Map(streams.map((stream) => [stream.id, stream.label]));
   } catch {
     // Built-in names and the streams seen so far still fill the pull-downs.
@@ -482,7 +484,6 @@ function receive(event) {
     case "map-locations":
     case "map-browse": workspace.panel("map").instance.receive(event); break;
     case "profiles": connectScreen.receiveProfiles(event.payload.list || []); break;
-    case "dispatch-uncertain": toast(`Connection dropped; “${event.dispatch.label}” may not have been sent`, "error"); break;
     case "error": if (event.error.code !== "transport") console.warn("Session:", event.error.message); break;
     default: if (event.type.startsWith("webui_")) {
       lichWindows.receive(event);
@@ -501,6 +502,9 @@ let character = null;
 let commands = [];
 let cursor = 0;
 let draft = "";
+/** The client's own commands, such as ".reload", for Tab to complete. */
+let dotCommands = [];
+const completer = new Completer();
 
 function adoptCharacter(name) {
   if (name === character) return;
@@ -520,6 +524,11 @@ function recall(step) {
   input.setSelectionRange(input.value.length, input.value.length);
 }
 
+function complete(step) {
+  input.value = completer.next(input.value, step, { commands: dotCommands, history: commands });
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
 $("command-form").addEventListener("submit", (event) => {
   event.preventDefault();
   // An empty Enter repeats the last command, as MUD clients do.
@@ -527,6 +536,7 @@ $("command-form").addEventListener("submit", (event) => {
   if (!text || !ctx.send(text)) return;
   if (commands.at(-1) !== text) commands = [...commands, text].slice(-HISTORY_LIMIT);
   cursor = commands.length;
+  completer.reset();
   draft = "";
   input.value = "";
   if (character) writeJson(`lumen-history:${character}`, commands);
@@ -534,10 +544,7 @@ $("command-form").addEventListener("submit", (event) => {
 });
 
 input.addEventListener("keydown", (event) => {
-  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-    event.preventDefault();
-    recall(event.key === "ArrowUp" ? -1 : 1);
-  } else if (event.key === "Escape") {
+  if (event.key === "Escape") {
     input.value = "";
     cursor = commands.length;
   }
@@ -586,6 +593,13 @@ document.addEventListener("keydown", (event) => {
   if (plain && NUMPAD[event.code] && prefs.get("numpad")) {
     event.preventDefault();
     if (!event.repeat) ctx.send(NUMPAD[event.code]);
+  } else if (plain && (event.key === "Tab" || (!event.shiftKey && ["ArrowUp", "ArrowDown"].includes(event.key)))) {
+    // These work the command line wherever the last click left the focus.
+    event.preventDefault();
+    event.stopPropagation();
+    input.focus();
+    if (event.key === "Tab") complete(event.shiftKey ? -1 : 1);
+    else recall(event.key === "ArrowUp" ? -1 : 1);
   } else if (event.key === "PageUp" || event.key === "PageDown") {
     event.preventDefault();
     workspace.panels.get("stream:main")?.instance.page(event.key === "PageUp" ? -1 : 1);

@@ -801,7 +801,7 @@ impl AppCore {
             .map(|(name, _)| name.clone())
             .collect();
         window_names.sort_by_key(|name| name.to_ascii_lowercase());
-        let data = streams_catalog_json(
+        let mut data = streams_catalog_json(
             &self.config.streams.routes,
             &self.config.streams.fallback,
             &layout_streams,
@@ -813,6 +813,8 @@ impl AppCore {
                     .to_vec()
             },
         );
+        // For tab completion in a browser's command line.
+        data["commands"] = self.get_available_commands().into();
         if let Some(remote) = self.message_processor.remote.as_mut() {
             remote.push_streams(client_id, request_id, data, None, None, false);
         }
