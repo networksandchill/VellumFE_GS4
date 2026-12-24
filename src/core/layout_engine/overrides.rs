@@ -46,6 +46,17 @@ pub struct EdgeOverride {
     pub action: EdgeAction,
 }
 
+/// A line drawn by hand, for matching a map someone knows by heart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteOverride {
+    /// Room keys, in the order the line runs.
+    pub a: i64,
+    pub b: i64,
+    /// The corners between them, in cells from room `a`. None = straight.
+    #[serde(default)]
+    pub via: Vec<[f32; 2]>,
+}
+
 /// Force a group onto a sheet regardless of what the classifier decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -209,6 +220,13 @@ pub fn merge_location(
             None => merged.edges.push(*edge),
         }
     }
+    for route in &personal.routes {
+        let same = |r: &RouteOverride| {
+            (r.a, r.b) == (route.a, route.b) || (r.a, r.b) == (route.b, route.a)
+        };
+        merged.routes.retain(|r| !same(r));
+        merged.routes.push(route.clone());
+    }
     for (&k, &v) in &personal.sheets {
         merged.sheets.insert(k, v);
     }
@@ -234,6 +252,9 @@ pub struct LocationOverrides {
     /// Classification overrides, keyed by group anchor.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub sheets: HashMap<i64, SheetChoice>,
+    /// Hand-drawn lines; every other edge is routed automatically.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<RouteOverride>,
 }
 
 impl LocationOverrides {
@@ -243,6 +264,7 @@ impl LocationOverrides {
             && self.names.is_empty()
             && self.edges.is_empty()
             && self.sheets.is_empty()
+            && self.routes.is_empty()
     }
 
     /// The subset that changes GENERATION (not just presentation): edge and

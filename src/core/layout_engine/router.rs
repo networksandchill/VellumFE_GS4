@@ -14,6 +14,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use super::direction::DirectionMap;
+use super::overrides::RouteOverride;
 use super::positioner::Cell;
 use super::scene::{SceneEdge, SceneEdgeKind, SheetScene};
 
@@ -24,13 +25,21 @@ const MARGIN_CELLS: i32 = 4;
 const STEP: u32 = 2;
 const BEND: u32 = 6;
 /// Meeting another line at a point (usually a clean perpendicular crossing).
-const CROSS: u32 = 5;
+const CROSS: u32 = 24;
+/// Turning on another line, or passing through its corner: reads as a junction.
+const TOUCH: u32 = 40;
 /// Running along another line, which would make the two indistinguishable.
-const OVERLAP: u32 = 40;
+const OVERLAP: u32 = 80;
 /// Leaving a room by a side other than the exit's stated direction.
-const WRONG_EXIT: u32 = 24;
+const WRONG_EXIT: u32 = 60;
 /// Routes dearer than this are worse than the line they replace.
-const MAX_COST: u32 = 420;
+const MAX_COST: u32 = 600;
+/// Rounds of moving each route again now that the others are in place.
+const REROUTE_ROUNDS: usize = 3;
+/// Sheets with more routes than this skip those rounds.
+const REROUTE_LIMIT: usize = 80;
+/// Radius (cells) of the bump one line makes over another.
+const HOP: f32 = 0.13;
 
 /// Lattice point in half cells; rooms sit on even/even points.
 type Point = (i32, i32);
@@ -58,14 +67,41 @@ fn segment_key(a: Point, b: Point) -> (Point, Point) {
 /// Lines already on the sheet, so later routes can keep clear of them.
 #[derive(Default)]
 struct Drawn {
-    points: HashSet<Point>,
-    segments: HashSet<(Point, Point)>,
+    points: HashMap<Point, u32>,
+    segments: HashMap<(Point, Point), u32>,
+    /// Corners of routed lines.
+    turns: HashMap<Point, u32>,
 }
 
 impl Drawn {
     /// Record a run that is horizontal, vertical, or exactly diagonal. Its
     /// ends are rooms, or corners recorded by the neighbouring run.
-    fn add_run(&mut self, a: Point, b: Point) {
+    fn add(&mut self, line: &[Point]) {
+        self.each(line, |count| *count += 1);
+    }
+
+    fn remove(&mut self, line: &[Point]) {
+        self.each(line, |count| *count -= 1);
+    }
+
+    fn each(&mut self, line: &[Point], change: impl Fn(&mut u32) + Copy) {
+        for run in line.windows(2) {
+            self.each_step(run[0], run[1], change);
+        }
+        for &corner in line.iter().skip(1).take(line.len().saturating_sub(2)) {
+            change(self.turns.entry(corner).or_default());
+        }
+    }
+
+    fn crosses(&self, p: Point) -> bool {
+        self.points.get(&p).is_some_and(|&n| n > 0)
+    }
+
+    fn turns_at(&self, p: Point) -> bool {
+        self.turns.get(&p).is_some_and(|&n| n > 0)
+    }
+
+    fn each_step(&mut self, a: Point, b: Point, change: impl Fn(&mut u32)) {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         if dx != 0 && dy != 0 && dx.abs() != dy.abs() {
             return;
@@ -74,11 +110,11 @@ impl Drawn {
         let mut at = a;
         while at != b {
             let next = (at.0 + step.0, at.1 + step.1);
-            self.points.insert(at);
-            self.segments.insert(segment_key(at, next));
+            change(self.points.entry(at).or_default());
+            change(self.segments.entry(segment_key(at, next)).or_default());
             at = next;
         }
-        self.points.insert(b);
+        change(self.points.entry(b).or_default());
     }
 }
 
@@ -126,18 +162,20 @@ fn needs_route(edge: &SceneEdge, dirs: &DirectionMap, occupied: &HashSet<Cell>) 
     }
     let (dx, dy) = (edge.b.x - edge.a.x, edge.b.y - edge.a.y);
     let odd_angle = dx != 0 && dy != 0 && dx.abs() != dy.abs();
-    let backwards = [
+    // Off at both ends, or flatly opposite at either.
+    let (mut untrue, mut opposite) = (0, false);
+    for (from, to, dx, dy) in [
         (edge.a_room, edge.b_room, dx, dy),
         (edge.b_room, edge.a_room, -dx, -dy),
     ]
-    .into_iter()
-    .any(|(from, to, dx, dy)| {
-        dirs.get(from, to).is_some_and(|dir| {
+    {
+        if let Some(dir) = dirs.get(from, to) {
             let (ox, oy) = dir.offset();
-            ox * dx + oy * dy <= 0
-        })
-    });
-    odd_angle || backwards
+            untrue += u32::from(dir.is_compass() && (ox, oy) != (dx.signum(), dy.signum()));
+            opposite |= ox * dx + oy * dy <= 0;
+        }
+    }
+    odd_angle || untrue == 2 || opposite
 }
 
 struct Search<'a> {
@@ -163,9 +201,11 @@ impl Search<'_> {
 
     fn step_cost(&self, from: Point, to: Point) -> u32 {
         let mut cost = STEP;
-        if self.drawn.segments.contains(&segment_key(from, to)) {
+        if self.drawn.segments.get(&segment_key(from, to)).is_some_and(|&n| n > 0) {
             cost += OVERLAP;
-        } else if self.drawn.points.contains(&to) {
+        } else if self.drawn.turns_at(to) {
+            cost += TOUCH;
+        } else if self.drawn.crosses(to) {
             cost += CROSS;
         }
         cost
@@ -193,7 +233,11 @@ impl Search<'_> {
                 0
             }
         };
-        let turns = |a: Point, b: Point| if a == b { 0 } else { BEND };
+        let turns = |at: Point, a: Point, b: Point| match a == b {
+            true => 0,
+            false if self.drawn.crosses(at) => BEND + TOUCH,
+            false => BEND,
+        };
         let estimate = |p: Point| {
             let away = (p.0 - goal.0).abs().max((p.1 - goal.1).abs());
             away as u32 * STEP
@@ -243,7 +287,7 @@ impl Search<'_> {
                 let inward = (-side.0, -side.1);
                 visit(
                     goal_state,
-                    cost + self.step_cost(p, goal) + turns(heading, inward) + wrong(arrive, side),
+                    cost + self.step_cost(p, goal) + turns(p, heading, inward) + wrong(arrive, side),
                 );
             }
             for d in HEADINGS {
@@ -253,7 +297,7 @@ impl Search<'_> {
                 }
                 visit(
                     (next, d),
-                    cost + self.step_cost(p, next) + turns(heading, d),
+                    cost + self.step_cost(p, next) + turns(p, heading, d),
                 );
             }
         }
@@ -276,16 +320,53 @@ fn corners(path: &[Point]) -> Vec<Point> {
     out
 }
 
+/// Draw the edges a curator routed by hand the way they said.
+pub fn apply_curated(sheet: &mut SheetScene, routes: &[RouteOverride], keys: &HashMap<i64, u32>) {
+    let by_pair: HashMap<(u32, u32), &RouteOverride> = routes
+        .iter()
+        .filter_map(|r| Some(((*keys.get(&r.a)?, *keys.get(&r.b)?), r)))
+        .collect();
+    for edge in &mut sheet.edges {
+        let (route, from, to, reversed) =
+            if let Some(route) = by_pair.get(&(edge.a_room, edge.b_room)) {
+                (route, edge.a, edge.b, false)
+            } else if let Some(route) = by_pair.get(&(edge.b_room, edge.a_room)) {
+                (route, edge.b, edge.a, true)
+            } else {
+                continue;
+            };
+        let start = [from.x as f32, from.y as f32];
+        let mut path = vec![start];
+        path.extend(route.via.iter().map(|v| [start[0] + v[0], start[1] + v[1]]));
+        path.push([to.x as f32, to.y as f32]);
+        if reversed {
+            path.reverse();
+        }
+        edge.path = path;
+        if edge.kind == SceneEdgeKind::Stub {
+            edge.kind = SceneEdgeKind::Directional;
+        }
+    }
+}
+
 /// Give every badly drawn edge of a sheet a routed `path`.
 pub fn route_edges(sheet: &mut SheetScene, dirs: &DirectionMap) {
     let occupied: HashSet<Cell> = sheet.rooms.iter().map(|r| r.cell).collect();
     let mut pending: Vec<usize> = Vec::new();
     let mut drawn = Drawn::default();
     for (i, edge) in sheet.edges.iter().enumerate() {
-        if needs_route(edge, dirs, &occupied) {
+        if !edge.path.is_empty() {
+            // Curated: drawn as given, and others keep clear of it.
+            let line: Vec<Point> = edge
+                .path
+                .iter()
+                .map(|&[x, y]| ((x * 2.0).round() as i32, (y * 2.0).round() as i32))
+                .collect();
+            drawn.add(&line);
+        } else if needs_route(edge, dirs, &occupied) {
             pending.push(i);
         } else if !matches!(edge.kind, SceneEdgeKind::Stub | SceneEdgeKind::DotPair) {
-            drawn.add_run(lattice(edge.a), lattice(edge.b));
+            drawn.add(&[lattice(edge.a), lattice(edge.b)]);
         }
     }
     if pending.is_empty() {
@@ -310,49 +391,165 @@ pub fn route_edges(sheet: &mut SheetScene, dirs: &DirectionMap) {
             .unwrap_or_default()
     };
     let (min, max) = (bound(i32::min, -MARGIN_CELLS), bound(i32::max, MARGIN_CELLS));
-    for i in pending {
-        let edge = &sheet.edges[i];
-        // Always search from the lower room id, again for a stable result.
-        let forward = edge.a_room <= edge.b_room;
-        let ((from, from_cell), (to, to_cell)) = if forward {
-            ((edge.a_room, edge.a), (edge.b_room, edge.b))
-        } else {
-            ((edge.b_room, edge.b), (edge.a_room, edge.a))
-        };
-        let stated = |a: u32, b: u32| {
-            dirs.get(a, b)
-                .filter(|d| d.is_compass())
-                .map(|d| d.offset())
-        };
-        let search = Search {
-            occupied: &occupied,
-            drawn: &drawn,
-            min,
-            max,
-        };
-        let Some(path) = search.run(
-            lattice(from_cell),
-            lattice(to_cell),
-            stated(from, to),
-            stated(to, from),
-        ) else {
-            continue;
-        };
-        let mut points = corners(&path);
-        for pair in points.windows(2) {
-            drawn.add_run(pair[0], pair[1]);
+    let mut routes: HashMap<usize, Vec<Point>> = HashMap::new();
+    let rounds = if pending.len() > REROUTE_LIMIT { 0 } else { REROUTE_ROUNDS };
+    for _ in 0..=rounds {
+        let mut changed = false;
+        for &i in &pending {
+            let before = routes.remove(&i);
+            if let Some(path) = &before {
+                drawn.remove(path);
+            }
+            let search = Search {
+                occupied: &occupied,
+                drawn: &drawn,
+                min,
+                max,
+            };
+            let after = route(&sheet.edges[i], dirs, &search);
+            if let Some(path) = &after {
+                drawn.add(path);
+            }
+            changed |= before != after;
+            if let Some(path) = after {
+                routes.insert(i, path);
+            }
         }
-        if !forward {
-            points.reverse();
+        if !changed {
+            break;
         }
+    }
+    for (i, path) in routes {
         let edge = &mut sheet.edges[i];
-        edge.path = points
+        edge.path = path
             .iter()
             .map(|&(x, y)| [x as f32 / 2.0, y as f32 / 2.0])
             .collect();
         if edge.kind == SceneEdgeKind::Stub {
             edge.kind = SceneEdgeKind::Directional;
         }
+    }
+}
+
+/// The corners of the best route for `edge`, from its `a` end to its `b` end.
+fn route(edge: &SceneEdge, dirs: &DirectionMap, search: &Search) -> Option<Vec<Point>> {
+    // Always search from the lower room id, again for a stable result.
+    let forward = edge.a_room <= edge.b_room;
+    let ((from, from_cell), (to, to_cell)) = if forward {
+        ((edge.a_room, edge.a), (edge.b_room, edge.b))
+    } else {
+        ((edge.b_room, edge.b), (edge.a_room, edge.a))
+    };
+    let stated = |a: u32, b: u32| {
+        dirs.get(a, b)
+            .filter(|d| d.is_compass())
+            .map(|d| d.offset())
+    };
+    let path = search.run(
+        lattice(from_cell),
+        lattice(to_cell),
+        stated(from, to),
+        stated(to, from),
+    )?;
+    let mut points = corners(&path);
+    if !forward {
+        points.reverse();
+    }
+    Some(points)
+}
+
+/// Where two runs cross, as a distance along the first; None when they only
+/// touch at an end or run in parallel.
+fn crossing(p: [[f32; 2]; 2], q: [[f32; 2]; 2]) -> Option<f32> {
+    let (rx, ry) = (p[1][0] - p[0][0], p[1][1] - p[0][1]);
+    let (sx, sy) = (q[1][0] - q[0][0], q[1][1] - q[0][1]);
+    let denominator = rx * sy - ry * sx;
+    if denominator.abs() < 1e-6 {
+        return None;
+    }
+    let (ox, oy) = (q[0][0] - p[0][0], q[0][1] - p[0][1]);
+    let t = (ox * sy - oy * sx) / denominator;
+    let u = (ox * ry - oy * rx) / denominator;
+    let inside = |v: f32| v > 1e-3 && v < 1.0 - 1e-3;
+    (inside(t) && inside(u)).then(|| t * rx.hypot(ry))
+}
+
+/// Give lines that cross another a small bump there, so a crossing cannot be
+/// read as a junction. The flatter line of the two gets it.
+pub fn hop_crossings(sheet: &mut SheetScene) {
+    struct Run {
+        edge: usize,
+        ends: [[f32; 2]; 2],
+    }
+    let mut runs: Vec<Run> = Vec::new();
+    for (edge, e) in sheet.edges.iter().enumerate() {
+        if matches!(e.kind, SceneEdgeKind::Stub | SceneEdgeKind::DotPair) {
+            continue;
+        }
+        runs.extend(e.line().windows(2).map(|w| Run {
+            edge,
+            ends: [w[0], w[1]],
+        }));
+    }
+    let slope = |r: &Run| {
+        let [a, b] = r.ends;
+        (b[1] - a[1]).abs() / (b[0] - a[0]).abs().max(1e-6)
+    };
+    let apart = |a: &Run, b: &Run, axis: usize| {
+        let ([a0, a1], [b0, b1]) = (a.ends, b.ends);
+        a0[axis].max(a1[axis]) < b0[axis].min(b1[axis])
+            || b0[axis].max(b1[axis]) < a0[axis].min(a1[axis])
+    };
+    let mut hops: Vec<Vec<f32>> = vec![Vec::new(); runs.len()];
+    for i in 0..runs.len() {
+        for j in i + 1..runs.len() {
+            let (a, b) = (&runs[i], &runs[j]);
+            if a.edge == b.edge || apart(a, b, 0) || apart(a, b, 1) {
+                continue;
+            }
+            let (over, under) = if slope(a) < slope(b) { (i, j) } else { (j, i) };
+            if let Some(at) = crossing(runs[over].ends, runs[under].ends) {
+                hops[over].push(at);
+            }
+        }
+    }
+    let mut lines: HashMap<usize, Vec<[f32; 2]>> = HashMap::new();
+    let hopping: HashSet<usize> = (0..runs.len())
+        .filter(|&i| !hops[i].is_empty())
+        .map(|i| runs[i].edge)
+        .collect();
+    for (run, mut at) in runs.into_iter().zip(hops) {
+        if !hopping.contains(&run.edge) {
+            continue;
+        }
+        let [a, b] = run.ends;
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let along = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+        // Bumps rise toward the top of the map, or rightward off a vertical.
+        let mut up = [along[1], -along[0]];
+        if up[1] > 0.0 || (up[1] == 0.0 && up[0] < 0.0) {
+            up = [-up[0], -up[1]];
+        }
+        let line = lines.entry(run.edge).or_insert_with(|| vec![a]);
+        at.sort_by(f32::total_cmp);
+        let mut clear_from = HOP;
+        for center in at {
+            if center < clear_from || center > length - HOP {
+                continue;
+            }
+            clear_from = center + 2.0 * HOP;
+            for (step, rise) in [(-1.0, 0.0), (-0.7, 0.7), (0.0, 1.0), (0.7, 0.7), (1.0, 0.0)] {
+                let (d, h) = (center + step * HOP, rise * HOP);
+                line.push([
+                    a[0] + along[0] * d + up[0] * h,
+                    a[1] + along[1] * d + up[1] * h,
+                ]);
+            }
+        }
+        line.push(b);
+    }
+    for (edge, line) in lines {
+        sheet.edges[edge].hopped = line;
     }
 }
 
@@ -429,5 +626,55 @@ mod tests {
         let scene = wrapped_scene();
         let routed = scene.outdoor.edges.iter().filter(|e| !e.path.is_empty());
         assert_eq!(routed.count(), 1);
+    }
+
+    #[test]
+    fn curated_route_wins_from_either_end() {
+        let mut scene = wrapped_scene();
+        let keys = HashMap::from([(104, 4), (101, 1)]);
+        let route = RouteOverride {
+            a: 104,
+            b: 101,
+            via: vec![[0.0, 2.0], [-3.0, 2.0]],
+        };
+        apply_curated(&mut scene.outdoor, &[route], &keys);
+        let is_wrap = |e: &&SceneEdge| e.a_room.min(e.b_room) == 1 && e.a_room.max(e.b_room) == 4;
+        let edge = scene.outdoor.edges.iter().find(is_wrap).unwrap();
+        let mut path = edge.path.clone();
+        if edge.a_room == 4 {
+            path.reverse();
+        }
+        assert_eq!(path, vec![[0.0, 0.0], [0.0, 2.0], [3.0, 2.0], [3.0, 0.0]]);
+    }
+
+    #[test]
+    fn crossing_lines_hop_once() {
+        let cell = |x, y| Cell { x, y };
+        let edge = |a, b, a_room, b_room| SceneEdge {
+            a,
+            b,
+            a_room,
+            b_room,
+            group: 0,
+            kind: SceneEdgeKind::Directional,
+            label: None,
+            path: Vec::new(),
+            hopped: Vec::new(),
+        };
+        let mut sheet = SheetScene {
+            edges: vec![
+                edge(cell(1, 0), cell(1, 2), 1, 2),
+                edge(cell(0, 1), cell(2, 1), 3, 4),
+                // Meets the first line only at its end: a junction, no hop.
+                edge(cell(1, 2), cell(3, 2), 2, 5),
+            ],
+            ..Default::default()
+        };
+        hop_crossings(&mut sheet);
+        assert!(sheet.edges[0].hopped.is_empty());
+        assert!(sheet.edges[2].hopped.is_empty());
+        let hopped = &sheet.edges[1].hopped;
+        assert_eq!((hopped[0], hopped[hopped.len() - 1]), ([0.0, 1.0], [2.0, 1.0]));
+        assert_eq!(hopped[3], [1.0, 1.0 - HOP]);
     }
 }

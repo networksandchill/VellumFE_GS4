@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::classifier::interior_clusters;
 use super::direction::DirectionMap;
-use super::overrides::{group_anchor_key, EdgeAction, EdgeOverride};
+use super::overrides::{group_anchor_key, EdgeAction, EdgeOverride, RouteOverride};
 use super::positioner::Cell;
 use super::Layout;
 use crate::core::mapdb::RoomTable;
@@ -94,9 +94,25 @@ pub struct SceneEdge {
     /// straight line from `a` to `b` draws fine (see [`super::router`]).
     #[serde(default)]
     pub path: Vec<[f32; 2]>,
+    /// The same line with a bump over each line it crosses; empty when it
+    /// hops over nothing. For clients with the resolution to show it.
+    #[serde(default)]
+    pub hopped: Vec<[f32; 2]>,
 }
 
 impl SceneEdge {
+    /// The points the edge runs through, both ends included.
+    pub fn line(&self) -> Vec<[f32; 2]> {
+        if self.path.is_empty() {
+            vec![
+                [self.a.x as f32, self.a.y as f32],
+                [self.b.x as f32, self.b.y as f32],
+            ]
+        } else {
+            self.path.clone()
+        }
+    }
+
     /// Where the label goes: the middle of the longest run.
     pub fn label_point(&self) -> [f32; 2] {
         let length = |p: &[[f32; 2]]| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
@@ -209,6 +225,17 @@ pub fn build_scene(
     layout: &Layout,
     lookup: &RoomTable,
     edge_overrides: &[EdgeOverride],
+) -> MapScene {
+    build_scene_routed(location, layout, lookup, edge_overrides, &[])
+}
+
+/// [`build_scene`], with some lines drawn the way a curator routed them.
+pub fn build_scene_routed(
+    location: &str,
+    layout: &Layout,
+    lookup: &RoomTable,
+    edge_overrides: &[EdgeOverride],
+    routes: &[RouteOverride],
 ) -> MapScene {
     let mut dirs = DirectionMap::build(lookup);
     dirs.apply_edge_overrides(lookup, edge_overrides);
@@ -361,6 +388,7 @@ pub fn build_scene(
                             },
                             label: connector_label(cmd),
                             path: Vec::new(),
+                            hopped: Vec::new(),
                         },
                     );
                     continue;
@@ -392,6 +420,7 @@ pub fn build_scene(
                         },
                         label: None,
                         path: Vec::new(),
+                        hopped: Vec::new(),
                     },
                 );
             } else {
@@ -446,6 +475,7 @@ pub fn build_scene(
                         },
                         label: connector_label(cmd),
                         path: Vec::new(),
+                        hopped: Vec::new(),
                     },
                 );
             }
@@ -486,7 +516,9 @@ pub fn build_scene(
         }
         sheet.min = min;
         sheet.max = max;
+        super::router::apply_curated(sheet, routes, &keys);
         super::router::route_edges(sheet, &dirs);
+        super::router::hop_crossings(sheet);
     }
 
     scene

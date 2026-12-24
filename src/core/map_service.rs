@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::core::classic_maps::ClassicMapCatalog;
 use crate::core::curated_maps::CuratedMaps;
 use crate::core::layout_engine::{
-    build_scene, overrides, Layout, LayoutCache, LocationOverrides, MapOverrides, MapScene,
+    overrides, scene::build_scene_routed, Layout, LayoutCache, LocationOverrides, MapOverrides, MapScene,
 };
 use crate::core::mapdb::{find_latest_mapdb, MapDb, Room, RoomTable};
 use crate::core::membership::Membership;
@@ -378,8 +378,13 @@ impl MapService {
                             );
                             let lookup = RoomTable::new(rooms);
                             overrides::apply(&mut layout, &lookup, &location_overrides);
-                            let scene =
-                                build_scene(&location, &layout, &lookup, &location_overrides.edges);
+                            let scene = build_scene_routed(
+                                &location,
+                                &layout,
+                                &lookup,
+                                &location_overrides.edges,
+                                &location_overrides.routes,
+                            );
                             MapEvent::LayoutReady {
                                 location,
                                 layout: Arc::new(layout),
@@ -1212,6 +1217,24 @@ fn remap_overrides(store: &mut MapOverrides, db: &MapDb, membership: &Membership
                 }
                 _ => {
                     keep.sheets.insert(anchor, choice);
+                }
+            }
+        }
+        for route in entry.routes {
+            match dest_of(route.a) {
+                Some(dest) if dest != key => {
+                    let dest_entry = store.locations.entry(dest).or_default();
+                    if !dest_entry
+                        .routes
+                        .iter()
+                        .any(|r| (r.a, r.b) == (route.a, route.b))
+                    {
+                        dest_entry.routes.push(route);
+                    }
+                    moved = true;
+                }
+                _ => {
+                    keep.routes.push(route);
                 }
             }
         }
