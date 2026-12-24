@@ -346,6 +346,27 @@ export class ClassicRoomStore {
   }
 }
 
+/**
+ * The points to draw a scene edge through (cell coordinates) and where its
+ * label sits: the middle of the longest run.
+ */
+export function edgeLine(edge) {
+  const points = edge.path?.length > 1
+    ? edge.path
+    : [[edge.x1, edge.y1], [edge.x2, edge.y2]];
+  let label = null;
+  let longest = -1;
+  for (let i = 1; i < points.length; i += 1) {
+    const [[ax, ay], [bx, by]] = [points[i - 1], points[i]];
+    const length = Math.hypot(bx - ax, by - ay);
+    if (length > longest) {
+      longest = length;
+      label = [(ax + bx) / 2, (ay + by) / 2];
+    }
+  }
+  return { points, label, routed: points === edge.path };
+}
+
 function normalizeScene(scene) {
   if (!scene || typeof scene !== "object" || Array.isArray(scene)) return null;
   return Object.freeze({

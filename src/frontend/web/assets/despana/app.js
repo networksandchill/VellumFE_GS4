@@ -6,7 +6,7 @@ import DesktopSession, {
 import DesktopInteractionCoordinator from "./interactions.js";
 import { DesktopMacros } from "./macros.js";
 import { DesktopMacroEditor } from "./macro-editor.js";
-import { ClassicRoomStore, DesktopMapViewport, classicRoomAtViewportPoint } from "./map.js";
+import { ClassicRoomStore, DesktopMapViewport, classicRoomAtViewportPoint, edgeLine } from "./map.js";
 import { InventoryRefreshTracker } from "./inventory-refresh.js";
 import { projectInventoryItems } from "./inventory-tree.js";
 import { DesktopWorkspace } from "./workspace.js";
@@ -1192,21 +1192,26 @@ function createMapController(canvas, emptyState, options = {}) {
     for (const edge of scene.edges || []) {
       const a = point(edge.x1, edge.y1);
       const b = point(edge.x2, edge.y2);
-      if (!onScreen(a) && !onScreen(b)) continue;
+      const line = edgeLine(edge);
+      if (!line.routed && !onScreen(a) && !onScreen(b)) continue;
       context.strokeStyle = "#7c8790";
       context.fillStyle = "#7c8790";
       context.lineWidth = 1;
       if (edge.kind === 0 || edge.kind === 1) {
         context.beginPath();
         context.setLineDash(edge.kind === 0 ? [] : [4, 4]);
-        context.moveTo(a.x, a.y);
-        context.lineTo(b.x, b.y);
+        line.points.forEach(([x, y], index) => {
+          const p = point(x, y);
+          if (index === 0) context.moveTo(p.x, p.y);
+          else context.lineTo(p.x, p.y);
+        });
         context.stroke();
         if (edge.kind === 1 && showLabels && edge.label) {
           context.setLineDash([]);
           context.font = `${10 * options.fontScale()}px system-ui, sans-serif`;
           context.textAlign = "center";
-          context.fillText(edge.label, (a.x + b.x) / 2, (a.y + b.y) / 2);
+          const at = point(...line.label);
+          context.fillText(edge.label, at.x, at.y);
         }
       } else if (edge.kind === 2) {
         const dx = b.x - a.x;

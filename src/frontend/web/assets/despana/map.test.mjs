@@ -10,6 +10,7 @@ const {
   DesktopMapViewport,
   DesktopMapViewportError,
   classicRoomAtViewportPoint,
+  edgeLine,
 } = await import(moduleUrl);
 
 // Issue #40: a rooms fetch that lands while the server's mapdb is loading
@@ -293,4 +294,13 @@ test("classic mode CSS fully hides the local map canvas", () => {
     /#map-canvas\[hidden\]\s*\{[^}]*display:\s*none\s*;/s,
     "the explicit canvas display rule must not override its hidden attribute",
   );
+});
+
+test("edgeLine follows a routed path and labels its longest run", () => {
+  const straight = { x1: 0, y1: 0, x2: 4, y2: 0, path: [] };
+  assert.deepEqual(edgeLine(straight), {
+    points: [[0, 0], [4, 0]], label: [2, 0], routed: false,
+  });
+  const path = [[0, 0], [0, 0.5], [4, 0.5], [4, 0]];
+  assert.deepEqual(edgeLine({ ...straight, path }), { points: path, label: [2, 0.5], routed: true });
 });

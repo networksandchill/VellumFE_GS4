@@ -379,6 +379,7 @@ function normalizeMapScene(value) {
       label: nullableString(edge.l),
       aRoom: nullableInteger(edge.ar),
       bRoom: nullableInteger(edge.br),
+      path: normalizePath(edge.p),
     })];
   });
   const labels = (Array.isArray(value.labels) ? value.labels : []).flatMap((label) => {
@@ -394,6 +395,14 @@ function normalizeMapScene(value) {
     edges: Object.freeze(edges),
     labels: Object.freeze(labels),
   });
+}
+
+/** A routed edge's polyline; empty when the edge is a plain straight line. */
+function normalizePath(value) {
+  const valid = Array.isArray(value) && value.length > 1 && value.every(
+    (point) => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite),
+  );
+  return Object.freeze(valid ? value.map(([x, y]) => Object.freeze([x, y])) : []);
 }
 
 function normalizeMapState(value) {

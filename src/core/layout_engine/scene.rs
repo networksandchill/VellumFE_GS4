@@ -90,6 +90,27 @@ pub struct SceneEdge {
     /// Movement label for connectors ("dock", "gate") when one is worth
     /// showing.
     pub label: Option<String>,
+    /// Routed polyline in cell coordinates, both ends included; empty when a
+    /// straight line from `a` to `b` draws fine (see [`super::router`]).
+    #[serde(default)]
+    pub path: Vec<[f32; 2]>,
+}
+
+impl SceneEdge {
+    /// Where the label goes: the middle of the longest run.
+    pub fn label_point(&self) -> [f32; 2] {
+        let length = |p: &[[f32; 2]]| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
+        let (from, to) = self
+            .path
+            .windows(2)
+            .max_by(|a, b| length(a).total_cmp(&length(b)))
+            .map(|run| (run[0], run[1]))
+            .unwrap_or((
+                [self.a.x as f32, self.a.y as f32],
+                [self.b.x as f32, self.b.y as f32],
+            ));
+        [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0]
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,6 +360,7 @@ pub fn build_scene(
                                 SceneEdgeKind::Connector
                             },
                             label: connector_label(cmd),
+                            path: Vec::new(),
                         },
                     );
                     continue;
@@ -369,6 +391,7 @@ pub fn build_scene(
                             SceneEdgeKind::Directional
                         },
                         label: None,
+                        path: Vec::new(),
                     },
                 );
             } else {
@@ -422,6 +445,7 @@ pub fn build_scene(
                             SceneEdgeKind::Connector
                         },
                         label: connector_label(cmd),
+                        path: Vec::new(),
                     },
                 );
             }
@@ -462,6 +486,7 @@ pub fn build_scene(
         }
         sheet.min = min;
         sheet.max = max;
+        super::router::route_edges(sheet, &dirs);
     }
 
     scene

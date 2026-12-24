@@ -265,7 +265,11 @@ impl MapPane {
 
         // Edges first (braille canvas), rooms stamped over them after.
         // Canvas y grows upward; buffer rows grow downward.
-        let flip_y = |sy: i32| area.height as f64 - (sy - area.y as i32) as f64 - 0.5;
+        let to_canvas = |[x, y]: [f32; 2]| -> (f64, f64) {
+            let sx = (ox - area.x as i32) as f64 + x as f64 * cw as f64 + 0.5;
+            let sy = (oy - area.y as i32) as f64 + y as f64 * ch as f64 + 0.5;
+            (sx, area.height as f64 - sy)
+        };
         let canvas = Canvas::default()
             .marker(Marker::Braille)
             .x_bounds([0.0, area.width as f64])
@@ -275,8 +279,6 @@ impl MapPane {
                     if edge.kind == SceneEdgeKind::Stub || !group_visible(edge.group) {
                         continue;
                     }
-                    let (ax, ay) = to_char(&edge.a);
-                    let (bx, by) = to_char(&edge.b);
                     // ratatui's canvas Line drops the whole segment when an
                     // endpoint is out of bounds, so clip to the pane here and
                     // always draw the visible portion.
@@ -284,16 +286,23 @@ impl MapPane {
                         SceneEdgeKind::Directional => edge_color,
                         _ => connector_color,
                     };
-                    let seg = (
-                        (ax - area.x as i32) as f64 + 0.5,
-                        flip_y(ay),
-                        (bx - area.x as i32) as f64 + 0.5,
-                        flip_y(by),
-                    );
-                    if let Some((x1, y1, x2, y2)) =
-                        clip_segment(seg, area.width as f64, area.height as f64)
-                    {
-                        ctx.draw(&CanvasLine { x1, y1, x2, y2, color });
+                    let straight = [
+                        [edge.a.x as f32, edge.a.y as f32],
+                        [edge.b.x as f32, edge.b.y as f32],
+                    ];
+                    let points: &[[f32; 2]] = if edge.path.is_empty() {
+                        &straight
+                    } else {
+                        &edge.path
+                    };
+                    for run in points.windows(2) {
+                        let (ax, ay) = to_canvas(run[0]);
+                        let (bx, by) = to_canvas(run[1]);
+                        if let Some((x1, y1, x2, y2)) =
+                            clip_segment((ax, ay, bx, by), area.width as f64, area.height as f64)
+                        {
+                            ctx.draw(&CanvasLine { x1, y1, x2, y2, color });
+                        }
                     }
                 }
             });
@@ -442,9 +451,9 @@ impl MapPane {
                 if edge.kind == SceneEdgeKind::Stub || !group_visible(edge.group) {
                     continue;
                 }
-                let (ax, ay) = to_char(&edge.a);
-                let (bx, by) = to_char(&edge.b);
-                let (mx, my) = ((ax + bx) / 2, (ay + by) / 2);
+                let [lx, ly] = edge.label_point();
+                let mx = ox + (lx * cw as f32).floor() as i32;
+                let my = oy + (ly * ch as f32).floor() as i32;
                 let start = mx - label.chars().count() as i32 / 2;
                 for (i, c) in label.chars().enumerate() {
                     put(buf, start + i as i32, my, c, label_style);

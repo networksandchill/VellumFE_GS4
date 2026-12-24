@@ -1851,6 +1851,7 @@ fn wire_map_scene(
                     l: e.label.clone(),
                     ar: wants_rooms.then_some(e.a_room),
                     br: wants_rooms.then_some(e.b_room),
+                    p: e.path.clone(),
                 }
             })
             .collect(),

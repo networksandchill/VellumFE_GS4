@@ -1284,6 +1284,10 @@ pub struct RemoteMapEdge {
     pub ar: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub br: Option<u32>,
+    /// Routed polyline (cell coordinates, both ends included) to draw instead
+    /// of the straight line; absent when the straight line is fine.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub p: Vec<[f32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

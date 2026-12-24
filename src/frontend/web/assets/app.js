@@ -7755,6 +7755,20 @@ function mapCss(name, fallback) {
   return v ? v.trim() : fallback;
 }
 
+// The longest straight run of a polyline: where an edge's label sits.
+function longestRun(pts) {
+  let best = [pts[0], pts[1]];
+  let bestLength = -1;
+  for (let i = 1; i < pts.length; i++) {
+    const length = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (length > bestLength) {
+      bestLength = length;
+      best = [pts[i - 1], pts[i]];
+    }
+  }
+  return best;
+}
+
 function renderMap() {
   const ctx = mapCanvas.getContext("2d");
   const dpr = window.devicePixelRatio || 1;
@@ -7784,30 +7798,33 @@ function renderMap() {
   ctx.lineWidth = 1.2;
   for (const e of scene.edges) {
     const x1 = sx(e.x1), y1 = sy(e.y1), x2 = sx(e.x2), y2 = sy(e.y2);
-    if (!onScreen(x1, y1) && !onScreen(x2, y2)) continue;
+    // A routed edge bends around rooms; its middle can be on screen while
+    // both ends are not, so only straight ones are culled.
+    const routed = Array.isArray(e.p) && e.p.length > 1;
+    if (!routed && !onScreen(x1, y1) && !onScreen(x2, y2)) continue;
+    const pts = routed ? e.p.map(([x, y]) => [sx(x), sy(y)]) : [[x1, y1], [x2, y2]];
     if (e.k === 0) {
       ctx.strokeStyle = dim;
       ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.stroke();
     } else if (e.k === 1) {
       ctx.strokeStyle = dim;
       ctx.globalAlpha = 0.7;
       ctx.setLineDash([ppc * 0.25, ppc * 0.18]);
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.stroke();
       ctx.globalAlpha = 1;
-      if (showLabels && e.l && Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) >= ppc * 1.9) {
+      const [[lx1, ly1], [lx2, ly2]] = longestRun(pts);
+      if (showLabels && e.l && Math.max(Math.abs(lx2 - lx1), Math.abs(ly2 - ly1)) >= ppc * 1.9) {
         ctx.setLineDash([]);
         ctx.fillStyle = dim;
         ctx.font = `${Math.min(13, Math.max(8, ppc * 0.45))}px sans-serif`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(e.l, (x1 + x2) / 2, (y1 + y2) / 2);
+        ctx.fillText(e.l, (lx1 + lx2) / 2, (ly1 + ly2) / 2);
       }
     } else {
       // Stub: short dashed arrows at both ends toward the partner.

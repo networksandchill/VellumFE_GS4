@@ -178,6 +178,7 @@ async fn main() {
             l: l.map(str::to_owned),
             ar,
             br,
+            p: Vec::new(),
         };
         for i in 0..5i32 {
             rooms.push(RemoteMapRoom {
@@ -618,6 +619,7 @@ async fn main() {
                             l: None,
                             ar: None,
                             br: None,
+                            p: Vec::new(),
                         })
                         .collect();
                     sink.push_map_browse(

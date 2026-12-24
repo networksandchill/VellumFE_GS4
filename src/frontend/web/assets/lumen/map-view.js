@@ -2,7 +2,7 @@
  * The map: one canvas for both the generated map and Lich's painted ones.
  * Camera math and hit testing come from Despana's tested viewport model.
  */
-import { ClassicRoomStore, DesktopMapViewport, classicRoomAtViewportPoint } from "../despana/map.js";
+import { ClassicRoomStore, DesktopMapViewport, classicRoomAtViewportPoint, edgeLine } from "../despana/map.js";
 import { h, iconButton } from "./dom.js";
 import { openMenu } from "./menus.js";
 
@@ -373,19 +373,19 @@ export class MapView {
 
     for (const edge of scene.edges) {
       const [ax, ay, bx, by] = [px(edge.x1), py(edge.y1), px(edge.x2), py(edge.y2)];
-      if (!visible(ax, ay) && !visible(bx, by)) continue;
+      const route = edgeLine(edge);
+      if (!route.routed && !visible(ax, ay) && !visible(bx, by)) continue;
       g.strokeStyle = line;
       g.lineWidth = Math.max(1, unit * 0.07);
       if (edge.kind === 0 || edge.kind === 1) {
         g.setLineDash(edge.kind === 1 ? [3, 5] : []);
         g.beginPath();
-        g.moveTo(ax, ay);
-        g.lineTo(bx, by);
+        route.points.forEach(([x, y], i) => (i ? g.lineTo(px(x), py(y)) : g.moveTo(px(x), py(y))));
         g.stroke();
         if (edge.kind === 1 && edge.label && unit >= 24) {
           g.fillStyle = label;
           g.font = font(11);
-          g.fillText(edge.label, (ax + bx) / 2, (ay + by) / 2 - 4);
+          g.fillText(edge.label, px(route.label[0]), py(route.label[1]) - 4);
         }
       } else if (edge.kind === 2) {
         // Too long to draw whole: a stub at each end.

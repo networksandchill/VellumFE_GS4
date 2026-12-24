@@ -15,6 +15,7 @@ pub mod direction;
 pub mod overrides;
 pub mod packer;
 pub mod positioner;
+pub mod router;
 pub mod scene;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
