@@ -8,7 +8,7 @@ import { showKey } from "./keys.js";
 import { DEFAULT_DOLL, chooseDoll, sortStyles } from "./dolls.js";
 import { STORY } from "./layout-model.js";
 import { PANELS, describePanel } from "./panels.js";
-import { BUTTON_SIZES, COLORS, CUSTOM, FONTS, THEMES } from "./prefs.js";
+import { BUTTON_SIZES, COLORS, CUSTOM, FONTS, THEMES, WOUND_MARKERS } from "./prefs.js";
 import { quickChecklist } from "./quick.js";
 
 /** Host settings that only affect the terminal, or features Lumen lacks. */
@@ -210,12 +210,14 @@ function dollPage(body, ctx) {
     }, doll ? h("img", { src: doll.src, alt: "", loading: "lazy" }) : h("div.no-doll", null, icon("person")), h("span", null, name));
     const pick = (style) => chooseDoll({ ...choice, style }, profession, styles);
     const scroll = body.scrollTop;
-    const { toggle } = prefControls(ctx.prefs);
+    const { choices, toggle } = prefControls(ctx.prefs);
     body.replaceChildren(
       h("p.lead-note", null, `The doll for ${ctx.view()?.character || "this character"}, here, on phones and on the characters page.`),
       h("div.segmented.fit", { role: "group", "aria-label": "Figure" }, [["male", "Male figure"], ["female", "Female figure"]].map(([id, name]) => h("button", {
         "aria-pressed": String(choice.figure === id), onclick: () => { ctx.dolls.choose({ figure: id }); paint(); },
       }, name))),
+      h("h3", null, "Wound markers"), choices("woundMarkers", WOUND_MARKERS),
+      h("p.lead-note", null, "For every character and device. The characters page keeps its circles, and the simple drawing its colours."),
       toggle("hideMinorScars", "Hide rank 1 scars", "For every character and device"),
       h("div.doll-grid", null,
         tile("auto", profession ? `Match class (${profession})` : "Match class", pick("auto")),

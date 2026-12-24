@@ -50,6 +50,11 @@ test("phone and desktop text sizes are separate", () => {
   assert.deepEqual([prefs.desktop.size, prefs.mobile.size, prefs.mobile.buttonSize], [15, 28, "medium"]);
 });
 
+test("wound markers are circles unless a known style is chosen", () => {
+  const markers = (woundMarkers) => normalizePrefs({ appearance: { woundMarkers } }).appearance.woundMarkers;
+  assert.deepEqual([undefined, "visceral", "gone"].map(markers), ["classic", "visceral", "classic"]);
+});
+
 test("quick buttons follow the actions that exist", () => {
   const button = (label) => ({ id: label, label, command: label });
   const macros = { groups: [{ name: "Basics", buttons: [button("Look"), button("Health")] }], floating: [button("Flee")] };

@@ -83,6 +83,11 @@ static ASSETS: &[Asset] = assets! {
     "icon-512.png" => PNG,
     "icon-maskable-512.png" => PNG,
     "manifest.webmanifest" => "application/manifest+json",
+    "wounds/nerve.png" => PNG,
+    "wounds/scar.png" => PNG,
+    "wounds/wound-1.png" => PNG,
+    "wounds/wound-2.png" => PNG,
+    "wounds/wound-3.png" => PNG,
     "fonts/0xproto-400.woff2" => WOFF2,
     "fonts/0xproto-700.woff2" => WOFF2,
     "fonts/0xproto-icons.woff2" => WOFF2,
@@ -188,6 +193,17 @@ mod tests {
         for icon in manifest["icons"].as_array().unwrap() {
             let name = icon["src"].as_str().unwrap().trim_start_matches("./");
             assert!(ASSETS.iter().any(|a| a.name == name && a.mime == PNG), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_picture_in_the_stylesheet_is_served() {
+        let css = asset_text("app.css").unwrap();
+        for part in css.split("url(\"").skip(1) {
+            let name = part.split('"').next().unwrap();
+            if !name.starts_with("data:") {
+                assert!(ASSETS.iter().any(|a| a.name == name), "{name}");
+            }
         }
     }
 

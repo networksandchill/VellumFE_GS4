@@ -58,7 +58,7 @@ export function paintFigure(figure, injuries, doll = null) {
     const at = shown.anchors[part];
     if (!at || !level) continue;
     box.append(h("i.dot", {
-      dataset: { level }, title: `${partName(part)}: ${level > 3 ? "scar" : "wound"} ${level > 3 ? level - 3 : level}`,
+      dataset: { level, part }, title: `${partName(part)}: ${level > 3 ? "scar" : "wound"} ${level > 3 ? level - 3 : level}`,
       style: { left: `${at[0] * 100}%`, top: `${at[1] * 100}%`, "--dot": shown.dots.diameter },
     }, String(level > 3 ? level - 3 : level)));
   }

@@ -66,11 +66,17 @@ export const BUTTON_SIZES = Object.freeze([
   { id: "large", name: "Large" },
 ]);
 
+/** How the injuries window marks a doll picture. The character cards are too small for the drawn ones. */
+export const WOUND_MARKERS = Object.freeze([
+  { id: "classic", name: "Classic circles" },
+  { id: "visceral", name: "Visceral" },
+]);
+
 /** A theme and what recolours it. Desktops and phones each have their own. */
 const LOOK = Object.freeze({ theme: "sapphire", customBase: "sapphire", ...NO_COLORS, storyColor: "", storyOpacity: 100 });
 
 export const DEFAULTS = Object.freeze({
-  appearance: Object.freeze({ font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), vitalsOrder: Object.freeze(Object.keys(SHORT_VITALS)), numpad: true, mapMode: "drawn", hideMinorScars: false, expOfCap: false, keys: Object.freeze({}), keyCommands: Object.freeze([]) }),
+  appearance: Object.freeze({ font: "sans", terminalFont: "proto", prompts: false, bold: false, roomBand: true, roomColor: "", effectsOrder: Object.freeze(EFFECT_KINDS.map(({ id }) => id)), vitalsOrder: Object.freeze(Object.keys(SHORT_VITALS)), numpad: true, mapMode: "drawn", hideMinorScars: false, woundMarkers: "classic", expOfCap: false, keys: Object.freeze({}), keyCommands: Object.freeze([]) }),
   /** `windows` holds the ones set apart: { id: { font, size, plain } }; plain has no border or title. */
   desktop: Object.freeze({ ...LOOK, size: 17, backdrop: true, windows: Object.freeze({}) }),
   mobile: Object.freeze({ ...LOOK, size: 18, backdrop: true, buttonSize: "medium", buttonFade: 15, windows: Object.freeze({}) }),
@@ -124,6 +130,7 @@ export function normalizePrefs(raw) {
   }
   for (const device of [desktop, mobile]) device.windows = normalizeWindows(device.windows);
   if (!BUTTON_SIZES.some(({ id }) => id === mobile.buttonSize)) mobile.buttonSize = DEFAULTS.mobile.buttonSize;
+  if (!WOUND_MARKERS.some(({ id }) => id === appearance.woundMarkers)) appearance.woundMarkers = DEFAULTS.appearance.woundMarkers;
   if (!HEX.test(appearance.roomColor)) appearance.roomColor = "";
   desktop.size = clamp(desktop.size, 12, 28, DEFAULTS.desktop.size);
   mobile.size = clamp(mobile.size, 12, 28, DEFAULTS.mobile.size);

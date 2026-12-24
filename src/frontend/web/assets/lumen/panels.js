@@ -200,6 +200,9 @@ const injuries = {
   menu: (ctx) => [{
     label: "Hide rank 1 scars", icon: "bandage", checked: ctx.prefs.get("hideMinorScars"), keep: true,
     run: () => ctx.prefs.set({ hideMinorScars: !ctx.prefs.get("hideMinorScars") }),
+  }, {
+    label: "Visceral wounds", icon: "heart", checked: ctx.prefs.get("woundMarkers") === "visceral", keep: true,
+    run: () => ctx.prefs.set({ woundMarkers: ctx.prefs.get("woundMarkers") === "visceral" ? "classic" : "visceral" }),
   }, ctx.device === "mobile" ? null : { label: "Choose the doll…", icon: "person", run: () => ctx.openDialog("doll") }],
   create(ctx) {
     const figure = bodyFigure();
@@ -207,6 +210,7 @@ const injuries = {
       el: h("div.pad.injuries", null, figure,
         ctx.device === "mobile" ? null : iconButton("gear", "Choose the doll", () => ctx.openDialog("doll"), { class: "doll-gear" })),
       update(view) {
+        figure.classList.toggle("visceral", ctx.prefs.get("woundMarkers") === "visceral");
         paintFigure(figure, ctx.prefs.get("hideMinorScars") ? withoutMinorScars(view.injuries) : view.injuries, ctx.dolls.current());
       },
     };

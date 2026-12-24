@@ -42,6 +42,9 @@ Nisugi/studio_assets into the sandbox (`--list` shows them all). Any PNG in
 wound positions come from inside the PNG or a `.toml` beside it. The packs state
 no licence, so don't commit them.
 
+The "Visceral" wound markers (`wounds/*.png`, Settings > Injury doll) are our own
+art: 192 px, cropped to the drawing on a transparent square.
+
 Action icons live in `glyphs.js`, made from the Nerd Font by
 `tools/lumen/make-glyphs.py`; add names to its list to offer more.
 
