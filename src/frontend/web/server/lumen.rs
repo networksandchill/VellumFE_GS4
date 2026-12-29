@@ -74,6 +74,7 @@ static ASSETS: &[Asset] = assets! {
     "quick.js" => JS,
     "story.js" => JS,
     "streams.js" => JS,
+    "swipe.js" => JS,
     "wall-model.js" => JS,
     "workspace.js" => JS,
     "backdrop.svg" => SVG,

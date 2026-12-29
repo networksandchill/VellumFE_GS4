@@ -12,6 +12,7 @@ import { openContextMenu, openMenu } from "./menus.js";
 import { PANELS, describePanel, orderControl } from "./panels.js";
 import { FONTS, SIZES, readJson, writeJson } from "./prefs.js";
 import { classifyLine, sortStreams } from "./streams.js";
+import { bindSwipeClose } from "./swipe.js";
 
 const { STORY } = model;
 const COMPACT = matchMedia("(max-width: 759px), (max-height: 459px)");
@@ -72,6 +73,11 @@ export class Workspace {
     this.strip = { tabs: model.normalizePhoneTabs(null), active: STORY };
     this.scrim = root.querySelector(".scrim");
     this.scrim.addEventListener("click", () => this.closeDrawer());
+    bindSwipeClose(root, {
+      scrim: this.scrim,
+      opened: () => (this.mode === "compact" && this.drawer ? { side: this.drawer, el: this.zones[this.drawer] } : null),
+      close: () => this.closeDrawer(),
+    });
     for (const query of [COMPACT, MEDIUM]) {
       query.addEventListener("change", () => { this.drawer = null; this.render(); });
     }

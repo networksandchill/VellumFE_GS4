@@ -625,8 +625,10 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
   .drawer-bar { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 8px 6px; } .drawer-bar strong { font: 700 20px/1 var(--caps); color: var(--gold-bright); }
   .zone.drawer { padding: 8px; gap: 8px; background: var(--panel-solid); }
   .zone.drawer { overflow-y: auto; }
+  /* Sideways is ours: a swipe closes the drawer (swipe.js). */
+  .scrim, .zone.drawer, .zone.drawer :not(input[type="range"]) { touch-action: pan-y pinch-zoom; }
   .zone.drawer .dock { flex: none; } .zone.drawer .dock-bar { height: 32px; }
-  .zone.drawer .dock-body, .zone.drawer .panel { position: static; } .zone.drawer .pad { height: auto; } .zone.drawer .pad.injuries { height: 300px; } .tab.solo { padding: 0 8px; font-size: 14.5px; }
+  .zone.drawer .dock-body, .zone.drawer .panel { position: static; } .zone.drawer .pad { height: auto; overscroll-behavior: auto; } .zone.drawer .pad.injuries { height: 300px; } .tab.solo { padding: 0 8px; font-size: 14.5px; }
   .foe { height: 42px; }
   .menu { inset: auto 0 0 !important; width: 100%; max-width: none; max-height: 72dvh; padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); border-radius: 14px 14px 0 0; border-width: 1px 0 0; }
   .menu::backdrop { background: rgb(2 7 11 / .55); }
