@@ -27,11 +27,31 @@ export function bodyFigure() {
 /** Injuries with the faintest scars (level 4) left out. */
 export const withoutMinorScars = (injuries) => Object.fromEntries(Object.entries(injuries).filter(([, level]) => level !== 4));
 
+/** The game clears every injury and sends the list again a moment later; an empty list has to last this long to be believed. */
+export const SETTLE_MS = 400;
+
 /**
  * Levels 1-3 are wounds, 4-6 scars. `doll` is { file, src, anchors, dots } or
  * null; a picture that fails to load gives way to the drawn body.
  */
 export function paintFigure(figure, injuries, doll = null) {
+  figure._latest = [injuries, doll];
+  const hurt = Object.values(injuries).some(Boolean);
+  if (!hurt && figure._hurt) {
+    figure._settling ||= setTimeout(() => {
+      figure._settling = 0;
+      figure._hurt = false;
+      paint(figure, ...figure._latest);
+    }, SETTLE_MS);
+    return;
+  }
+  clearTimeout(figure._settling);
+  figure._settling = 0;
+  figure._hurt = hurt;
+  paint(figure, injuries, doll);
+}
+
+function paint(figure, injuries, doll) {
   const shown = doll && figure.dataset.failed !== doll.file ? doll : null;
   const key = shown?.file || "drawn";
   if (figure.dataset.doll !== key) {
@@ -41,7 +61,7 @@ export function paintFigure(figure, injuries, doll = null) {
         src: shown.src, alt: "Injuries", draggable: false,
         // Wound positions are fractions of the picture, so the box takes its shape.
         onload: ({ target }) => target.parentElement.style.setProperty("--shape", target.naturalWidth / target.naturalHeight),
-        onerror: () => { figure.dataset.failed = shown.file; paintFigure(figure, injuries); },
+        onerror: () => { figure.dataset.failed = shown.file; paint(figure, ...figure._latest); },
       })));
     } else {
       figure.innerHTML = `<svg viewBox="8 2 104 200" role="img" aria-label="Injuries">${
@@ -52,14 +72,27 @@ export function paintFigure(figure, injuries, doll = null) {
     for (const part of figure.querySelectorAll("[data-part]")) part.dataset.level = injuries[part.dataset.part] || 0;
     return;
   }
-  const box = figure.firstElementChild;
-  for (const dot of box.querySelectorAll(".dot")) dot.remove();
+  paintDots(figure.firstElementChild, injuries, shown);
+}
+
+/** Markers stay in place between paints: a new one loads its art again, which shows as a flicker. */
+function paintDots(box, injuries, { anchors, dots }) {
+  const old = new Map([...box.querySelectorAll(".dot")].map((dot) => [dot.dataset.part, dot]));
   for (const [part, level] of Object.entries(injuries)) {
-    const at = shown.anchors[part];
+    const at = anchors[part];
     if (!at || !level) continue;
-    box.append(h("i.dot", {
-      dataset: { level, part }, title: `${partName(part)}: ${level > 3 ? "scar" : "wound"} ${level > 3 ? level - 3 : level}`,
-      style: { left: `${at[0] * 100}%`, top: `${at[1] * 100}%`, "--dot": shown.dots.diameter },
-    }, String(level > 3 ? level - 3 : level)));
+    let dot = old.get(part);
+    old.delete(part);
+    if (!dot) box.append(dot = h("i.dot", { dataset: { part } }));
+    if (dot.dataset.level !== String(level)) {
+      const rank = level > 3 ? level - 3 : level;
+      dot.dataset.level = level;
+      dot.title = `${partName(part)}: ${level > 3 ? "scar" : "wound"} ${rank}`;
+      dot.textContent = rank;
+    }
+    dot.style.setProperty("left", `${at[0] * 100}%`);
+    dot.style.setProperty("top", `${at[1] * 100}%`);
+    dot.style.setProperty("--dot", dots.diameter);
   }
+  for (const dot of old.values()) dot.remove();
 }
