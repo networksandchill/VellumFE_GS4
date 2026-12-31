@@ -7,6 +7,7 @@ import { actionData, keyField, keyProblem, keysPage } from "./keys-page.js";
 import { showKey } from "./keys.js";
 import { DEFAULT_DOLL, chooseDoll, sortStyles } from "./dolls.js";
 import { STORY } from "./layout-model.js";
+import { LichFrame } from "./lich-frame.js";
 import { PANELS, describePanel } from "./panels.js";
 import { BUTTON_SIZES, COLORS, CUSTOM, FONTS, THEMES, WOUND_MARKERS } from "./prefs.js";
 import { quickChecklist } from "./quick.js";
@@ -758,7 +759,7 @@ export class LichWindows {
 
   menuItems() {
     return [
-      ...[...this.hosted.values()].map(({ el, name }) => ({ label: name, icon: "window", hint: "open", run: () => this.raise(el) })),
+      ...[...this.hosted.values()].map((entry) => ({ label: entry.name, icon: "window", hint: entry.popped ? "own window" : "open", run: () => this.reveal(entry) })),
       ...this.ctx.session.webui.pages.map((page) => ({
         label: page.title || page.id, icon: "window", hint: page.script, run: () => this.show(page.id),
       })),
@@ -811,9 +812,13 @@ export class LichWindows {
   // Lich 5.28 and later serves its windows itself. `tui-host` runs Lich, so it
   // hears of each one and serves it to us as a page to put in an iframe.
 
+  sessionName() {
+    return /^(?:\/lumen)?\/s\/([^/]+)\//.exec(location.pathname)?.[1];
+  }
+
   /** Listen for this character's windows. Called on every game connection. */
   watchHost() {
-    const session = /^(?:\/lumen)?\/s\/([^/]+)\//.exec(location.pathname)?.[1];
+    const session = this.sessionName();
     if (!session) return; // Not behind tui-host.
     clearTimeout(this.hostRetry);
     this.host?.close();
@@ -837,43 +842,115 @@ export class LichWindows {
     };
   }
 
-  showHosted({ id, src, w, h: height }) {
+  showHosted({ id, src, w, h: height }, edits = null) {
     const url = new URL(`/${src}`, location.origin).href;
     if (this.hosted.get(id)?.url === url) return;
     this.dropHosted(id);
-    // The host admits the iframe, which can carry no header, by this cookie.
+    // The host admits the page, which can carry no header, by this cookie.
     document.cookie = `vellum_tui=${encodeURIComponent(this.ctx.session.token)}; path=/l/; SameSite=Strict${location.protocol === "https:" ? "; Secure" : ""}`;
-    const page = h("iframe.lich-page", { src: url, title: "Lich window" });
-    const { el, title } = this.frame("Lich", page, () => {
-      if (this.host?.readyState === 1) this.host.send(JSON.stringify({ t: "lich_close", id }));
-      this.dropHosted(id);
+    const phone = this.ctx.device === "mobile" || document.documentElement.dataset.mode === "compact";
+    const entry = { id, url, spec: { id, src, w, h: height }, name: "Lich window" };
+    const frame = new LichFrame({
+      url, phone, size: { w, h: height }, offset: (this.hosted.size % 6) * 26, edits,
+      onclose: () => { this.tellHost(id); this.dropHosted(id); },
+      onpop: (unsaved) => this.popOut(entry, unsaved),
+      ontitle: (name) => { entry.name = name; this.ctx.onwindows?.(); },
     });
-    el.classList.add("hosted");
-    el.style.width = `${Math.min(innerWidth - 32, w || 560)}px`;
-    el.style.height = `${Math.min(innerHeight - 90, (height || 440) + 36)}px`;
-    const entry = { el, url, name: "Lich window" };
+    frame.ontuck = () => this.paintScrim();
+    Object.assign(entry, { frame, el: frame.el });
     this.hosted.set(id, entry);
-    page.addEventListener("load", () => {
-      // Same origin through the host, so the window can take the page's title.
-      const inside = page.contentDocument;
-      const follow = () => {
-        const name = inside?.title?.trim();
-        if (!name || name === entry.name) return;
-        entry.name = title.textContent = name;
-        el.setAttribute("aria-label", name);
-        this.ctx.onwindows?.();
+    frame.el.addEventListener("pointerdown", () => this.raise(frame.el));
+    if (phone) document.activeElement?.blur?.(); // the keyboard would cover it
+    document.body.append(frame.el);
+    this.raise(frame.el);
+    this.ctx.onwindows?.();
+    this.paintScrim();
+  }
+
+  tellHost(id) {
+    if (this.host?.readyState === 1) this.host.send(JSON.stringify({ t: "lich_close", id }));
+  }
+
+  /** On a phone the game stays in view above the window; tap it to get there. */
+  paintScrim() {
+    const sheets = [...this.hosted.values()].filter(({ frame }) => frame?.phone);
+    const up = sheets.some(({ frame }) => !frame.tucked);
+    document.body.classList.toggle("lich-tucked", sheets.length > 0 && !up);
+    if (!up) {
+      this.scrim?.remove();
+      this.scrim = null;
+      this.vitals?.disconnect();
+      return;
+    }
+    if (this.scrim) return;
+    const strip = h("span.lich-vitals", { "aria-hidden": "true" });
+    this.scrim = h("button.lich-scrim", {
+      "aria-label": "Tuck the window away and show the game",
+      onclick: () => { for (const { frame } of this.hosted.values()) frame?.tuck(true); },
+    }, strip);
+    const source = document.getElementById("vitals");
+    const copy = () => strip.replaceChildren(...[...(source?.children || [])].map((el) => el.cloneNode(true)));
+    copy();
+    this.vitals = new MutationObserver(copy);
+    if (source) this.vitals.observe(source, { subtree: true, childList: true, attributes: true, characterData: true });
+    document.body.append(this.scrim);
+  }
+
+  /** Move a window out into a browser window of its own, edits and all. */
+  popOut(entry, edits) {
+    const { offsetWidth: width, offsetHeight: height } = entry.el;
+    const popup = window.open(`./window.html#${entry.id}`, `lumen-lich-${entry.id}`, `popup,width=${width},height=${height}`);
+    if (!popup) {
+      this.ctx.toast("The browser blocked the window. Allow pop-ups for this page and try again.");
+      return;
+    }
+    const session = this.sessionName();
+    window.lumenPopped = (id) => {
+      const { popped } = this.hosted.get(Number(id)) || {};
+      return popped && {
+        id: Number(id), url: popped.url, edits: popped.edits, token: this.ctx.session.token,
+        host: `${location.origin.replace(/^http/, "ws")}/ws/${session}/windows`,
+        ended: () => popped.ended, back: popped.back,
       };
-      follow();
-      if (inside?.head) new MutationObserver(follow).observe(inside.head, { subtree: true, childList: true, characterData: true });
-    });
+    };
+    entry.frame.remove();
+    const popped = { url: entry.url, edits, ended: false, popup };
+    const out = { ...entry, frame: null, popped, el: null };
+    const watch = setInterval(() => {
+      // Shut from the browser's own close button: closed in Lich as well.
+      if (!popup.closed || popped.ended) return;
+      this.tellHost(entry.id);
+      this.dropHosted(entry.id);
+    }, 700);
+    popped.stop = () => { popped.ended = true; clearInterval(watch); };
+    popped.back = (unsaved) => {
+      popped.stop();
+      this.hosted.delete(entry.id);
+      this.showHosted(entry.spec, unsaved);
+    };
+    this.hosted.set(entry.id, out);
     this.ctx.onwindows?.();
   }
 
   dropHosted(id) {
-    if (!this.hosted.has(id)) return;
-    this.hosted.get(id).el.remove();
+    const entry = this.hosted.get(id);
+    if (!entry) return;
     this.hosted.delete(id);
+    if (entry.popped) {
+      entry.popped.stop();
+      entry.popped.popup.close();
+    } else entry.frame.remove();
+    this.paintScrim();
     this.ctx.onwindows?.();
+  }
+
+  /** Bring a window to the front, wherever it is. */
+  reveal({ frame, popped }) {
+    if (popped) popped.popup.focus();
+    else {
+      frame.tuck(false);
+      this.raise(frame.el);
+    }
   }
 
   raise(el) {

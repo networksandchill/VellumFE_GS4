@@ -51,6 +51,37 @@ fn admitted(windows: &Windows, token: &str, name: &str, port: u16, headers: &Hea
         && windows.port_allowed(name, port)
 }
 
+/// Redeem a new window's auth link for the host itself. The link works once
+/// and for a minute, which two devices opening it together, or a phone that
+/// was asleep, would miss; Lich's cookie serves them all for as long as Lich
+/// runs. On failure the first browser still tries the link.
+pub async fn redeem(windows: &Windows, session: &str, port: u16, auth: String) {
+    let cookies = tokio::task::spawn_blocking(move || {
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(3))
+            .build();
+        let response = agent.get(&format!("http://127.0.0.1:{port}{auth}")).call();
+        response.map(|r| r.all("set-cookie").iter().map(|c| c.to_string()).collect())
+    })
+    .await;
+    let cookies: Vec<String> = match cookies {
+        Ok(Ok(cookies)) => cookies,
+        Ok(Err(e)) => {
+            // Without its URL, which holds the token.
+            tracing::warn!(
+                "tui-host: Lich {port} refused its window link ({:?})",
+                e.kind()
+            );
+            return;
+        }
+        Err(_) => return,
+    };
+    for cookie in &cookies {
+        windows.remember_cookie(session, port, cookie);
+    }
+}
+
 struct Upstream {
     status: u16,
     headers: Vec<(String, String)>,

@@ -14,7 +14,8 @@
 //! [`proxy`](super::server) routes under `/l/<session>/<port>/`, which
 //! re-address requests to Lich's loopback server (its Host, Origin and
 //! cookie checks pass unchanged) and rewrite the few absolute paths the
-//! page uses.
+//! page uses. The page also gets Lumen's overlay (`lumen/lich-overlay.*`),
+//! which restyles it there and leaves the terminal's popups alone.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -267,7 +268,7 @@ pub struct Windows {
     sessions: Mutex<HashMap<String, SessionWindows>>,
     closers: Mutex<HashMap<u64, Arc<Notify>>>,
     /// Lich's session cookie (`name=value`) per (session, port), captured
-    /// when the first browser redeems an auth link. Lich's links are
+    /// when the host redeems a window's auth link as it opens. Lich's links are
     /// single-use but its cookie is shared by every viewer, so the host
     /// presents it for any browser holding the host token: reloads, other
     /// tabs and other devices.
@@ -439,6 +440,9 @@ async fn handle_opener(
         windows.open_url(&hello.session, &hello.url);
         return Ok(());
     }
+    if let Some((port, auth)) = split_launch_url(&hello.url) {
+        super::lich_proxy::redeem(&windows, &hello.session, port, auth).await;
+    }
     let (window, notify) = windows
         .open(&hello.session, &hello)
         .ok_or("not a loopback Lich auth URL")?;
@@ -467,11 +471,22 @@ pub fn prefix(session: &str, port: u16) -> String {
     format!("/l/{}/{port}", session.to_ascii_lowercase())
 }
 
+const OVERLAY_HEAD: &str = "<link rel=\"stylesheet\" href=\"/lumen/lich-overlay.css\">\n</head>";
+const OVERLAY_BODY: &str =
+    "<script type=\"module\" src=\"/lumen/lich-overlay.js\"></script>\n</body>";
+
 /// Rewrite a Lich response body so its absolute paths stay under `prefix`.
 /// Only the shell page, the app script and render messages carry any.
+///
+/// Its page also loads Lumen's overlay, which does nothing unless a Lumen
+/// window frames it.
 pub fn rewrite_body(path: &str, body: &str, prefix: &str) -> Option<String> {
     match path {
-        "/" => Some(body.replace("\"/assets/", &format!("\"{prefix}/assets/"))),
+        "/" => Some(
+            body.replace("\"/assets/", &format!("\"{prefix}/assets/"))
+                .replace("</head>", OVERLAY_HEAD)
+                .replace("</body>", OVERLAY_BODY),
+        ),
         "/assets/app.js" => Some(body.replace(
             "${window.location.host}/ws",
             &format!("${{window.location.host}}{prefix}/ws"),
@@ -489,9 +504,15 @@ pub fn rewrite_message(text: &str, prefix: &str) -> String {
     }
 }
 
-/// Lich forbids framing; the popup frames it from the same origin.
+/// Lich forbids framing; the popup frames it from the same origin. Lich has
+/// no fonts of its own, so its policy refuses the overlay's too.
 pub fn rewrite_csp(csp: &str) -> String {
-    csp.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    let csp = csp.replace("frame-ancestors 'none'", "frame-ancestors 'self'");
+    if csp.is_empty() || csp.contains("font-src") {
+        csp
+    } else {
+        format!("{csp}; font-src 'self'")
+    }
 }
 
 /// Lich's session cookie is `Path=/`; keep it to this window's prefix.
@@ -623,8 +644,20 @@ mod tests {
             rewrite_set_cookie("lich_webui_40123=s; HttpOnly; SameSite=Strict; Path=/", &p),
             "lich_webui_40123=s; HttpOnly; SameSite=Strict; Path=/l/irim/40123/"
         );
-        assert!(rewrite_csp("default-src 'none'; frame-ancestors 'none'")
-            .ends_with("frame-ancestors 'self'"));
+        assert_eq!(
+            rewrite_csp("default-src 'none'; frame-ancestors 'none'"),
+            "default-src 'none'; frame-ancestors 'self'; font-src 'self'"
+        );
+        assert_eq!(rewrite_csp("font-src 'self'"), "font-src 'self'");
+        let page = rewrite_body(
+            "/",
+            "<head><link href=\"/assets/app.css\"></head><body></body>",
+            &p,
+        )
+        .unwrap();
+        // The overlay's rules come after Lich's own.
+        assert!(page.find("app.css") < page.find("/lumen/lich-overlay.css"));
+        assert!(page.contains("src=\"/lumen/lich-overlay.js\"></script>\n</body>"));
         assert_eq!(
             upstream_cookies("vellum_tui=t; lich_webui_1=s"),
             "lich_webui_1=s"
@@ -660,9 +693,24 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let mut opener = tokio::net::UnixStream::connect(&sock).await.unwrap();
+        // Lich, answering its single-use link once.
+        let lich = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = lich.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = lich.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = c.read(&mut buf).unwrap();
+            write!(
+                c,
+                "HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: lich_webui_{port}=s; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
         let hello = Hello {
             session: "Irim".into(),
-            url: "http://127.0.0.1:40123/auth?token=abc&to=%2F".into(),
+            url: format!("http://127.0.0.1:{port}/auth?token=abc&to=%2F"),
             w: Some(500),
             h: None,
             open_url: false,
@@ -674,8 +722,15 @@ mod tests {
         let Event::Opened(w) = rx.recv().await.unwrap() else {
             panic!("expected open")
         };
-        assert_eq!((w.port, w.w), (40123, Some(500)));
-        assert!(windows.port_allowed("IRIM", 40123));
+        assert_eq!((w.port, w.w), (port, Some(500)));
+        assert!(windows.port_allowed("IRIM", port));
+        // Signed in before any browser hears of it: a phone that wakes an
+        // hour later finds the window working.
+        assert!(served.join().unwrap().starts_with("GET /auth?token=abc"));
+        assert_eq!(
+            windows.lich_cookie("irim", port),
+            Some(format!("lich_webui_{port}=s"))
+        );
 
         // The browser closes the popup: the host ends the opener's socket.
         windows.request_close(w.id);

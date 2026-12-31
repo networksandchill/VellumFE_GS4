@@ -560,8 +560,55 @@ dialog::backdrop { background: rgb(2 7 11 / .62); }
 .lich-window header { display: flex; align-items: center; gap: 8px; padding: 4px 5px 4px 12px; background: var(--well); border-bottom: 1px solid var(--rule); color: var(--gold-bright); cursor: move; touch-action: none; }
 .lich-page { flex: 1; min-height: 0; width: 100%; border: 0; background: var(--surface); }
 .lich-window.moving .lich-page { pointer-events: none; }
-[data-mode="compact"] .lich-window.hosted { inset: 8px !important; width: auto !important; height: auto !important; max-height: none; resize: none; }
 .lich-window strong { flex: 1; font: 700 15px/1 var(--caps); }
+/* Lich's own windows (lich-frame.js): title and Save and close never scroll. */
+.lich-window.hosted { max-width: none; max-height: none; resize: none; border-radius: 12px; box-shadow: 0 24px 70px rgb(0 0 0 / .55); }
+.lich-window.hosted > header { display: grid; grid-template-columns: minmax(min-content, 1fr) minmax(0, auto) minmax(min-content, 1fr); flex: none; height: 50px; padding: 0 7px 0 12px; user-select: none; }
+.lich-window.hosted > header strong { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 20px/1.3 var(--caps); letter-spacing: .03em; }
+.lich-window.hosted { container-type: inline-size; -webkit-tap-highlight-color: transparent; }
+.lich-side { display: flex; align-items: center; min-width: 0; color: var(--ink-dim); }
+.lich-side:last-of-type { grid-column: 3; justify-content: flex-end; }
+.lich-side .icon-button { flex: none; width: 36px; height: 36px; } .lich-side .lich-x { color: var(--ink); }
+.lich-search { display: flex; align-items: center; gap: 8px; width: min(230px, 100%); height: 34px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 17px; background: var(--well); color: var(--ink-dim); cursor: text; }
+.lich-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: none; color: var(--ink); font-size: 15px; }
+.lich-search input::placeholder { color: var(--ink-dim); opacity: 1; }
+.lich-search:focus-within { border-color: var(--accent); }
+.lich-window.hosted > footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; min-height: 62px; padding: 9px 30px; border-top: 1px solid var(--rule); background: var(--well); }
+.lich-save, .lich-cancel { height: 42px; padding: 0 26px; border: 1px solid var(--rule); border-radius: 8px; font-size: 16px; }
+.lich-cancel:hover { border-color: var(--gold-bright); }
+.lich-save { border-color: var(--gold-bright); background: var(--gold-bright); color: var(--surface); font-weight: 700; }
+.lich-save:hover:not(:disabled) { filter: brightness(1.08); }
+.lich-note { color: var(--gold-bright); } .lich-note:empty { display: none; }
+.lich-ask { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: 20px; background: rgb(0 0 0 / .55); }
+.lich-ask > div { display: grid; gap: 10px; width: min(340px, 100%); padding: 22px; border: 1px solid var(--gold); border-radius: 12px; background: var(--panel-solid); text-align: center; }
+.lich-window .lich-ask strong { font: 700 21px/1.2 var(--caps); color: var(--gold-bright); } .lich-ask span { color: var(--ink-dim); font-size: 16px; }
+.lich-ask button { height: 46px; } .lich-keep { color: var(--link); font-size: 16px; }
+.lich-size { position: absolute; right: 0; bottom: 0; z-index: 2; width: 22px; height: 22px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 58%, var(--gold) 58% 65%, transparent 65% 77%, var(--gold) 77% 84%, transparent 84%); }
+.lich-window.hosted.max { left: 8px !important; top: 8px !important; width: calc(100vw - 16px) !important; height: calc(var(--viewport) - 16px) !important; }
+.lich-window.hosted.max > header { cursor: default; }
+.lich-window.hosted.alone { inset: 0; border: 0; border-radius: 0; box-shadow: none; } .lich-window.alone > header { cursor: default; }
+.lich-window.opening { opacity: 0; } .lich-window.floating { transition: opacity .15s; }
+/* In a small window the search box takes the title's place while it is used. */
+@container (max-width: 620px) {
+  .lich-window:not(.sheet) > header:has(.lich-search:focus-within, .lich-search input:not(:placeholder-shown)) > strong { display: none; }
+  .lich-window:not(.sheet) > header:has(.lich-search:focus-within, .lich-search input:not(:placeholder-shown)) > .lich-side:first-child { grid-column: 1 / 3; }
+}
+/* On a phone it covers the game but for the room and the vitals above it. */
+.lich-window.sheet { --strip: calc(env(safe-area-inset-top) + 80px); left: 0; right: 0; top: var(--strip); min-width: 0; height: calc(var(--viewport) - var(--strip)); border-width: 1px 0 0; border-radius: 20px 20px 0 0; box-shadow: 0 -14px 50px rgb(0 0 0 / .6); animation: lich-rise .26s ease; }
+@keyframes lich-rise { from { translate: 0 60%; } }
+.lich-window.sheet > header { position: relative; grid-template-columns: 52px minmax(0, 1fr) 52px; height: 58px; padding: 8px 4px 0; cursor: default; touch-action: auto; }
+.lich-window.sheet > header strong { text-align: center; font-size: 21px; }
+.sheet .lich-side .icon-button { width: 48px; height: 48px; } .sheet .lich-side .icon { width: 24px; height: 24px; }
+.lich-grab { position: absolute; top: 0; left: 50%; width: 140px; height: 24px; translate: -50%; } .lich-grab::before { content: ""; display: block; width: 44px; height: 5px; margin: -4px auto 0; border-radius: 3px; background: var(--gold); }
+.sheet > .lich-search { flex: none; width: auto; height: 46px; margin: 8px 14px; border-radius: 23px; } .sheet > .lich-search input { font-size: 17px; }
+.lich-window.sheet > footer { flex-direction: column-reverse; flex-wrap: nowrap; gap: 6px; padding: 9px 16px max(12px, env(safe-area-inset-bottom)); }
+.sheet > footer .lich-cancel { display: none; } .sheet > footer .lich-save { width: 100%; height: 50px; font-size: 19px; }
+.lich-window.sheet.tucked { height: 58px; margin: 0 8px; border-width: 1px; border-radius: 14px; animation: none; }
+.tucked > :is(.lich-page, .lich-search, footer) { display: none; }
+.lich-scrim { position: fixed; inset: 0; z-index: 20; background: rgb(2 7 11 / .55); }
+.lich-vitals { position: absolute; inset: calc(env(safe-area-inset-top) + 44px) 0 auto; display: flex; gap: 5px; padding: 5px 12px 30px; background: var(--panel-solid); } .lich-vitals > * { flex: 1; }
+.keyboard .lich-window.sheet { --strip: calc(env(safe-area-inset-top) + 44px); }
+@media (prefers-reduced-motion: reduce) { .lich-window.sheet { animation: none; } }
 /* webui.css is shared with the phone client; give it this theme's colors. */
 .lich-body { --bg: var(--surface); --bg-panel: var(--raised); --border: color-mix(in srgb, var(--gold) 45%, transparent); --fg: var(--ink); --fg-dim: var(--ink-dim); overflow: auto; padding: 12px; }
 .lich-body hr { width: 100%; height: 0; margin: 8px 0; border: 0; border-top: 1px solid var(--rule); }

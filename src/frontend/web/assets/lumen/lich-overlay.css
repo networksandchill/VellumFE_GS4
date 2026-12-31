@@ -1,0 +1,207 @@
+/* Lumen's look for the pages Lich serves for its script windows. The host
+   adds this file and lich-overlay.js to each page; every rule waits for the
+   `lumen` class that script sets, so the terminal's popups stay as Lich drew
+   them. Colours arrive as --lu-* from the Lumen page around the window. */
+
+@font-face { font-family: "Alegreya Sans"; font-weight: 400; src: url("fonts/alegreya-sans-400.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Alegreya Sans"; font-weight: 400; font-style: italic; src: url("fonts/alegreya-sans-400i.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Alegreya Sans"; font-weight: 500; src: url("fonts/alegreya-sans-500.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Alegreya Sans"; font-weight: 700; src: url("fonts/alegreya-sans-700.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Alegreya Sans SC"; font-weight: 700; src: url("fonts/alegreya-sans-sc-700.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "Alegreya"; font-weight: 400 900; src: url("fonts/alegreya-var.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "0xProto Nerd Font"; font-weight: 400; src: url("fonts/0xproto-400.woff2") format("woff2"); font-display: swap; }
+@font-face { font-family: "0xProto Nerd Font"; font-weight: 700; src: url("fonts/0xproto-700.woff2") format("woff2"); font-display: swap; }
+
+/* ---- Every page: Lich's own colour names, given this theme's values ---- */
+html.lumen, html.lumen body, html.lumen #pages, html.lumen #pages .webui-page, html.lumen .webui-dialog, html.lumen .webui-context-menu {
+  color-scheme: var(--lu-scheme, dark);
+  --field: color-mix(in srgb, var(--lu-surface) 62%, var(--lu-panel-solid));
+  --text: var(--lu-ink); --surface: var(--lu-panel-solid); --surface-raised: var(--lu-raised);
+  --input-surface: var(--field); --input-text: var(--lu-ink); --table-text: var(--lu-ink); --header-text: var(--lu-ink-dim);
+  --border: color-mix(in srgb, var(--lu-ink-dim) 32%, transparent); --accent: var(--lu-accent); --danger: var(--lu-bad);
+  --disabled-text: color-mix(in srgb, var(--lu-ink-dim) 75%, transparent); --button-disabled-text: var(--disabled-text);
+  --tab-surface: transparent; --trough: var(--field); --button-border: var(--border); --button-bottom: var(--lu-raised);
+  --button-highlight: transparent; --button-text-shadow: transparent; --button-hover: color-mix(in srgb, var(--lu-gold-bright) 16%, var(--lu-raised));
+  --button-active: var(--field); --button-disabled: transparent;
+  --selection-background: color-mix(in srgb, var(--lu-accent) 34%, var(--lu-panel-solid));
+}
+html.lumen, html.lumen body { height: 100%; background: var(--lu-panel-solid); }
+html.lumen body { color: var(--lu-ink); font-family: var(--lu-ui); -webkit-text-size-adjust: 100%; }
+html.lumen * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--lu-gold) 65%, transparent) transparent; }
+html.lumen #pages .webui-page { background: var(--lu-panel-solid); color: var(--lu-ink); }
+html.lumen #pages { width: 100%; padding: 0; }
+html.lumen #pages .webui-table tbody tr[aria-selected="true"] { color: var(--lu-ink); }
+html.lumen .webui-tip { color: var(--lu-ink); background: var(--lu-raised); border-color: var(--lu-gold); font: 15px/1.35 var(--lu-ui); padding: 7px 11px; border-radius: 6px; }
+html.lumen .webui-context-menu { font: 16px/1.3 var(--lu-ui); border: 1px solid var(--lu-gold); border-radius: 8px; background: var(--lu-raised); }
+html.lumen .webui-context-menu button, html.lumen .webui-context-menu .field { min-height: 34px; }
+html.lumen .webui-context-menu button:hover { background: color-mix(in srgb, var(--lu-gold-bright) 20%, transparent); color: var(--lu-gold-bright); }
+html.lumen .webui-dialog { font: 16px/1.4 var(--lu-ui); border: 1px solid var(--lu-gold); border-radius: 12px; }
+html.lumen .notification { border-radius: 8px; border-color: var(--lu-gold); background: var(--lu-raised); }
+html.lumen .connection-status, html.lumen .tone-caution { color: var(--lu-warn); background: var(--lu-raised); }
+html.lumen .tone-positive { color: var(--lu-good); background: transparent; }
+html.lumen .lumen-lifted { display: none !important; }
+
+/* ---- Forms: settings and editors ---- */
+html.lumen #pages .lumen-form { font: 400 16px/1.35 var(--lu-ui); }
+html.lumen #pages .lumen-form > .webui-stack { margin: 0 !important; }
+html.lumen #pages .lumen-form .webui-text { line-height: 1.35; }
+
+/* A script's own least size was for a window of its own; here this one is.
+   With tabs, the row of them stays put and each tab scrolls by itself. */
+html.lumen #pages .lumen-form { min-width: 0 !important; min-height: 0 !important; }
+html.lumen #pages .lumen-form:has(> .webui-stack > .lumen-tabs) { height: 100vh; }
+html.lumen #pages .lumen-form > .webui-stack:has(> .lumen-tabs) { flex: 1 1 0 !important; min-height: 0 !important; }
+html.lumen #pages .lumen-form > .webui-stack > .lumen-tabs { display: flex !important; flex-direction: column; flex: 1 1 0 !important; min-height: 0 !important; }
+html.lumen:not(.lumen-searching) #pages .lumen-form > .webui-stack > .lumen-tabs > .tab-panel:not([hidden]) { flex: 1 1 0 !important; min-height: 0 !important; overflow: hidden auto !important; }
+
+/* Tabs */
+html.lumen #pages .lumen-form .lumen-tabs { overflow-x: clip; position: relative; }
+html.lumen #pages .lumen-form .lumen-tabs > .tab-list,
+html.lumen #pages .lumen-form .lumen-tabs > .tab-header { position: sticky; top: 0; z-index: 6; flex: none; display: flex; background: var(--lu-panel-solid); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(90deg, transparent, #000 var(--lumen-more-left, 0px), #000 calc(100% - var(--lumen-more-right, 0px)), transparent); }
+html.lumen #pages .lumen-form .lumen-tabs > .tab-list::before, html.lumen #pages .lumen-form .lumen-tabs > .tab-list::after { content: ""; flex: 1; }
+html.lumen #pages .lumen-form .tab-list > button { flex: none; min-height: 46px; padding: 0 15px; border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; box-shadow: none; color: var(--lu-ink-dim); font: 700 17px/1 var(--lu-caps); letter-spacing: .03em; white-space: nowrap; }
+html.lumen #pages .lumen-form .tab-list > button:hover { color: var(--lu-ink); }
+html.lumen #pages .lumen-form .tab-list > button[aria-selected="true"] { color: var(--lu-gold-bright); border-bottom-color: var(--lu-gold-bright); }
+html.lumen #pages .lumen-form .tab-list > button:focus-visible { outline-offset: -4px; }
+html.lumen #pages .lumen-form .tab-panel { border: 0; background: none; padding: 0; }
+html.lumen #pages .lumen-form .lumen-sheet { width: 100%; max-width: 1000px; margin-inline: auto !important; padding: 18px; container-type: inline-size; }
+html.lumen #pages .lumen-form .webui-stack.lumen-sheet { gap: 16px !important; }
+
+/* Groups */
+html.lumen #pages .lumen-form .webui-group { height: auto !important; margin-block: 0 14px; padding: 14px 18px 16px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--field) 55%, transparent); }
+html.lumen #pages .lumen-form .webui-stack > .webui-group { margin-bottom: 0; }
+html.lumen #pages .lumen-form .webui-group:not(.webui-grid > *, .webui-overlay *) { container-type: inline-size; }
+html.lumen #pages .lumen-form .webui-group > legend { float: left; width: 100%; padding: 0 0 10px; text-align: center; color: var(--lu-gold-bright); font: 700 19px/1.2 var(--lu-caps); letter-spacing: .03em; }
+html.lumen #pages .lumen-form .webui-group > legend + * { clear: both; }
+html.lumen #pages .lumen-form .webui-group[data-empty-label="true"]::before { display: none; }
+html.lumen #pages .lumen-form .webui-group[data-borderless="true"] { border: 0; background: none; padding: 0; }
+
+html.lumen #pages .lumen-form .lumen-pair + .lumen-pair { margin-top: 6px; }
+
+/* Rows of single checkboxes become one flowing grid. */
+html.lumen #pages .lumen-form .lumen-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 158px), 1fr)); gap: 2px 14px; position: relative; padding-top: 47px; }
+html.lumen #pages .lumen-form .lumen-checks > legend { position: absolute; top: 14px; left: 0; padding: 0; }
+html.lumen #pages .lumen-form .lumen-checks > .webui-columns { display: contents; }
+html.lumen #pages .lumen-form .lumen-checks > .webui-columns > * { grid-column: auto !important; }
+
+/* Controls */
+html.lumen #pages .lumen-form .field.inline { min-height: 36px; gap: 10px; white-space: normal; cursor: pointer; }
+html.lumen #pages .lumen-form .field:has(> input[type="checkbox"]) { gap: 10px; }
+html.lumen #pages .lumen-form .field.inline:has(:disabled) { cursor: default; }
+html.lumen #pages .lumen-form input:is([type="checkbox"], [type="radio"]):not(.webui-switch-control) {
+  appearance: none; flex: none; width: 21px; height: 21px; margin: 0; transform: none; display: inline-grid; place-items: center;
+  border: 1.5px solid var(--lu-gold); border-radius: 5px; background: var(--field); cursor: pointer;
+}
+html.lumen #pages .lumen-form input[type="radio"]:not(.webui-switch-control) { border-radius: 50%; }
+html.lumen #pages .lumen-form input:is([type="checkbox"], [type="radio"]):not(.webui-switch-control):checked { background: var(--lu-gold-bright); border-color: var(--lu-gold-bright); }
+html.lumen #pages .lumen-form input[type="checkbox"]:not(.webui-switch-control):checked::before { content: ""; width: 6px; height: 11px; margin-top: -3px; border: solid var(--lu-surface); border-width: 0 2.5px 2.5px 0; rotate: 45deg; }
+html.lumen #pages .lumen-form input[type="radio"]:not(.webui-switch-control):checked::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--lu-surface); }
+html.lumen #pages .lumen-form input:is([type="checkbox"], [type="radio"]):disabled { opacity: .45; cursor: default; }
+html.lumen #pages .lumen-form :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
+  min-height: 38px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--field); color: var(--lu-ink); font: 400 16px/1.3 var(--lu-ui);
+}
+html.lumen #pages .lumen-form .webui-table td > :is(input:not([type="checkbox"], [type="radio"]), select) { min-height: 0; padding-block: 0; }
+html.lumen #pages .lumen-form ::placeholder { color: var(--lu-ink-dim); opacity: 1; font-style: italic; }
+html.lumen #pages .lumen-form :is(input, select, textarea, button):focus-visible { outline: 2px solid var(--lu-accent); outline-offset: 1px; }
+html.lumen #pages .lumen-form .webui-number-stepper { grid-template-columns: minmax(56px, 1fr) 38px 38px; min-width: 132px; }
+html.lumen #pages .lumen-form .webui-number-stepper input { padding-inline: 6px; }
+html.lumen #pages .lumen-form .lumen-wraps + .webui-table-wrap, html.lumen #pages .lumen-form .webui-columns + .webui-table-wrap { margin-top: 8px !important; }
+html.lumen #pages .lumen-form .webui-number-stepper input { border-radius: 7px 0 0 7px !important; text-align: center; }
+html.lumen #pages .lumen-form .webui-number-stepper button { min-height: 38px; min-width: 0; padding: 0; border: 1px solid var(--border); border-left: 0; border-radius: 0; background: var(--field); color: var(--lu-gold-bright); font-size: 20px; }
+html.lumen #pages .lumen-form .webui-number-stepper button:last-child { border-radius: 0 7px 7px 0; }
+html.lumen #pages .lumen-form .webui-editable-select > input { border-radius: 7px 0 0 7px !important; }
+html.lumen #pages .lumen-form .webui-choice-picker { flex-basis: 38px; border-radius: 0 7px 7px 0; background: var(--field); color: var(--lu-gold-bright); }
+html.lumen #pages .lumen-form button:not(.tab-list > *, .webui-number-stepper > *, .webui-table *, .webui-composite *, .webui-context-menu *, .composite-region) {
+  min-height: 38px; padding: 6px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--lu-raised); box-shadow: none; text-shadow: none; color: var(--lu-ink); font: 500 16px/1.2 var(--lu-ui); cursor: pointer;
+}
+html.lumen #pages .lumen-form button:not(.tab-list > *, .webui-number-stepper > *, .webui-table *, .webui-composite *, .webui-context-menu *):hover:not(:disabled) { border-color: var(--lu-gold-bright); color: var(--lu-gold-bright); }
+html.lumen #pages .lumen-form button.primary:not(.tab-list > *) { background: var(--lu-gold-bright); border-color: var(--lu-gold-bright); color: var(--lu-surface); font-weight: 700; }
+html.lumen #pages .lumen-form button.primary:not(.tab-list > *):hover:not(:disabled) { color: var(--lu-surface); filter: brightness(1.08); }
+html.lumen #pages .lumen-form button.danger:not(.tab-list > *) { background: none; border-color: var(--lu-bad); color: var(--lu-bad); }
+html.lumen #pages .lumen-form button:disabled { opacity: .5; cursor: default; }
+html.lumen #pages .lumen-form .webui-table-wrap { border-radius: 8px; background: var(--field); }
+html.lumen #pages .lumen-form .webui-table :is(th, td) { padding: 6px 10px; font-size: 15.5px; }
+html.lumen #pages .lumen-form .webui-table th { background: var(--field); color: var(--lu-ink-dim); height: 34px; }
+html.lumen #pages .lumen-form .webui-divider { margin-block: 4px; }
+html.lumen #pages .lumen-form a { color: var(--lu-link, var(--lu-accent)); }
+/* Lists that fill what is left of a window still need room to be read: the
+   page scrolls rather than squash them. */
+html.lumen #pages .lumen-form .webui-table-wrap[style*="contain: size"] { min-height: 190px !important; }
+html.lumen #pages .lumen-form :is(.webui-stack, .webui-split):not(.lumen-sheet):has(.webui-table-wrap[style*="contain: size"]) { min-height: min-content !important; }
+html.lumen #pages .lumen-form .lumen-sheet[style*=" height: 0px"] { overflow: hidden auto; }
+html.lumen #pages .lumen-form .lumen-sheet[style*=" height: 0px"] > * { flex-shrink: 0; }
+
+/* Side-by-side columns fold as their container narrows. */
+@container (max-width: 860px) { html.lumen #pages .lumen-form .lumen-cols:is([data-n="4"], [data-n="5"], [data-n="6"]) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } html.lumen #pages .lumen-form .lumen-cols:is([data-n="4"], [data-n="5"], [data-n="6"]) > * { grid-column: auto !important; } }
+@container (max-width: 660px) { html.lumen #pages .lumen-form .lumen-cols[data-n="3"] { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } html.lumen #pages .lumen-form .lumen-cols[data-n="3"] > * { grid-column: auto !important; } }
+@container (max-width: 480px) { html.lumen #pages .lumen-form .lumen-cols { grid-template-columns: minmax(0, 1fr) !important; } html.lumen #pages .lumen-form .lumen-cols > * { grid-column: 1 !important; } }
+
+/* ---- Narrow: a phone, or a window dragged that small ---- */
+html.lumen-narrow #pages .lumen-form .lumen-sheet { padding: 12px; }
+html.lumen-narrow #pages .lumen-form .webui-group { padding: 12px 14px 14px; }
+html.lumen-narrow #pages .lumen-form .lumen-checks { padding-top: 45px; }
+html.lumen-narrow #pages .lumen-form .tab-list > button { font-size: 18px; }
+html.lumen-narrow #pages .lumen-form :is(.field, .webui-table-wrap, .webui-scroll, .webui-stack, .webui-group, .webui-image) { max-width: 100% !important; }
+html.lumen-narrow #pages .lumen-form .webui-group { min-width: 0 !important; margin-inline: 0 !important; }
+html.lumen-narrow #pages .lumen-form .field:not(.inline) { width: auto !important; min-width: 0 !important; }
+/* A label beside its box goes above it. */
+html.lumen-narrow #pages .lumen-form .lumen-pair { display: flex; flex-direction: column; align-items: stretch !important; gap: 4px !important; margin-bottom: 10px !important; }
+html.lumen-narrow #pages .lumen-form .lumen-wraps { display: flex; flex-wrap: wrap; align-items: center !important; gap: 8px !important; }
+html.lumen-narrow #pages .lumen-form .lumen-wraps > * { flex: 1 1 auto; }
+html.lumen-narrow #pages .lumen-form .lumen-wraps > .webui-text { flex-basis: 100%; }
+html.lumen-narrow #pages .lumen-form .lumen-wraps > .field:not(.inline) { flex: 1 1 130px; }
+html.lumen-narrow #pages .lumen-form .lumen-fitted { table-layout: auto !important; width: 100% !important; }
+html.lumen-narrow #pages .lumen-form .lumen-fitted col { width: auto !important; }
+html.lumen-narrow #pages .lumen-form .lumen-fitted :is(td, th, .webui-column-label) { white-space: normal !important; overflow-wrap: anywhere; }
+html.lumen-narrow #pages .lumen-form .lumen-fitted :is(th, .webui-column-label) { overflow-wrap: break-word; }
+html.lumen-narrow #pages .lumen-form .field:not(.inline) > :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { min-width: 0 !important; max-width: 100%; }
+html.lumen-narrow #pages .lumen-form .lumen-fitted .webui-column-resize { display: none; }
+/* A table built from rows: each row becomes a card, headed by its first cell. */
+html.lumen-narrow #pages .lumen-form .lumen-heads { display: none; }
+html.lumen-narrow #pages .lumen-form .lumen-card { grid-template-columns: repeat(var(--lumen-across, 1), minmax(0, 1fr)) !important; gap: 4px 12px !important; margin-block: 0 10px !important; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; }
+html.lumen-narrow #pages .lumen-form .lumen-card > * { grid-column: auto !important; }
+html.lumen-narrow #pages .lumen-form .lumen-card > .lumen-wide { grid-column: 1 / -1 !important; }
+html.lumen-narrow #pages .lumen-form .lumen-card > .webui-text { font-size: 17px; color: var(--lu-gold-bright); }
+html.lumen-narrow #pages .lumen-form .lumen-card > .lumen-blank { display: none; }
+html.lumen-narrow #pages .lumen-form .lumen-card > .field:not(.inline)[data-lumen-head]::before { content: attr(data-lumen-head); color: var(--lu-ink-dim); }
+html.lumen-narrow #pages .lumen-form .lumen-card > .field.inline[data-lumen-head]::after { content: attr(data-lumen-head); }
+/* Placed grids (labels in one cell, boxes in the next) run in reading order. */
+html.lumen #pages .lumen-form .lumen-tight { justify-content: stretch !important; }
+html.lumen #pages .lumen-form .lumen-tight > .field:not(.inline) { justify-self: stretch !important; min-width: 110px !important; }
+html.lumen #pages .lumen-form .lumen-tight > .field:not(.inline) > :is(input, select) { width: 100% !important; min-width: 0 !important; flex: 1 1 0 !important; }
+html.lumen #pages .lumen-form .lumen-stacked { display: grid; grid-template: none / repeat(auto-fill, minmax(min(100%, 150px), 1fr)) !important; align-items: center !important; gap: 2px 14px !important; }
+html.lumen #pages .lumen-form .lumen-stacked > * { order: var(--lumen-order); grid-area: auto !important; justify-self: stretch !important; min-width: 0 !important; margin: 0 !important; }
+html.lumen #pages .lumen-form .lumen-stacked > :not(.field.inline, button) { grid-column: 1 / -1 !important; }
+html.lumen #pages .lumen-form .lumen-stacked > .lumen-headcell { display: none; }
+html.lumen #pages .lumen-form .lumen-stacked > .field:not(.inline)[data-lumen-head]::before { content: attr(data-lumen-head); color: var(--lu-ink-dim); }
+html.lumen #pages .lumen-form .lumen-stacked > .field.inline[data-lumen-head]::after { content: attr(data-lumen-head); }
+html.lumen #pages .lumen-form .lumen-stacked > .webui-table-wrap { max-height: 280px; }
+html.lumen #pages .lumen-form .lumen-stacked > button { width: auto !important; }
+html.lumen #pages .lumen-form .webui-grid > button { min-width: max-content !important; text-align: center !important; }
+html.lumen #pages .lumen-form .webui-grid > .webui-table-wrap { max-height: 380px; }
+html.lumen #pages .lumen-form .lumen-stacked > .webui-text { margin-top: 8px !important; text-align: left; }
+html.lumen #pages .lumen-form .lumen-stacked > .field:not(.inline) > :is(input, select) { width: 100% !important; }
+html.lumen-narrow #pages .lumen-form .webui-split:not(:has(.webui-composite, .webui-image)) { display: flex; flex-direction: column; }
+html.lumen-narrow #pages .lumen-form .webui-split:not(:has(.webui-composite, .webui-image)) > .split-handle { display: none; }
+html.lumen-narrow #pages .lumen-form .webui-split:not(:has(.webui-composite, .webui-image)) > .split-pane { display: block; overflow: visible; }
+
+/* ---- Touch: bigger targets, and sideways belongs to the tabs ---- */
+html.lumen-touch #pages .lumen-form .field.inline { min-height: 46px; font-size: 17px; }
+html.lumen-touch #pages .lumen-form :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) { min-height: 46px; font-size: 17px; }
+html.lumen-touch #pages .lumen-form .webui-table td > input { min-height: 0; }
+html.lumen-touch #pages .lumen-form .webui-number-stepper { grid-template-columns: minmax(66px, 1fr) 48px 48px; min-width: 162px; }
+html.lumen-touch #pages .lumen-form .webui-number-stepper button { min-height: 46px; }
+html.lumen-touch #pages .lumen-form button:not(.tab-list > *, .webui-number-stepper > *, .webui-table *, .webui-composite *) { min-height: 46px; }
+html.lumen-touch #pages .lumen-form .webui-table tbody td { height: 44px; }
+html.lumen-touch #pages .lumen-form .lumen-tabs > .tab-panel, html.lumen-touch #pages .lumen-form .lumen-tabs > .tab-panel :not(input[type="range"], .webui-composite, .webui-composite *, .lumen-pans, .lumen-pans *, .split-handle) { touch-action: pan-y pinch-zoom; }
+
+/* ---- Search: every tab at once, only what matches ---- */
+html.lumen-searching #pages .lumen-form .lumen-tabs { display: block; overflow: hidden auto; }
+html.lumen-searching #pages .lumen-form .lumen-tabs > .tab-panel { display: block !important; visibility: visible !important; pointer-events: auto !important; height: auto !important; flex: none; }
+html.lumen-searching #pages .lumen-form .lumen-tabs > .tab-panel > .webui-scroll { height: auto !important; min-height: 0 !important; max-height: none !important; overflow: visible; flex: none; }
+html.lumen-searching #pages .lumen-form .lumen-tabs > .tab-panel::before { content: attr(data-lumen-tab); display: block; padding: 18px 18px 0; text-align: center; color: var(--lu-ink-dim); font: 700 20px/1 var(--lu-caps); }
+html.lumen-searching #pages .lumen-form .lumen-tabs > .tab-list > button { color: var(--lu-ink-dim); border-bottom-color: transparent; }
+html.lumen-searching #pages .lumen-form .lumen-miss { display: none !important; }
+html.lumen-searching #pages .lumen-form .lumen-sheet { padding-block: 10px; }
+.lumen-none { display: none; }
+html.lumen-searching .lumen-none.shown { display: block; position: fixed; inset: 40% 0 auto; margin: 0; padding: 0 20px; text-align: center; color: var(--lu-ink-dim); font: 400 18px/1.4 var(--lu-ui); }
